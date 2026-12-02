@@ -50,7 +50,15 @@ packages:
 #   instance (@redocly/openapi-core <- openapi-typescript <- @fel/contracts) is NOT
 #   overridden, deliberately: it calls require("minimatch")(url, pattern), and 11.x
 #   exports an object, so the call throws at runtime in a path `check:generated` never
-#   reaches. It is triaged in scripts/audit-allowlist.json with a review date instead.
+#   reaches. Its allowlist entry was removed in #457: the GitHub Advisory DB no longer
+#   flags 5.1.9 for g3hv, and the later minimatch advisories start at 7.4.0.
+#   GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 and GHSA-hqmv-qgp3-jx75 (quadratic
+#   compile, escape() mismatch, pattern-cache memory growth; all <=11.0.7) raise the
+#   11.x floor to 11.0.10, still the same export shape.
+# - cross-spawn (GHSA-ghv9-86vm-4v8m, >=7.0.0 <7.1.0, Windows batch-file command
+#   injection): NOT an override. eslint declares cross-spawn ^7.0.6, so patched 7.1.2
+#   is in range and `pnpm update -r --depth Infinity cross-spawn` moved the lockfile,
+#   as for nanoid below.
 # - js-yaml (GHSA-52cp-r559-cp3m / CVE-2026-59869, then GHSA-5p4m-2wfm-xmqj /
 #   CVE-2026-59870): @redocly/openapi-core@1.34.17 (via openapi-typescript in
 #   @fel/contracts) pins js-yaml@4.2.0 exactly, so an override is the only lever.
@@ -92,7 +100,7 @@ packages:
 # global nanoid override.
 overrides:
   "postcss": "^8.5.23"
-  "minimatch@^10": "^11.0.3"
+  "minimatch@^10": "^11.0.10"
   "minimatch@^5>brace-expansion": "^2.1.7"
   "js-yaml": "^4.3.2"
   "fast-uri": "^3.1.8"
