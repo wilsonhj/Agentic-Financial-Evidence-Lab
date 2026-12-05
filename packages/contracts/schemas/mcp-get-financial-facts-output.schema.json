@@ -9,17 +9,23 @@
   "required": ["evidence_context", "coverage_note", "facts", "next_cursor"],
   "properties": {
     "evidence_context": {
-      "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1",
-      "properties": {
-        "index_version_id": {
-          "type": "null",
-          "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+      "allOf": [
+        {
+          "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1"
         },
-        "verifier_version": {
-          "const": "deterministic-v1",
-          "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+        {
+          "properties": {
+            "index_version_id": {
+              "type": "null",
+              "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+            },
+            "verifier_version": {
+              "const": "deterministic-v1",
+              "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+            }
+          }
         }
-      }
+      ]
     },
     "coverage_note": {
       "type": "object",
@@ -82,6 +88,7 @@
           "unit",
           "scale",
           "period",
+          "period_key",
           "dimensions",
           "reported_or_derived",
           "citation",
@@ -109,7 +116,14 @@
             "minLength": 1
           },
           "scale": {
-            "type": "integer"
+            "type": "integer",
+            "enum": [0, 3, 6, 9],
+            "description": "Base-ten exponent applied to value: one of the verify_claim scales (NUMERIC_SCALE_EXPONENTS). A stored fact with any other scale is served re-expressed exactly at scale 0 (value times ten to the stored scale), and verify_claim compares a claim with that same served tuple, so value, unit, scale and period_key copy into verify_claim unchanged."
+          },
+          "period_key": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+            "description": "period as one string: period.instant for an instant, period.start/period.end for a duration. This is the value verify_claim numeric.period, get_financial_facts period and search_filings periods take."
           },
           "period": {
             "type": "object",
@@ -132,7 +146,8 @@
                 "type": ["string", "null"],
                 "format": "date"
               }
-            }
+            },
+            "description": "An instant carries only instant; a duration carries only start and end."
           },
           "dimensions": {
             "type": "object",
@@ -158,7 +173,75 @@
             "type": ["string", "null"],
             "format": "uuid"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "period": {
+                  "properties": {
+                    "type": {
+                      "const": "instant"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "period": {
+                  "properties": {
+                    "instant": {
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "null"
+                    },
+                    "end": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "period_key": {
+                  "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "period": {
+                  "properties": {
+                    "type": {
+                      "const": "duration"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "period": {
+                  "properties": {
+                    "instant": {
+                      "type": "null"
+                    },
+                    "start": {
+                      "type": "string"
+                    },
+                    "end": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "period_key": {
+                  "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "next_cursor": {

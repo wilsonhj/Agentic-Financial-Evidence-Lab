@@ -33,6 +33,7 @@
         "start": "2023-02-01",
         "end": "2024-01-31"
       },
+      "period_key": "2023-02-01/2024-01-31",
       "dimensions": {},
       "reported_or_derived": "reported",
       "citation": {

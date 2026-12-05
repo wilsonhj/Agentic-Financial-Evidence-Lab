@@ -154,7 +154,9 @@ describe("MCP tool registry", () => {
     for (const tool of TOOLS) {
       const output = load(`schemas/${fileName(tool, "output")}.schema.json`);
       expect(output.required.slice(0, 2), tool).toEqual(["evidence_context", "coverage_note"]);
-      expect(output.properties.evidence_context.$ref).toBe(SCHEMA_IDS.mcpEvidenceContext);
+      expect(output.properties.evidence_context.allOf[0]).toEqual({
+        $ref: SCHEMA_IDS.mcpEvidenceContext,
+      });
       const valid = validator(MCP_TOOL_SCHEMAS[tool].output);
       for (const member of ["evidence_context", "coverage_note"]) {
         const body = fixture(fileName(tool, "output"));
@@ -221,8 +223,10 @@ describe("request limits (design contract §7.4)", () => {
     expect(valid({ ...base, companies: many(11) })).toBe(false);
     expect(valid({ ...base, forms: many(10) })).toBe(true);
     expect(valid({ ...base, forms: many(11) })).toBe(false);
-    expect(valid({ ...base, periods: many(12) })).toBe(true);
-    expect(valid({ ...base, periods: many(13) })).toBe(false);
+    const days = (n: number) =>
+      Array.from({ length: n }, (_, i) => `2024-01-${String(i + 1).padStart(2, "0")}`);
+    expect(valid({ ...base, periods: days(12) })).toBe(true);
+    expect(valid({ ...base, periods: days(13) })).toBe(false);
     const resolve = validator(SCHEMA_IDS.mcpResolveCompanyInput);
     expect(resolve({ query: repeat(500) })).toBe(true);
     expect(resolve({ query: repeat(501) })).toBe(false);
@@ -519,8 +523,12 @@ describe("verification report (design contract §7.2)", () => {
     ).toBe(true);
     expect(valid(withCitation({ ...quoteBad, reason: null }))).toBe(false);
     expect(valid(withCitation({ ...visible, reason: "hash_mismatch" }))).toBe(false);
+    // A lone partial edge with no integrity failure is partially_supported.
     expect(
-      valid(withCitation({ ...visible, checks: { ...visible.checks, quote_found: null } })),
+      valid({
+        ...withCitation({ ...visible, checks: { ...visible.checks, quote_found: null } }),
+        claim_status: "partially_supported",
+      }),
     ).toBe(true);
   });
 

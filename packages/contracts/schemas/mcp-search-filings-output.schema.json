@@ -9,18 +9,24 @@
   "required": ["evidence_context", "coverage_note", "results"],
   "properties": {
     "evidence_context": {
-      "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1",
-      "properties": {
-        "index_version_id": {
-          "type": "string",
-          "format": "uuid",
-          "description": "The resolved published index used for this search; replay supplies this pin."
+      "allOf": [
+        {
+          "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1"
         },
-        "verifier_version": {
-          "const": "deterministic-v1",
-          "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+        {
+          "properties": {
+            "index_version_id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The resolved published index used for this search; replay supplies this pin."
+            },
+            "verifier_version": {
+              "const": "deterministic-v1",
+              "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+            }
+          }
         }
-      }
+      ]
     },
     "coverage_note": {
       "type": "object",
@@ -75,7 +81,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["rank", "kind", "fused_score", "lanes", "citation"],
+        "required": ["rank", "kind", "period_key", "fused_score", "lanes", "citation"],
         "properties": {
           "rank": {
             "type": "integer",
@@ -84,6 +90,11 @@
           "kind": {
             "type": "string",
             "enum": ["passage", "table_row", "fact"]
+          },
+          "period_key": {
+            "type": ["string", "null"],
+            "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+            "description": "For a fact hit, the fact period_key (the value verify_claim numeric.period and get_financial_facts period take); null for passages and table rows."
           },
           "fused_score": {
             "type": "string",
@@ -116,7 +127,32 @@
           "citation": {
             "$ref": "https://contracts.fel.dev/schemas/mcp-citation/v1"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "fact"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "period_key": {
+                  "type": "string"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "period_key": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        ]
       }
     }
   }
