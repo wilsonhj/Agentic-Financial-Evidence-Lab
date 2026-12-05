@@ -36,6 +36,13 @@ Conventions the implementations must keep (design contract §6-§7):
 * **Exactness.** Offsets are Unicode code points, and hashes are recomputed
   from canonical text. Financial values are decimal strings on output; a
   client-asserted numeric value is a ``Decimal``.
+* **One period grammar.** Every period input, frozen period filter and served
+  ``period_key`` is a period key (``PERIOD_KEY_PATTERN``, ADR-0034 Amendment
+  4): ``YYYY-MM-DD`` for an instant or ``YYYY-MM-DD/YYYY-MM-DD`` for a
+  duration. ``period_key()`` derives it from a ``FactPeriod``. Facts are served
+  at a scale in ``NUMERIC_SCALES`` (``serve_fact_scale``), and verification
+  compares a claim with that same served tuple, so a fact copied into
+  ``verify_claim`` checks against itself.
 * **Determinism.** Results are immutable and deterministic for a given
   context and request. ``LiveStatus`` is exempt and labeled
   ``replayable=False``. Expiring cursor token bytes are also exempt; context,
@@ -50,7 +57,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Context, Decimal
 from typing import Final, Literal, Protocol, runtime_checkable
 
 TimestampMode = Literal["strict", "approximate"]
@@ -107,6 +114,55 @@ ERROR_RULES: Final[Mapping[ErrorCode, tuple[bool, bool, bool]]] = {
 
 
 _DECIMAL_STRING: Final = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+# The one MCP period grammar, byte-identical to the schemas' pattern and to
+# MCP_PERIOD_KEY_PATTERN in @fel/contracts (ADR-0034 Amendment 4).
+PERIOD_KEY_PATTERN: Final = (
+    "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])"
+    "(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$"
+)
+_PERIOD_KEY: Final = re.compile(PERIOD_KEY_PATTERN)
+
+
+def is_period_key(value: object) -> bool:
+    """Whether ``value`` is a period key naming real calendar dates in order.
+
+    The schema pattern cannot reject 2023-02-30 or an end before its start;
+    the server must, with ``invalid_input``. A one-day duration is allowed.
+    """
+    if not isinstance(value, str) or not _PERIOD_KEY.fullmatch(value):
+        return False
+    try:
+        dates = [date.fromisoformat(part) for part in value.split("/")]
+    except ValueError:
+        return False
+    return dates == sorted(dates)
+
+
+def _require_period_key(name: str, value: object) -> None:
+    if not is_period_key(value):
+        raise ValueError(f"{name} must be a period key (YYYY-MM-DD or YYYY-MM-DD/YYYY-MM-DD)")
+
+
+def serve_fact_scale(value: str, scale: int) -> tuple[str, int]:
+    """The served (value, scale) of a stored fact (``mcp-get-financial-facts-output``).
+
+    A stored scale in ``NUMERIC_SCALES`` is served unchanged. Any other scale is
+    re-expressed exactly at scale 0, so ``value * 10**scale`` is preserved and
+    every served tuple is one ``verify_claim`` accepts. The evidence source
+    hands the verifier this same served tuple.
+    """
+    if not _DECIMAL_STRING.fullmatch(value):
+        raise ValueError("fact value must be a plain decimal string")
+    if type(scale) is not int:
+        raise ValueError("fact scale must be an integer")
+    if scale in NUMERIC_SCALES:
+        return value, scale
+    shifted = Decimal(value).scaleb(scale, Context(prec=len(value) + abs(scale) + 1))
+    text = format(shifted, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return ("0" if text == "-0" else text), 0
 
 
 def _require_aware(name: str, value: datetime | None) -> None:
@@ -207,6 +263,12 @@ class ContextFilters:
     period: str | None = None
     document_id: str | None = None
     section: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.period is not None:
+            _require_period_key("filters.period", self.period)
+        for key in self.periods or ():
+            _require_period_key("filters.periods", key)
 
 
 @dataclass(frozen=True)
@@ -447,6 +509,10 @@ class SearchRequest:
     forms: tuple[str, ...] | None = None
     periods: tuple[str, ...] | None = None
 
+    def __post_init__(self) -> None:
+        for key in self.periods or ():
+            _require_period_key("periods", key)
+
 
 @dataclass(frozen=True)
 class LaneContribution:
@@ -457,11 +523,20 @@ class LaneContribution:
 
 @dataclass(frozen=True)
 class SearchHit:
+    """One ranked hit. A fact hit carries its fact's ``period_key``; others None."""
+
     rank: int
     kind: ItemKind
+    period_key: str | None
     fused_score: str
     lanes: tuple[LaneContribution, ...]
     citation: Citation
+
+    def __post_init__(self) -> None:
+        if self.kind == "fact":
+            _require_period_key("a fact hit's period_key", self.period_key)
+        elif self.period_key is not None:
+            raise ValueError("only a fact hit carries a period_key")
 
 
 @dataclass(frozen=True)
@@ -566,18 +641,43 @@ class FactsRequest:
     period: str | None = None
     cursor: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.period is not None:
+            _require_period_key("period", self.period)
+
 
 @dataclass(frozen=True)
 class FactPeriod:
+    """An instant carries only ``instant``; a duration only ``start`` <= ``end``."""
+
     type: Literal["instant", "duration"]
     instant: date | None
     start: date | None
     end: date | None
 
+    def __post_init__(self) -> None:
+        if self.type == "instant":
+            if self.instant is None or self.start is not None or self.end is not None:
+                raise ValueError("an instant period carries only instant")
+        elif self.instant is not None or self.start is None or self.end is None:
+            raise ValueError("a duration period carries only start and end")
+        elif self.start > self.end:
+            raise ValueError("a duration period must not end before it starts")
+
+
+def period_key(period: FactPeriod) -> str:
+    """The period key of a fact period: ``instant`` or ``start/end``."""
+    if period.type == "instant":
+        assert period.instant is not None
+        return period.instant.isoformat()
+    assert period.start is not None and period.end is not None
+    return f"{period.start.isoformat()}/{period.end.isoformat()}"
+
 
 @dataclass(frozen=True)
 class Fact:
-    """A filing-native XBRL fact; ``value`` is the stored decimal string."""
+    """A filing-native XBRL fact, served (``serve_fact_scale``) so that its
+    ``value``, ``unit``, ``scale`` and ``period_key`` copy into ``verify_claim``."""
 
     fact_id: str
     concept: str
@@ -586,6 +686,7 @@ class Fact:
     unit: str
     scale: int
     period: FactPeriod
+    period_key: str
     dimensions: Mapping[str, str]
     reported_or_derived: Literal["reported", "derived"]
     citation: Citation
@@ -595,6 +696,10 @@ class Fact:
     def __post_init__(self) -> None:
         if not _DECIMAL_STRING.fullmatch(self.value):
             raise ValueError("fact value must be a plain decimal string")
+        if type(self.scale) is not int or self.scale not in NUMERIC_SCALES:
+            raise ValueError(f"served fact scale must be one of {sorted(NUMERIC_SCALES)}")
+        if self.period_key != period_key(self.period):
+            raise ValueError("period_key must be derived from period")
 
 
 @dataclass(frozen=True)
@@ -681,7 +786,11 @@ class LiveStatus:
 
 @dataclass(frozen=True)
 class ClaimNumeric:
-    """A client-asserted numeric tuple. Sign is derived from ``value``."""
+    """A client-asserted numeric tuple. Sign is derived from ``value``.
+
+    ``period`` is a period key, compared exactly with the period key of the
+    fact behind the cited span.
+    """
 
     value: Decimal
     unit: str
@@ -694,6 +803,7 @@ class ClaimNumeric:
             raise ValueError(f"numeric scale must be one of {sorted(NUMERIC_SCALES)}")
         if not self.value.is_finite():
             raise ValueError("numeric value must be finite")
+        _require_period_key("numeric period", self.period)
 
 
 @dataclass(frozen=True)
@@ -756,23 +866,66 @@ class CitationVerdict:
             or self.numeric_checks is not None
         ):
             raise ValueError("a not-visible citation has exactly one uninformative shape")
-        passed = self.checks.hash_valid is True and self.checks.quote_found is not False
-        if self.checks.visible and (self.reason == "not_found" or (self.reason is None) != passed):
+        if not self.checks.visible:
+            return
+        if not isinstance(self.checks.hash_valid, bool):
+            raise ValueError("a visible citation has a boolean hash_valid")
+        expected: IntegrityReason | None = None
+        if not self.checks.hash_valid:
+            expected = "hash_mismatch"
+        elif self.checks.quote_found is False:
+            expected = "quote_not_found"
+        if self.reason != expected:
             raise ValueError("reason must name the first failed integrity check, or be None")
+        if expected is not None and self.edge_status != "irrelevant":
+            raise ValueError("a citation that fails an integrity check has an irrelevant edge")
 
     @classmethod
     def not_visible(cls, index: int) -> CitationVerdict:
         return cls(index, IntegrityChecks(False, None, None), "not_found", "irrelevant", None)
 
 
+def expected_claim_status(citations: tuple[CitationVerdict, ...]) -> ClaimStatus:
+    """The one claim status a report may carry (design contract §7.2, Amendment 4).
+
+    Any failed integrity check (a non-None ``reason``) makes the claim
+    ``unsupported``, even beside a ``contradictory`` edge: the evidence the
+    client cited was not the evidence checked. Otherwise the edges fold as
+    ``classify_claim`` does: any contradictory -> ``contradicted``; every edge
+    entailed -> ``supported``; no entailed or partial edge -> ``unsupported``;
+    else ``partially_supported``.
+    """
+    if not citations or any(verdict.reason is not None for verdict in citations):
+        return "unsupported"
+    edges = [verdict.edge_status for verdict in citations]
+    if "contradictory" in edges:
+        return "contradicted"
+    if all(edge == "entailed" for edge in edges):
+        return "supported"
+    if not any(edge in {"entailed", "partial"} for edge in edges):
+        return "unsupported"
+    return "partially_supported"
+
+
 @dataclass(frozen=True)
 class VerificationReport:
+    """``claim_status`` must equal ``expected_claim_status(citations)``."""
+
     verifier: str
     claim_status: ClaimStatus
     citations: tuple[CitationVerdict, ...]
     quote_normalization: str
     semantic_entailment: Literal["not_evaluated"] = SEMANTIC_ENTAILMENT
     entailment_method: Literal["lexical-coverage-v1"] = ENTAILMENT_METHOD
+
+    def __post_init__(self) -> None:
+        if not 1 <= len(self.citations) <= 10:
+            raise ValueError("a report names 1 to 10 citations")
+        if [verdict.index for verdict in self.citations] != list(range(len(self.citations))):
+            raise ValueError("citations are named by request position, in order")
+        expected = expected_claim_status(self.citations)
+        if self.claim_status != expected:
+            raise ValueError(f"claim_status must be {expected} for these citations")
 
 
 @dataclass(frozen=True)
