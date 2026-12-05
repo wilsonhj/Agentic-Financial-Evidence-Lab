@@ -1978,6 +1978,9 @@ components:
       type: object
       description: Immutable source metadata with the spec 10.3 temporal fields.
       required: [id, entity_id, accession, source_url, content_hash, published_at, ingested_at]
+      dependentRequired:
+        public_at: [public_at_basis]
+        public_at_basis: [public_at]
       properties:
         id:
           type: string

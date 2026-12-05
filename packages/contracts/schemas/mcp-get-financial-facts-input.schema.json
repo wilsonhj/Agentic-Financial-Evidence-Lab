@@ -21,8 +21,8 @@
     },
     "period": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 32
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+      "description": "Period key: YYYY-MM-DD for an instant, or YYYY-MM-DD/YYYY-MM-DD (start/end) for a duration. Returns only facts whose period_key equals it. A date that is not on the calendar, or an end before its start, returns invalid_input."
     },
     "as_of": {
       "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. Must not precede 1994-01-01 or follow the request time; the server enforces the upper bound. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",

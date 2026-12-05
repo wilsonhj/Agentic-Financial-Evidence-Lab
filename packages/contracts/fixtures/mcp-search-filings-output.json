@@ -23,6 +23,7 @@
     {
       "rank": 1,
       "kind": "passage",
+      "period_key": null,
       "fused_score": "0.016393",
       "lanes": [
         {

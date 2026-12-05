@@ -63,10 +63,11 @@
       "minItems": 1,
       "maxItems": 12,
       "uniqueItems": true,
+      "description": "Period keys. Restricts results to items whose period_key is listed, so passages and table rows without a period key are excluded.",
       "items": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 32
+        "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+        "description": "Period key: YYYY-MM-DD for an instant, or YYYY-MM-DD/YYYY-MM-DD (start/end) for a duration. A date that is not on the calendar, or an end before its start, returns invalid_input."
       }
     },
     "top_k": {

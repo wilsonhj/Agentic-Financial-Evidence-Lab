@@ -74,6 +74,17 @@ export const MCP_TOOL_SCHEMAS = {
   },
 } as const;
 
+/** The one MCP period grammar (ADR-0034 Amendment 4): `YYYY-MM-DD` for an instant, or
+ * `YYYY-MM-DD/YYYY-MM-DD` (start/end) for a duration. Every period input, every frozen
+ * period filter, and `period_key` on facts and fact hits use exactly this pattern. The
+ * server also rejects dates that are not on the calendar and an end before its start.
+ */
+export const MCP_PERIOD_KEY_PATTERN =
+  "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$" as const;
+
+/** Scales verify_claim accepts and get_financial_facts serves (NUMERIC_SCALE_EXPONENTS). */
+export const MCP_NUMERIC_SCALES = [0, 3, 6, 9] as const;
+
 export const CONTRACT_VERSION = "0.10.0" as const;
 
 /** Relative file references resolved against canonical $id values (ADR-0024).
