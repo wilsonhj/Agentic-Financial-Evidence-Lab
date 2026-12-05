@@ -85,9 +85,34 @@ uncertainties of Amendment 1. These are the `next_session_open` lower bound
 and the assumption of zero intraday dissemination delay.
 
 The OpenAPI document moves to 0.10.0 for one additive change. `DocumentMeta`
-and `reader-response/v1` (now 1.2.0) gain four optional fields: `accepted_at`,
+and `reader-response/v1` (then 1.2.0) gain four optional fields: `accepted_at`,
 `public_at`, `public_at_basis` (`acceptance` or `next_session_open`) and
 `timestamp_precision` (`date` or `second`).
+
+### Period keys, claim rules and bundling (ADR-0034 Amendment 4, proposed)
+
+- **Period keys.** Every MCP period input and frozen filter, and `period_key`
+  on facts and `fact` search hits, uses `MCP_PERIOD_KEY_PATTERN` from
+  `src/index.ts`: `YYYY-MM-DD` or `YYYY-MM-DD/YYYY-MM-DD`. Servers also
+  reject impossible dates and reversed ranges. The Python mirror is
+  `PERIOD_KEY_PATTERN`, `is_period_key` and `period_key` in
+  `fel_retrieval.evidence.interfaces`.
+- **Served scales.** Facts serve `scale` in `MCP_NUMERIC_SCALES` (0, 3, 6, 9).
+  `serve_fact_scale` re-expresses any other stored scale exactly at 0. The
+  verifier compares claims with the served tuple, so a fact copies into
+  `verify_claim` unchanged.
+- **Claim status.** `mcp-verification-report/v1` fixes `claim_status` from the
+  citations: an integrity failure gives `unsupported`, otherwise
+  `classify_claim` applies. `VerificationReport.__post_init__` checks the same
+  rule with `expected_claim_status`.
+- **Bundling.** No MCP schema places keywords beside a `$ref`. Each output
+  refines `evidence_context` with `allOf`, and `mcp-contracts.test.ts`
+  validates every output fixture against a dereferenced, shallow-merged bundle.
+- `reader-response/v1` 1.2.1 and OpenAPI `DocumentMeta` require
+  `public_at_basis` exactly when `public_at` is present.
+
+`pnpm --filter @fel/contracts test` runs this package's tests through its own
+`vitest.config.ts`. CI's root run is unchanged.
 
 ## Readable candidates 0.9.0 (ADR-0024 Amendment 1)
 

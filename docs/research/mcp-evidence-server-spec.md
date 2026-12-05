@@ -325,8 +325,8 @@ JSON in a text block.
 | `search_filings` | `query`, `as_of?`, `companies?`, `forms?`, `periods?`, `top_k` (≤20), `corpus_version_id?`, `index_version_id?` | Ranked passages, each with a **Citation** (§7.1) and `lanes` contributions, plus resolved pins and `effective_as_of` |
 | `read_filing` | `document_id` or `accession`, `as_of?`, `section?` (heading path or id), `cursor?`, `corpus_version_id?` | One bounded section chunk: text, its spans as Citations, `next_cursor`, and a section outline on the first page |
 | `get_citation` | `span_id` or (`document_version_id`, `start_char`, `end_char`), `as_of?`, `corpus_version_id?` | One Citation with text, after a hash re-check. A stale, hidden or nonexistent reference returns the same `not_found`. |
-| `get_financial_facts` | `company`, `concept?`, `period?`, `as_of?`, `limit`, `cursor?`, `corpus_version_id?` | XBRL facts: `concept`, `value` (decimal string), `unit`, `scale`, `period`, `dimensions`, `reported_or_derived`, a Citation of the source span, and `restated_by`/`duplicate_of` filtered by visibility |
-| `verify_claim` | `claim`, `citations[]` (Citation refs with optional `quote`), `numeric?` (`concept?`, `value`, `unit`, `scale`, `period`; sign is derived from `value`), `as_of?`, `corpus_version_id?`, `verifier_version?` | Verification report (§7.2) |
+| `get_financial_facts` | `company`, `concept?`, `period?` (a period key, §7.6), `as_of?`, `limit`, `cursor?`, `corpus_version_id?` | XBRL facts: `concept`, `value` (decimal string), `unit`, `scale` (0, 3, 6 or 9), `period`, `period_key`, `dimensions`, `reported_or_derived`, a Citation of the source span, and `restated_by`/`duplicate_of` filtered by visibility |
+| `verify_claim` | `claim`, `citations[]` (Citation refs with optional `quote`), `numeric?` (`concept?`, `value`, `unit`, `scale`, `period` as a period key; sign is derived from `value`), `as_of?`, `corpus_version_id?`, `verifier_version?` | Verification report (§7.2) |
 | `get_corpus_status` | `as_of?`, `corpus_version_id?`, `index_version_id?` | Two separate objects. `coverage`: issuer coverage, date range and timestamp-precision mix for the resolved context, computed under the visibility predicate, plus `effective_as_of`; it is replayable. `live_status`: the active and retained corpus and index versions, available verifier versions and known limitations at request time; it is exempt from replay (§6.3). |
 
 Correctness and uncertainty live in the server's contracts, not in the
@@ -433,7 +433,12 @@ existing verifier does. The evidence numeric tuple is the fact whose
 | `partial` | Lexical coverage of the claim by the evidence is at least 0.5. |
 | `irrelevant` | Anything else. |
 
-**Claim status.** Edges fold into the repository's closed vocabulary through
+**Claim status.** Integrity checks take precedence. If any citation fails
+one (`not_found`, `hash_mismatch` or `quote_not_found`), the claim is
+`unsupported`, even when another citation has a `contradictory` edge: the
+report cannot stand behind a contradiction while part of the cited evidence
+was not the evidence checked. The contradictory edge is still reported on its
+citation. Otherwise edges fold into the repository's closed vocabulary through
 `classify_claim`:
 
 - any `contradictory` edge gives `contradicted`;
@@ -442,6 +447,8 @@ existing verifier does. The evidence numeric tuple is the fact whose
 - otherwise `unsupported`.
 
 `derived` is excluded from v1, because no calculation lineage is involved.
+`claim_status` is therefore a function of `citations`, and both the report
+schema and `VerificationReport` reject any other status (ADR-0034 Amendment 4).
 
 A numeric match is necessary but never sufficient for `supported`. Text
 identity is still required. For example, evidence "Revenue was 100" with a
@@ -522,7 +529,7 @@ actionable, as the connector review criteria require.
 | `not_found` | The reference is missing **or** hidden by the cutoff. Both cases are identical outward. | No | Check the identifier, or search within the current context. |
 | `invalid_input` | Schema or §7.4 limit violation, or a cursor used with a different context | No | Names `field` and the violated constraint. |
 | `cursor_expired` | Cursor older than its lifetime | No | Restart the listing with the same `evidence_context`. |
-| `pin_unavailable` | Pinned corpus, index or verifier version unknown or retired | No | Names the pin. Omit it to start a new context on active versions. |
+| `pin_unavailable` | Pinned corpus, index or verifier version unknown, unpublished, retired or incompatible (§6.3) | No | Names the pin. Omit it to start a new context on active versions. |
 | `rate_limited` | Per-IP or global token bucket empty | Yes | Wait `retry_after_seconds`. |
 | `overloaded` | Concurrency cap reached | Yes | Wait `retry_after_seconds`. |
 | `deadline_exceeded` | Request deadline hit | Yes | Narrow filters or `top_k`, then retry. |
@@ -531,6 +538,28 @@ actionable, as the connector review criteria require.
 
 Messages never include filing text, and never state facts about hidden
 documents.
+
+### 7.6 Period keys and served numeric tuples
+
+Every period on the surface uses one grammar, the **period key** (ADR-0034
+Amendment 4): `YYYY-MM-DD` for an instant, or `YYYY-MM-DD/YYYY-MM-DD` for a
+duration, with the start and end dates exactly as XBRL reports them. It is the
+only form taken by `verify_claim` `numeric.period`, the `get_financial_facts`
+`period` filter, the `search_filings` `periods` filter and the frozen
+`evidence_context.filters`. Fiscal labels such as "Q1 FY2027" are not period
+keys. A date that is not on the calendar, or an end before its start, returns
+`invalid_input`.
+
+- Every fact carries `period_key`, derived from its `period` object, and every
+  `fact` hit of `search_filings` carries its fact's `period_key`. Passages and
+  table rows carry `null`, so a `periods` filter excludes them.
+- `get_financial_facts` serves `scale` only as 0, 3, 6 or 9, the scales
+  `verify_claim` accepts. A stored fact with another scale is served
+  re-expressed exactly at scale 0.
+- The evidence tuple that `verify_claim` compares with is that same served
+  tuple: `value`, `unit`, `scale` and `period_key`. A client that copies a
+  visible fact into `numeric` and cites the fact's span therefore never gets
+  a `contradictory` edge from the tuple alone.
 
 ## 8. Access, auth and cost
 
@@ -650,7 +679,7 @@ plugins/financial-evidence-lab/
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| 0. Prerequisites | ADR-0034, which covers the mount authorization, anonymous read and the operating budget. Also: P1 (acceptance time, every predicate, same-day amendment repair); P2 guarded span read; P3 company resolver; P4 verifier promotion; P5 lexical-only search and index; P9 dependency authorization; P10 company-facts exclusion; the shared evidence-read service (§5.1) | Migration merged. Strict-mode temporal-leakage suite (§12) green on fixtures. Benchmark-seed cutoffs re-derived from `accepted_at`. |
+| 0. Prerequisites | ADR-0034, which covers the mount authorization, anonymous read and the operating budget. Also: P1 (acceptance time, every predicate, same-day amendment repair); P2 guarded span read; P3 company resolver; P4 verifier promotion; P5 lexical-only search and index; P9 dependency authorization; P10 company-facts exclusion; the shared evidence-read service (§5.1) | Migration merged. Strict-mode temporal-leakage suite (§12) green on fixtures. Benchmark-seed cutoffs re-derived from `public_at` (Amendment 1). |
 | 1. Engineering build (local and self-hosted) | `fel_mcp` with all §7 tools over stdio and local HTTP; the plugin in this repository's marketplace | In-memory SDK client tests, MCP Inspector run, `claude plugin validate`, and an end-to-end Claude Code session on the fixture corpus. This is an engineering milestone, not the analyst on-ramp. |
 | 2. Invitation-only hosted pilot | Hosted `/mcp` on the canonical 20-issuer corpus (P8), with published coverage (issuers, forms, years, snapshot date, synchronization status, known gaps); §7.4 limits; privacy policy; demonstrated research questions. Hosted-launch dependency: a working public read-only reader that preserves scope; otherwise Citations omit `reader_url` (§7.1). No directory listing yet. | Technical: §12 tests, §7.3 budgets, a load test at pilot volume. Product: the pilot measures in §11.1 meet the useful-task bar ADR-0034 sets. Applicable parent release gates (spec §19.6) are preserved, not waived. |
 | 3. General release | Connectors Directory submission and public listing | Pilot exit met. Directory acceptance is necessary but does not establish usefulness. |
