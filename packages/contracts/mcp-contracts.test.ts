@@ -12,7 +12,12 @@ import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
 
-import { MCP_TOOL_SCHEMAS, SCHEMA_IDS } from "./src/index";
+import {
+  MCP_NUMERIC_SCALES,
+  MCP_PERIOD_KEY_PATTERN,
+  MCP_TOOL_SCHEMAS,
+  SCHEMA_IDS,
+} from "./src/index";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -747,5 +752,323 @@ describe("publication time (ADR-0034 Amendment 1)", () => {
       );
       expect(valid(without), code).toBe(false);
     }
+  });
+});
+
+describe("one period grammar (ADR-0034 Amendment 4)", () => {
+  const PERIOD_KEYS = new Set(["period", "periods", "period_key"]);
+  // Every string node under a period-bearing member of an MCP schema.
+  const periodStrings = (node: unknown, path: string, out: [string, Record<string, unknown>][]) => {
+    if (Array.isArray(node)) return node.forEach((n, i) => periodStrings(n, `${path}/${i}`, out));
+    if (!node || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    const props = record.properties as Record<string, Record<string, unknown>> | undefined;
+    for (const [key, value] of Object.entries(props ?? {})) {
+      if (!PERIOD_KEYS.has(key)) continue;
+      const target = (value.items ?? value) as Record<string, unknown>;
+      const types = [target.type].flat();
+      if (types.includes("string")) out.push([`${path}/properties/${key}`, target]);
+    }
+    for (const [key, value] of Object.entries(record)) periodStrings(value, `${path}/${key}`, out);
+  };
+
+  it("every MCP period input, filter and period_key uses MCP_PERIOD_KEY_PATTERN", () => {
+    const found: [string, Record<string, unknown>][] = [];
+    for (const file of readdirSync(join(here, "schemas")).filter((f) => f.startsWith("mcp-"))) {
+      periodStrings(load(`schemas/${file}`), file, found);
+    }
+    const paths = found.map(([path]) => path);
+    for (const expected of [
+      "mcp-verify-claim-input.schema.json/properties/numeric/properties/period",
+      "mcp-get-financial-facts-input.schema.json/properties/period",
+      "mcp-search-filings-input.schema.json/properties/periods",
+      "mcp-evidence-context.schema.json/properties/filters/properties/period",
+      "mcp-evidence-context.schema.json/properties/filters/properties/periods",
+      "mcp-get-financial-facts-output.schema.json/properties/facts/items/properties/period_key",
+      "mcp-search-filings-output.schema.json/properties/results/items/properties/period_key",
+    ]) {
+      expect(paths, expected).toContain(expected);
+    }
+    // allOf branches only refine a declared member (type or a narrower shape).
+    for (const [path, node] of found.filter(([p]) => !p.includes("/allOf/"))) {
+      expect(node.pattern, path).toBe(MCP_PERIOD_KEY_PATTERN);
+    }
+  });
+
+  it("accepts instants and start/end durations; rejects fiscal labels and free text", () => {
+    const valid = validator(SCHEMA_IDS.mcpVerifyClaimInput);
+    const base = fixture("mcp-verify-claim-input");
+    const withPeriod = (period: unknown) => ({ ...base, numeric: { ...base.numeric, period } });
+    for (const period of ["2024-01-31", "2023-02-01/2024-01-31", "2024-02-29", "2024-12-31"]) {
+      expect(valid(withPeriod(period)), period).toBe(true);
+    }
+    for (const period of [
+      "FY2024",
+      "Q1 FY2027",
+      "2024",
+      "2024-01",
+      "2024-13-01",
+      "2024-00-10",
+      "2024-01-32",
+      "2024-1-31",
+      "2023-02-01/",
+      "2023-02-01--2024-01-31",
+      "2023-02-01/2024-01-31/2025-01-31",
+      " 2024-01-31",
+      "2024-01-31T00:00:00Z",
+      "",
+      20240131,
+    ]) {
+      expect(valid(withPeriod(period)), JSON.stringify(period)).toBe(false);
+    }
+    const facts = validator(SCHEMA_IDS.mcpGetFinancialFactsInput);
+    expect(facts({ ...fixture("mcp-get-financial-facts-input"), period: "FY2024" })).toBe(false);
+    const search = validator(SCHEMA_IDS.mcpSearchFilingsInput);
+    expect(search({ ...fixture("mcp-search-filings-input"), periods: ["Q1 FY2027"] })).toBe(false);
+    const ctx = validator(SCHEMA_IDS.mcpEvidenceContext);
+    const context = fixture("mcp-evidence-context");
+    expect(ctx({ ...context, filters: { period: "2023-02-01/2024-01-31" } })).toBe(true);
+    expect(ctx({ ...context, filters: { period: "FY2024" } })).toBe(false);
+    expect(ctx({ ...context, filters: { periods: ["FY2024"] } })).toBe(false);
+  });
+
+  it("a fact copied into verify_claim is a valid numeric tuple (no contradictory edge by shape)", () => {
+    const fact = fixture("mcp-get-financial-facts-output").facts[0];
+    const period = fact.period;
+    expect(fact.period_key).toBe(
+      period.type === "instant" ? period.instant : `${period.start}/${period.end}`,
+    );
+    const input = {
+      ...fixture("mcp-verify-claim-input"),
+      numeric: {
+        concept: fact.concept,
+        value: fact.value,
+        unit: fact.unit,
+        scale: fact.scale,
+        period: fact.period_key,
+      },
+    };
+    expect(validator(SCHEMA_IDS.mcpVerifyClaimInput)(input)).toBe(true);
+    // The same fact's period also filters facts and search.
+    expect(
+      validator(SCHEMA_IDS.mcpGetFinancialFactsInput)({
+        ...fixture("mcp-get-financial-facts-input"),
+        period: fact.period_key,
+      }),
+    ).toBe(true);
+  });
+
+  it("facts serve only verify_claim scales and a period_key that matches the period type", () => {
+    const valid = validator(SCHEMA_IDS.mcpGetFinancialFactsOutput);
+    const body = fixture("mcp-get-financial-facts-output");
+    const fact = body.facts[0];
+    const withFact = (patch: object) => ({ ...body, facts: [{ ...fact, ...patch }] });
+    expect(valid(body)).toBe(true);
+    for (const scale of MCP_NUMERIC_SCALES)
+      expect(valid(withFact({ scale })), `${scale}`).toBe(true);
+    for (const scale of [-3, -2, 1, 2, 12])
+      expect(valid(withFact({ scale })), `${scale}`).toBe(false);
+    const noKey = structuredClone(fact);
+    delete noKey.period_key;
+    expect(valid({ ...body, facts: [noKey] })).toBe(false);
+    expect(valid(withFact({ period_key: "FY2024" }))).toBe(false);
+    // A duration's key is start/end; an instant's key is one date.
+    expect(valid(withFact({ period_key: "2024-01-31" }))).toBe(false);
+    const instant = { type: "instant", instant: "2024-01-31", start: null, end: null };
+    expect(valid(withFact({ period: instant, period_key: "2024-01-31" }))).toBe(true);
+    expect(valid(withFact({ period: instant, period_key: "2023-02-01/2024-01-31" }))).toBe(false);
+    expect(
+      valid(withFact({ period: { ...instant, start: "2023-02-01" }, period_key: "2024-01-31" })),
+    ).toBe(false);
+    expect(valid(withFact({ period: { ...fact.period, start: null } }))).toBe(false);
+    expect(valid(withFact({ period: { ...fact.period, instant: "2024-01-31" } }))).toBe(false);
+  });
+
+  it("search exposes period_key on fact hits and null on other hits", () => {
+    const valid = validator(SCHEMA_IDS.mcpSearchFilingsOutput);
+    const body = fixture("mcp-search-filings-output");
+    const hit = body.results[0];
+    const withHit = (patch: object) => ({ ...body, results: [{ ...hit, ...patch }] });
+    expect(hit.period_key).toBeNull();
+    expect(valid(body)).toBe(true);
+    expect(valid(withHit({ kind: "fact", period_key: "2023-02-01/2024-01-31" }))).toBe(true);
+    expect(valid(withHit({ kind: "fact", period_key: null }))).toBe(false);
+    expect(valid(withHit({ kind: "fact", period_key: "FY2024" }))).toBe(false);
+    expect(valid(withHit({ kind: "passage", period_key: "2024-01-31" }))).toBe(false);
+    expect(valid(withHit({ kind: "table_row", period_key: "2024-01-31" }))).toBe(false);
+    const noKey = structuredClone(hit);
+    delete noKey.period_key;
+    expect(valid({ ...body, results: [noKey] })).toBe(false);
+  });
+});
+
+describe("claim-level verification rules (design contract §7.2, Amendment 4)", () => {
+  const valid = validator(SCHEMA_IDS.mcpVerificationReport);
+  const visible = (edge_status: string, index: number) => ({
+    index,
+    checks: { visible: true, hash_valid: true, quote_found: null },
+    reason: null,
+    edge_status,
+    numeric_checks: null,
+  });
+  const hashBad = (index: number) => ({
+    index,
+    checks: { visible: true, hash_valid: false, quote_found: null },
+    reason: "hash_mismatch",
+    edge_status: "irrelevant",
+    numeric_checks: null,
+  });
+  const quoteBad = (index: number) => ({
+    index,
+    checks: { visible: true, hash_valid: true, quote_found: false },
+    reason: "quote_not_found",
+    edge_status: "irrelevant",
+    numeric_checks: null,
+  });
+  const hidden = (index: number) => ({
+    index,
+    checks: { visible: false, hash_valid: null, quote_found: null },
+    reason: "not_found",
+    edge_status: "irrelevant",
+  });
+  const report = (claim_status: string, citations: object[]) => ({
+    ...fixture("mcp-verification-report"),
+    claim_status,
+    citations,
+  });
+  const STATUSES = ["supported", "partially_supported", "contradicted", "unsupported"];
+  // Exactly one claim_status is valid for each citation list.
+  const only = (expected: string, citations: object[]) => {
+    for (const status of STATUSES) {
+      expect(valid(report(status, citations)), `${status} for ${JSON.stringify(citations)}`).toBe(
+        status === expected,
+      );
+    }
+  };
+
+  it("any integrity failure makes the claim unsupported, even beside a contradictory edge", () => {
+    only("unsupported", [visible("contradictory", 0), hashBad(1)]);
+    only("unsupported", [visible("contradictory", 0), quoteBad(1)]);
+    only("unsupported", [visible("contradictory", 0), hidden(1)]);
+    only("unsupported", [visible("entailed", 0), hidden(1)]);
+    only("unsupported", [visible("entailed", 0), hashBad(1)]);
+    only("unsupported", [hashBad(0)]);
+    only("unsupported", [hidden(0)]);
+  });
+
+  it("supported requires every edge entailed and no integrity failure", () => {
+    only("supported", [visible("entailed", 0)]);
+    only("supported", [visible("entailed", 0), visible("entailed", 1)]);
+    only("partially_supported", [visible("entailed", 0), visible("partial", 1)]);
+    only("partially_supported", [visible("entailed", 0), visible("irrelevant", 1)]);
+    only("partially_supported", [visible("partial", 0)]);
+  });
+
+  it("without integrity failures the edges fold through classify_claim", () => {
+    only("contradicted", [visible("contradictory", 0)]);
+    only("contradicted", [visible("entailed", 0), visible("contradictory", 1)]);
+    only("unsupported", [visible("irrelevant", 0), visible("irrelevant", 1)]);
+    only("partially_supported", [visible("partial", 0), visible("irrelevant", 1)]);
+  });
+
+  it("the fixtures satisfy the claim-level rules", () => {
+    expect(valid(fixture("mcp-verification-report"))).toBe(true);
+    const output = fixture("mcp-verify-claim-output");
+    expect(validator(SCHEMA_IDS.mcpVerifyClaimOutput)(output)).toBe(true);
+    expect(
+      validator(SCHEMA_IDS.mcpVerifyClaimOutput)({
+        ...output,
+        report: { ...output.report, claim_status: "partially_supported" },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("bundled outputSchema (README: servers bundle before sending)", () => {
+  // A dereferencing bundler in the style of common JSON Schema tools: each $ref
+  // node is replaced by its target, and sibling keywords are merged shallowly on
+  // top. Internal #/... references resolve against the document they appear in.
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const file of readdirSync(join(here, "schemas")).filter((f) => f.endsWith(".schema.json"))) {
+    const schema = load(`schemas/${file}`);
+    byId.set(schema.$id, schema);
+  }
+  const pointer = (doc: Record<string, unknown>, ref: string) =>
+    ref
+      .slice(2)
+      .split("/")
+      .reduce<unknown>((node, key) => (node as Record<string, unknown>)[key], doc);
+  const deref = (node: unknown, doc: Record<string, unknown>): unknown => {
+    if (Array.isArray(node)) return node.map((n) => deref(n, doc));
+    if (!node || typeof node !== "object") return node;
+    const { $ref, ...siblings } = node as Record<string, unknown>;
+    const inlined: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(siblings)) inlined[key] = deref(value, doc);
+    if (typeof $ref !== "string") return inlined;
+    let target: Record<string, unknown>;
+    let targetDoc = doc;
+    if ($ref.startsWith("#/")) {
+      target = pointer(doc, $ref) as Record<string, unknown>;
+    } else {
+      target = byId.get($ref)!;
+      targetDoc = target;
+    }
+    const { $id: _id, $schema: _schema, $defs: _defs, ...body } = target;
+    return { ...(deref(body, targetDoc) as Record<string, unknown>), ...inlined };
+  };
+  const bundled = (id: string) => {
+    const schema = byId.get(id)!;
+    const { $id: _id, $defs: _defs, ...body } = schema;
+    const flat = deref(body, schema) as Record<string, unknown>;
+    expect(JSON.stringify(flat), id).not.toContain('"$ref"');
+    const standalone = new Ajv2020({ strict: false, allErrors: true });
+    addFormats(standalone);
+    const validate = standalone.compile(flat);
+    return (value: unknown) => validate(value) as boolean;
+  };
+
+  it("no MCP schema puts keywords beside a $ref", () => {
+    const offenders: string[] = [];
+    const walk = (node: unknown, path: string) => {
+      if (Array.isArray(node)) return node.forEach((n, i) => walk(n, `${path}/${i}`));
+      if (!node || typeof node !== "object") return;
+      const record = node as Record<string, unknown>;
+      if (typeof record.$ref === "string" && Object.keys(record).length > 1) offenders.push(path);
+      for (const [key, value] of Object.entries(record)) walk(value, `${path}/${key}`);
+    };
+    for (const file of readdirSync(join(here, "schemas")).filter((f) => f.startsWith("mcp-"))) {
+      walk(load(`schemas/${file}`), file);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("every tool output fixture validates against its bundled schema", () => {
+    for (const tool of TOOLS) {
+      const valid = bundled(MCP_TOOL_SCHEMAS[tool].output);
+      expect(valid(fixture(fileName(tool, "output"))), tool).toBe(true);
+    }
+  });
+
+  it("the bundled form keeps each tool's evidence_context override", () => {
+    const index = fixture("mcp-search-filings-output").evidence_context.index_version_id;
+    for (const tool of TOOLS) {
+      const valid = bundled(MCP_TOOL_SCHEMAS[tool].output);
+      const body = fixture(fileName(tool, "output"));
+      if (tool !== "verify_claim") {
+        const drift = { ...body.evidence_context, verifier_version: "deterministic-v2" };
+        expect(valid({ ...body, evidence_context: drift }), `${tool} verifier`).toBe(false);
+      }
+      if (tool !== "search_filings" && tool !== "get_corpus_status") {
+        const indexed = { ...body.evidence_context, index_version_id: index };
+        expect(valid({ ...body, evidence_context: indexed }), `${tool} index`).toBe(false);
+      }
+      const unknown = { ...body.evidence_context, unexpected: true };
+      expect(valid({ ...body, evidence_context: unknown }), `${tool} closed`).toBe(false);
+    }
+    const search = fixture("mcp-search-filings-output");
+    const nullIndex = { ...search.evidence_context, index_version_id: null };
+    expect(
+      bundled(SCHEMA_IDS.mcpSearchFilingsOutput)({ ...search, evidence_context: nullIndex }),
+    ).toBe(false);
   });
 });
