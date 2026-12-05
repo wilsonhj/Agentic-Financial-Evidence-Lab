@@ -661,10 +661,14 @@ class FactPeriod:
 
 def period_key(period: FactPeriod) -> str:
     """The period key of a fact period: ``instant`` or ``start/end``."""
+    # FactPeriod.__post_init__ guarantees these shapes; the explicit checks
+    # narrow the types without asserts, which optimized bytecode would drop.
     if period.type == "instant":
-        assert period.instant is not None
+        if period.instant is None:
+            raise ValueError("an instant period carries instant")
         return period.instant.isoformat()
-    assert period.start is not None and period.end is not None
+    if period.start is None or period.end is None:
+        raise ValueError("a duration period carries start and end")
     return f"{period.start.isoformat()}/{period.end.isoformat()}"
 
 
