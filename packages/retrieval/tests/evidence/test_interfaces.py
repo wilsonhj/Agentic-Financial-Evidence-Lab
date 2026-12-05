@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from fel_retrieval.evidence import interfaces as i
+from fel_retrieval.evidence import limits
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 
@@ -1065,8 +1066,8 @@ def test_a_fact_copied_into_verify_claim_is_a_valid_claim_numeric() -> None:
         concept=fact.concept,
     )
     assert numeric.period == fact.period_key
-    i.FactsRequest("CRM", 10, period=fact.period_key)
-    i.SearchRequest("revenue", 5, periods=(fact.period_key,))
+    limits.check_request(i.FactsRequest("CRM", 10, period=fact.period_key))
+    limits.check_request(i.SearchRequest("revenue", 5, periods=(fact.period_key,)))
     i.ContextFilters(period=fact.period_key, periods=(fact.period_key,))
 
 
@@ -1074,10 +1075,13 @@ def test_a_fact_copied_into_verify_claim_is_a_valid_claim_numeric() -> None:
 def test_period_inputs_reject_labels(label: str) -> None:
     with pytest.raises(ValueError, match="period key"):
         i.ClaimNumeric(Decimal("1"), "USD", 0, label)
-    with pytest.raises(ValueError, match="period key"):
-        i.FactsRequest("CRM", 10, period=label)
-    with pytest.raises(ValueError, match="period key"):
-        i.SearchRequest("revenue", 5, periods=(label,))
+    for request, field in (
+        (i.FactsRequest("CRM", 10, period=label), "period"),
+        (i.SearchRequest("revenue", 5, periods=(label,)), "periods"),
+    ):
+        with pytest.raises(i.EvidenceReadError, match="period key") as raised:
+            limits.check_request(request)
+        assert (raised.value.code, raised.value.field) == ("invalid_input", field)
     with pytest.raises(ValueError, match="period key"):
         i.ContextFilters(period=label)
     with pytest.raises(ValueError, match="period key"):

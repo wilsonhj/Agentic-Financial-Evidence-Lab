@@ -508,10 +508,7 @@ class SearchRequest:
     companies: tuple[str, ...] | None = None
     forms: tuple[str, ...] | None = None
     periods: tuple[str, ...] | None = None
-
-    def __post_init__(self) -> None:
-        for key in self.periods or ():
-            _require_period_key("periods", key)
+    """Period keys; ``limits.check_request`` rejects anything else as ``invalid_input``."""
 
 
 @dataclass(frozen=True)
@@ -639,11 +636,8 @@ class FactsRequest:
     limit: int
     concept: str | None = None
     period: str | None = None
+    """A period key; ``limits.check_request`` rejects anything else as ``invalid_input``."""
     cursor: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.period is not None:
-            _require_period_key("period", self.period)
 
 
 @dataclass(frozen=True)
