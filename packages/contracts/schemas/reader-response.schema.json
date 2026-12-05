@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.fel.dev/schemas/reader-response/v1",
-  "x-fel-version": "1.2.0",
+  "x-fel-version": "1.2.1",
   "title": "ReaderResponse",
   "description": "Composite version-pinned reader evidence (ADR-0005): effective cutoff, corpus pin, target document with exactly one selected parsed version and its sections (canonical document-global offsets) / spans / facts, plus same-entity sibling fact evidence visible at the cutoff. Spans and facts $ref the frozen source-span/v1 and financial-fact/v1 schemas.",
   "type": "object",
@@ -148,6 +148,10 @@
           "type": "string",
           "format": "date-time"
         }
+      },
+      "dependentRequired": {
+        "public_at": ["public_at_basis"],
+        "public_at_basis": ["public_at"]
       }
     },
     "readerSection": {

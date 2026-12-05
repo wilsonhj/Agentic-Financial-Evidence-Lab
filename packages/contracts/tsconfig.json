@@ -11,6 +11,7 @@
     "mcp-contracts.test.ts",
     "generate.ts",
     "generator.test.ts",
-    "extraction-candidates.test.ts"
+    "extraction-candidates.test.ts",
+    "vitest.config.ts"
   ]
 }

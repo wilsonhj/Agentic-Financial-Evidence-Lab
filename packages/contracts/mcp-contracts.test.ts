@@ -665,6 +665,7 @@ describe("financial values stay decimal strings", () => {
 describe("document metadata acceptance fields (OpenAPI 0.10.0)", () => {
   it("reader-response documentMeta takes optional accepted_at and timestamp_precision", () => {
     const valid = validator(SCHEMA_IDS.readerResponse);
+    const yaml = readFileSync(join(here, "openapi/openapi.yaml"), "utf8");
     const body = fixture("reader-response");
     expect(valid(body), "unchanged fixture").toBe(true);
     const withMeta = (patch: object) => ({
@@ -687,7 +688,15 @@ describe("document metadata acceptance fields (OpenAPI 0.10.0)", () => {
       ),
     ).toBe(true);
     expect(valid(withMeta({ public_at_basis: "dissemination" }))).toBe(false);
-    const yaml = readFileSync(join(here, "openapi/openapi.yaml"), "utf8");
+    // public_at_basis is present exactly when public_at is (Amendment 4).
+    expect(valid(withMeta({ public_at: "2024-03-06T21:14:09Z" }))).toBe(false);
+    expect(valid(withMeta({ public_at_basis: "acceptance" }))).toBe(false);
+    expect(
+      valid(withMeta({ public_at: "2024-03-06T21:14:09Z", public_at_basis: "acceptance" })),
+    ).toBe(true);
+    expect(yaml).toMatch(
+      /DocumentMeta:[\s\S]*?dependentRequired:\n\s+public_at: \[public_at_basis\]\n\s+public_at_basis: \[public_at\]/,
+    );
     expect(yaml).toMatch(
       /DocumentMeta:[\s\S]*?timestamp_precision:\n\s+type: string\n\s+enum: \[date, second\]/,
     );
@@ -998,6 +1007,8 @@ describe("bundled outputSchema (README: servers bundle before sending)", () => {
       .slice(2)
       .split("/")
       .reduce<unknown>((node, key) => (node as Record<string, unknown>)[key], doc);
+  const without = (schema: Record<string, unknown>, ...keys: string[]) =>
+    Object.fromEntries(Object.entries(schema).filter(([key]) => !keys.includes(key)));
   const deref = (node: unknown, doc: Record<string, unknown>): unknown => {
     if (Array.isArray(node)) return node.map((n) => deref(n, doc));
     if (!node || typeof node !== "object") return node;
@@ -1013,12 +1024,12 @@ describe("bundled outputSchema (README: servers bundle before sending)", () => {
       target = byId.get($ref)!;
       targetDoc = target;
     }
-    const { $id: _id, $schema: _schema, $defs: _defs, ...body } = target;
+    const body = without(target, "$id", "$schema", "$defs");
     return { ...(deref(body, targetDoc) as Record<string, unknown>), ...inlined };
   };
   const bundled = (id: string) => {
     const schema = byId.get(id)!;
-    const { $id: _id, $defs: _defs, ...body } = schema;
+    const body = without(schema, "$id", "$defs");
     const flat = deref(body, schema) as Record<string, unknown>;
     expect(JSON.stringify(flat), id).not.toContain('"$ref"');
     const standalone = new Ajv2020({ strict: false, allErrors: true });
