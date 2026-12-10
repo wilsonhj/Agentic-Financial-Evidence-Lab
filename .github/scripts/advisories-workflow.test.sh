@@ -31,6 +31,10 @@ awk '/^  track-advisory-failure:/{p=1} p && /^  [a-zA-Z0-9_-]+:$/ && !/^  track-
 
 grep -q 'advisory-pip-audit-locks.sh' "$workflow" ||
   fail "Python scan must use advisory-pip-audit-locks.sh for all lockfiles"
+grep -q 'advisory-pip-audit-locks.test.sh' "$workflow" ||
+  fail "pull requests must run advisory-pip-audit-locks.test.sh"
+grep -q 'advisories-workflow.test.sh' "$workflow" ||
+  fail "pull requests must run advisories-workflow.test.sh"
 
 grep -q 'needs:.*js-advisory-scan' "$workflow" ||
   fail "track job must need js-advisory-scan to read outcomes"

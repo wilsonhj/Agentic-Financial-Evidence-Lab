@@ -8,6 +8,13 @@ on:
   schedule:
     - cron: "0 6 * * 1" # Monday 06:00 UTC
   workflow_dispatch: {}
+  pull_request:
+    paths:
+      - .github/workflows/advisories.yml
+      - .github/scripts/advisory-pip-audit-locks.sh
+      - .github/scripts/advisory-pip-audit-locks.test.sh
+      - .github/scripts/advisories-workflow.test.sh
+      - docs/development/testing.md
 
 permissions:
   contents: read
@@ -15,6 +22,7 @@ permissions:
 jobs:
   js-advisory-scan:
     name: JS advisory scan
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -30,6 +38,7 @@ jobs:
 
   py-advisory-scan:
     name: Python advisory scan
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -46,7 +55,7 @@ jobs:
     name: Open or update tracking issue on failure
     runs-on: ubuntu-latest
     needs: [js-advisory-scan, py-advisory-scan]
-    if: ${{ always() && (needs.js-advisory-scan.result == 'failure' || needs.py-advisory-scan.result == 'failure') }}
+    if: ${{ github.event_name != 'pull_request' && always() && (needs.js-advisory-scan.result == 'failure' || needs.py-advisory-scan.result == 'failure') }}
     permissions:
       issues: write
       contents: read
@@ -89,3 +98,12 @@ jobs:
                 labels: [label],
               });
             }
+
+  advisory-regression:
+    name: Advisory workflow regression
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash .github/scripts/advisory-pip-audit-locks.test.sh
+      - run: bash .github/scripts/advisories-workflow.test.sh
