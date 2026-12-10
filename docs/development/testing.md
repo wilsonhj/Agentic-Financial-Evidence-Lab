@@ -468,7 +468,9 @@ issue #141.
 `workflow_dispatch` for an on-demand run:
 
 - `pnpm install --frozen-lockfile && node scripts/audit-bulk.mjs`
-- `pip install -r requirements-dev.txt && pip-audit -r requirements.txt -r requirements-dev.txt`
+- `pip install --require-hashes -r requirements-dev.lock` then
+  `bash .github/scripts/advisory-pip-audit-locks.sh` (audits `requirements.lock`,
+  `requirements-dev.lock`, and `scripts/runtime/build.lock`)
 
 This exists because PR-triggered CI only re-checks advisories when a PR
 touches a dependency file — it does not catch a new advisory published
