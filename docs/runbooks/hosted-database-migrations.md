@@ -45,9 +45,10 @@ Each run:
      its ledger row, then re-runs `--check`.
 3. Approve the run when GitHub asks.
 
-`apply` refuses to run from any branch but `main`, so only reviewed
-migrations reach the hosted database. Runs never overlap: the workflow uses a
-concurrency group, and `migrate.py` also takes an advisory lock.
+The workflow refuses to run from any branch other than `main` in all modes
+(`check`, `dry-run`, and `apply`), so only reviewed code and migrations reach
+the hosted database. Runs never overlap: the workflow uses a concurrency group,
+and `migrate.py` also takes an advisory lock.
 
 ## From a workstation
 

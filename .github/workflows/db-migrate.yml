@@ -27,29 +27,26 @@ concurrency:
 jobs:
   migrate:
     name: Migrate the hosted database (${{ inputs.mode }})
+    if: github.ref == 'refs/heads/main'
     environment: hosted-database
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # migrate.py and check_server.py read FEL_DATABASE_URL, so the URL never
-      # appears on a command line or in the process list.
-      FEL_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
       MODE: ${{ inputs.mode }}
     steps:
-      - name: Apply only the migrations on main
-        if: inputs.mode == 'apply'
-        run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::apply runs only from main; this run is on $GITHUB_REF"
-            exit 1
-          fi
       - name: Require the database secret
+        env:
+          # migrate.py and check_server.py read FEL_DATABASE_URL, so the URL never
+          # appears on a command line or in the process list.
+          FEL_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
         run: |
           if [ -z "$FEL_DATABASE_URL" ]; then
             echo "::error::NEON_DATABASE_URL is not set in the hosted-database environment"
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version-file: .python-version
@@ -58,8 +55,12 @@ jobs:
       # The hash-locked runtime closure carries the same psycopg the API uses.
       - run: pip install --require-hashes -r requirements.lock
       - name: Check the server version and pgvector
+        env:
+          FEL_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
         run: python scripts/db/check_server.py
       - name: Run the migration applier
+        env:
+          FEL_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
         run: |
           case "$MODE" in
             check)   python scripts/db/migrate.py --check ;;
