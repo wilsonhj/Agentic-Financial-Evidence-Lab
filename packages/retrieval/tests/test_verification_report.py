@@ -61,14 +61,17 @@ def _hash(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
+PRIOR_YEAR = "2023-02-01/2024-01-31"
+
+
 def _fact(
-    value: Any = "100", unit: str = "USD", period: str = "FY2025", scale: Any = 6
+    value: Any = "100", unit: str = "USD", period: str = "2024-02-01/2025-01-31", scale: Any = 6
 ) -> EvidenceFact:
     return EvidenceFact(value=value, unit=unit, period=period, scale=scale)
 
 
 def _numeric(
-    value: str = "100", unit: str = "USD", period: str = "FY2025", scale: Any = 6
+    value: str = "100", unit: str = "USD", period: str = "2024-02-01/2025-01-31", scale: Any = 6
 ) -> i.ClaimNumeric:
     return i.ClaimNumeric(value=Decimal(value), unit=unit, scale=scale, period=period)
 
@@ -139,7 +142,7 @@ RULES: dict[str, Rule] = {
     "contradictory: unit differs":
         (TEXT, TEXT, _numeric(unit="EUR"), _fact(), "contradictory", _but("unit"), "contradicted"),
     "contradictory: period differs":
-        (TEXT, TEXT, _numeric(period="FY2024"), _fact(), "contradictory", _but("period"),
+        (TEXT, TEXT, _numeric(period=PRIOR_YEAR), _fact(), "contradictory", _but("period"),
          "contradicted"),
     "contradictory: sign differs":
         (TEXT, TEXT, _numeric("-100"), _fact(), "contradictory", _but("sign"), "contradicted"),
@@ -395,6 +398,8 @@ def test_an_integrity_failure_overrides_every_other_edge(other: SpanEvidence) ->
         _fact(unit=" \t"),
         _fact(period=""),
         _fact(period="\n "),
+        _fact(period="FY2025"),  # a label, not a period key (ADR-0034 Amendment 4)
+        _fact(period="2024-02-30"),
     ],
 )
 @pytest.mark.parametrize("numeric", [None, _numeric()])
@@ -422,6 +427,9 @@ def test_unparseable_evidence_fact_never_supports(
         ("unit", "  "),
         ("period", ""),
         ("period", "\t\n"),
+        ("period", "FY2025"),
+        ("period", "Q1 FY2027"),
+        ("period", "2025-01-31/2024-02-01"),
     ],
 )
 def test_malformed_asserted_numeric_is_invalid_input_not_a_raw_error(
@@ -436,7 +444,7 @@ def test_malformed_asserted_numeric_is_invalid_input_not_a_raw_error(
 
 def test_whitespace_periods_on_both_sides_do_not_match() -> None:
     """A blank claim period must not match a blank stored one and come back supported."""
-    numeric = _numeric(period=" ")
+    numeric = _numeric()
     object.__setattr__(numeric, "period", " ")
     with pytest.raises(i.EvidenceReadError) as error:
         _build(TEXT, {"a": _span(TEXT, _fact(period=" "))}, numeric=numeric)

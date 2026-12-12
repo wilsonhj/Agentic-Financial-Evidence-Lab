@@ -45,6 +45,7 @@ from fel_retrieval.evidence.interfaces import (
     VerificationReport,
     VerifyClaimRequest,
     VerifyClaimResult,
+    is_period_key,
 )
 from fel_retrieval.generation import NUMERIC_SCALE_EXPONENTS, ContextItem, NumericTuple
 from fel_retrieval.hashing import content_sha256
@@ -76,12 +77,15 @@ _CLAIM_STATUS: Final[Mapping[str, ClaimStatus]] = {
 
 @dataclass(frozen=True)
 class EvidenceFact:
-    """The stored fact whose ``source_span_id`` is the cited span, unparsed.
+    """The served fact whose ``source_span_id`` is the cited span, unparsed.
 
-    ``value`` is the stored decimal string and ``period`` the corpus period
-    label the claim's ``numeric.period`` is compared with. The builder parses
-    these itself, so a stored scale outside the verifier's set or a malformed
-    value fails closed instead of raising.
+    These are the values ``get_financial_facts`` serves for that fact:
+    ``value`` and ``scale`` after ``serve_fact_scale``, and ``period`` its
+    ``period_key`` (ADR-0034 Amendment 4), which the claim's ``numeric.period``
+    is compared with. A client that copies a fact into ``verify_claim``
+    therefore checks it against itself. The builder parses these itself, so a
+    scale outside the verifier's set, a period that is not a period key or a
+    malformed value fails closed instead of raising.
     """
 
     value: str
@@ -154,7 +158,7 @@ def _evidence_tuple(fact: EvidenceFact | None) -> NumericTuple | None:
         return None
     if not isinstance(fact.value, str) or not _STORED_DECIMAL.fullmatch(fact.value):
         raise _UnverifiableFact
-    if not _legal_scale(fact.scale) or _blank(fact.unit) or _blank(fact.period):
+    if not _legal_scale(fact.scale) or _blank(fact.unit) or not is_period_key(fact.period):
         raise _UnverifiableFact
     return NumericTuple(
         value=Decimal(fact.value), unit=fact.unit, period=fact.period, scale=fact.scale
@@ -181,8 +185,8 @@ def _claim_tuple(numeric: ClaimNumeric | None) -> NumericTuple | None:
         raise _invalid_numeric("scale", f"one of {sorted(NUMERIC_SCALE_EXPONENTS)}")
     if _blank(numeric.unit):
         raise _invalid_numeric("unit", "a non-blank label")
-    if _blank(numeric.period):
-        raise _invalid_numeric("period", "a non-blank label")
+    if not is_period_key(numeric.period):
+        raise _invalid_numeric("period", "a period key (YYYY-MM-DD or YYYY-MM-DD/YYYY-MM-DD)")
     return NumericTuple(numeric.value, numeric.unit, numeric.period, numeric.scale)
 
 
