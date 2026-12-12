@@ -6,4 +6,5 @@ fail=0
 pip-audit -r requirements.lock || fail=1
 pip-audit -r requirements-dev.lock || fail=1
 pip-audit -r scripts/runtime/build.lock || fail=1
+pip-audit -r scripts/runtime/image-tools.lock || fail=1
 exit "$fail"
