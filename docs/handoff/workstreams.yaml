@@ -1619,6 +1619,8 @@ packages:
     allowed_paths:
       - apps/api/app/corpus.py
       - apps/api/app/reader.py
+      # The extraction evidence read (called from runs.py and validation.py) also decides visibility on published_at alone; ADR-0034 decision 4 covers it. Added 2026-12-05. Also inside `apps/api/app/extraction/**` of FIX-REVIEW-CITATION-BLOCKERS (#409, merged as #415) and `apps/api/**` of READER-PROD-SMOKE, M4-FACT-SCENARIOS and M5-AUDIT-RELEASE; overlap is resolved by time.
+      - apps/api/app/extraction/evidence.py
       - apps/api/tests/**
       - packages/retrieval/fel_retrieval/lanes.py
       - packages/retrieval/tests/test_lanes*.py

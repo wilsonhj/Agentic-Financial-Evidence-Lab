@@ -56,7 +56,11 @@ def verify_spans(
         "JOIN documents d ON d.id=v.document_id "
         "JOIN sections sec ON sec.id=s.section_id AND sec.document_version_id=v.id "
         "JOIN corpus_version_documents cv ON cv.document_version_id=v.id "
-        "WHERE s.id=ANY(%s::uuid[]) AND d.entity_id=%s AND d.published_at<=%s "
+        # ADR-0034 decision 4: the publication-time cutoff, the same expression
+        # as the 0012 candidate guard and the retrieval lanes. Unknown public_at
+        # falls back to the filing date; never weaker than published_at.
+        "WHERE s.id=ANY(%s::uuid[]) AND d.entity_id=%s "
+        "AND GREATEST(COALESCE(d.public_at,d.published_at),d.published_at)<=%s "
         "AND v.status='parsed' "
         "AND cv.corpus_version_id=%s ORDER BY v.id,s.id LIMIT 201",
         (span_ids, entity_id, cutoff, corpus_id),
