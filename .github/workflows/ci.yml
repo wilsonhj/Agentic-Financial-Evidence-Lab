@@ -139,6 +139,7 @@ jobs:
       - run: pip-audit -r requirements.lock
       - run: pip-audit -r requirements-dev.lock
       - run: pip-audit -r scripts/runtime/build.lock
+      - run: pip-audit -r scripts/runtime/image-tools.lock
 
   runtime:
     name: Python — reproducible production installs

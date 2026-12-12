@@ -43,6 +43,7 @@ jobs:
           pip-audit -r requirements.lock
           pip-audit -r requirements-dev.lock
           pip-audit -r scripts/runtime/build.lock
+          pip-audit -r scripts/runtime/image-tools.lock
 
       - name: Open or update tracking issue on failure
         if: failure()
