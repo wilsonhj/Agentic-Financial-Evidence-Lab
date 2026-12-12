@@ -25,7 +25,7 @@
       "type": "string",
       "enum": ["supported", "partially_supported", "contradicted", "unsupported"],
       "x-fel-open-enum": false,
-      "description": "classify_claim over the edges: any contradictory -> contradicted; all entailed -> supported; a supporting edge alongside others -> partially_supported; else unsupported. Any failed integrity check makes the claim unsupported."
+      "description": "A function of citations, fixed by allOf below. Any failed integrity check (reason not null: not_found, hash_mismatch or quote_not_found) makes the claim unsupported, even when another citation has a contradictory edge. Otherwise classify_claim folds the edges: any contradictory -> contradicted; every edge entailed -> supported; otherwise at least one entailed or partial edge -> partially_supported; every edge irrelevant -> unsupported."
     },
     "citations": {
       "type": "array",
@@ -234,5 +234,171 @@
         }
       ]
     }
-  }
+  },
+  "allOf": [
+    {
+      "$comment": "An integrity failure on any citation makes the claim unsupported.",
+      "if": {
+        "properties": {
+          "citations": {
+            "contains": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": ["reason"]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "claim_status": {
+            "const": "unsupported"
+          }
+        }
+      }
+    },
+    {
+      "$comment": "No integrity failure and a contradictory edge: contradicted.",
+      "if": {
+        "properties": {
+          "citations": {
+            "items": {
+              "properties": {
+                "reason": {
+                  "const": null
+                }
+              }
+            },
+            "contains": {
+              "properties": {
+                "edge_status": {
+                  "const": "contradictory"
+                }
+              },
+              "required": ["edge_status"]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "claim_status": {
+            "const": "contradicted"
+          }
+        }
+      }
+    },
+    {
+      "$comment": "No integrity failure and every edge entailed: supported. Conversely, supported requires every edge entailed.",
+      "if": {
+        "properties": {
+          "citations": {
+            "items": {
+              "properties": {
+                "reason": {
+                  "const": null
+                },
+                "edge_status": {
+                  "const": "entailed"
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "claim_status": {
+            "const": "supported"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "claim_status": {
+            "not": {
+              "const": "supported"
+            }
+          }
+        }
+      }
+    },
+    {
+      "$comment": "No integrity failure and every edge irrelevant: unsupported.",
+      "if": {
+        "properties": {
+          "citations": {
+            "items": {
+              "properties": {
+                "reason": {
+                  "const": null
+                },
+                "edge_status": {
+                  "const": "irrelevant"
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "claim_status": {
+            "const": "unsupported"
+          }
+        }
+      }
+    },
+    {
+      "$comment": "No integrity failure, no contradictory edge, a supporting edge and a non-entailed edge: partially_supported.",
+      "if": {
+        "properties": {
+          "citations": {
+            "items": {
+              "properties": {
+                "reason": {
+                  "const": null
+                },
+                "edge_status": {
+                  "enum": ["entailed", "partial", "irrelevant"]
+                }
+              }
+            },
+            "allOf": [
+              {
+                "contains": {
+                  "properties": {
+                    "edge_status": {
+                      "enum": ["entailed", "partial"]
+                    }
+                  },
+                  "required": ["edge_status"]
+                }
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "edge_status": {
+                      "enum": ["partial", "irrelevant"]
+                    }
+                  },
+                  "required": ["edge_status"]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "claim_status": {
+            "const": "partially_supported"
+          }
+        }
+      }
+    }
+  ]
 }

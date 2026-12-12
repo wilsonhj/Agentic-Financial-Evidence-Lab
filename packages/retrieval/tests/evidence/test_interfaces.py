@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from fel_retrieval.evidence import interfaces as i
+from fel_retrieval.evidence import limits
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
 
@@ -248,6 +249,7 @@ def test_every_output_fixture_builds() -> None:
     hit = i.SearchHit(
         rank=search["rank"],
         kind=search["kind"],
+        period_key=search["period_key"],
         fused_score=search["fused_score"],
         lanes=tuple(i.LaneContribution(**lane) for lane in search["lanes"]),
         citation=_citation(search["citation"]),
@@ -310,6 +312,7 @@ def test_every_output_fixture_builds() -> None:
                     _day(period["start"]),
                     _day(period["end"]),
                 ),
+                period_key=fact["period_key"],
                 dimensions=fact["dimensions"],
                 reported_or_derived=fact["reported_or_derived"],
                 citation=_citation(fact["citation"]),
@@ -451,9 +454,9 @@ def test_other_declared_invariants() -> None:
     with pytest.raises(ValueError, match="exactly one"):
         i.ReadFilingRequest(document_id="d", accession="a")
     with pytest.raises(ValueError, match="scale"):
-        i.ClaimNumeric(Decimal("1"), "USD", 2, "FY2024")  # type: ignore[arg-type]
+        i.ClaimNumeric(Decimal("1"), "USD", 2, "2024-01-31")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="finite"):
-        i.ClaimNumeric(Decimal("NaN"), "USD", 0, "FY2024")
+        i.ClaimNumeric(Decimal("NaN"), "USD", 0, "2024-01-31")
     with pytest.raises(ValueError, match="1 to 10"):
         i.VerifyClaimRequest("claim", ())
     with pytest.raises(ValueError, match="1 to 10"):
@@ -469,6 +472,7 @@ def test_other_declared_invariants() -> None:
                 "USD",
                 0,
                 i.FactPeriod("instant", date(2024, 1, 31), None, None),
+                "2024-01-31",
                 {},
                 "reported",
                 CITATION,
@@ -901,3 +905,294 @@ def test_cited_span_parity() -> None:
     variants = set().union(*(set(v["properties"]) for v in items["oneOf"]))
     assert variants == _fields(i.SpanIdRef) | _fields(i.SpanRangeRef) | {"quote"}
     assert _fields(i.CitedSpan) == {"ref", "quote"}
+
+
+# ---------------------------------------------------------------------------
+# 4. ADR-0034 Amendment 4: one period grammar, served scales, claim-level rules
+# ---------------------------------------------------------------------------
+
+FACT_PERIOD = i.FactPeriod("duration", None, date(2023, 2, 1), date(2024, 1, 31))
+FACT = _load("fixtures", "mcp-get-financial-facts-output")["facts"][0]
+
+
+def _fact(**changes: Any) -> i.Fact:
+    fields: dict[str, Any] = {
+        "fact_id": FACT["fact_id"],
+        "concept": "us-gaap:Revenues",
+        "label": None,
+        "value": "34857",
+        "unit": "USD",
+        "scale": 6,
+        "period": FACT_PERIOD,
+        "period_key": "2023-02-01/2024-01-31",
+        "dimensions": {},
+        "reported_or_derived": "reported",
+        "citation": CITATION,
+        "restated_by": (),
+        "duplicate_of": None,
+    }
+    fields.update(changes)
+    return i.Fact(**fields)
+
+
+def test_period_key_pattern_is_the_schemas_and_the_typescript_export() -> None:
+    nodes = [
+        _load("schemas", "mcp-verify-claim-input")["properties"]["numeric"]["properties"]["period"],
+        _load("schemas", "mcp-get-financial-facts-input")["properties"]["period"],
+        _load("schemas", "mcp-search-filings-input")["properties"]["periods"]["items"],
+        _load("schemas", "mcp-evidence-context")["properties"]["filters"]["properties"]["period"],
+        _load("schemas", "mcp-get-financial-facts-output")["properties"]["facts"]["items"][
+            "properties"
+        ]["period_key"],
+        _load("schemas", "mcp-search-filings-output")["properties"]["results"]["items"][
+            "properties"
+        ]["period_key"],
+    ]
+    for node in nodes:
+        assert node["pattern"] == i.PERIOD_KEY_PATTERN
+    index_ts = (CONTRACTS / "src" / "index.ts").read_text()
+    assert f'"{i.PERIOD_KEY_PATTERN}"' in index_ts
+    scale = _load("schemas", "mcp-get-financial-facts-output")["properties"]["facts"]["items"][
+        "properties"
+    ]["scale"]
+    assert set(scale["enum"]) == i.NUMERIC_SCALES
+
+
+@pytest.mark.parametrize(
+    "key", ["2024-01-31", "2023-02-01/2024-01-31", "2024-02-29", "2024-01-31/2024-01-31"]
+)
+def test_is_period_key_accepts_calendar_dates_in_order(key: str) -> None:
+    assert i.is_period_key(key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "FY2024",
+        "Q1 FY2027",
+        "2024",
+        "2023-02-30",
+        "2023-02-29",
+        "2024-04-31",
+        "2024-01-31/2023-02-01",
+        "2024-13-01",
+        "2023-02-01/",
+        " 2024-01-31",
+        "2024-01-31\n",
+        "",
+        None,
+        20240131,
+    ],
+)
+def test_is_period_key_rejects_labels_impossible_dates_and_reversed_ranges(key: Any) -> None:
+    assert not i.is_period_key(key)
+
+
+def test_period_key_derives_from_the_fact_period() -> None:
+    assert i.period_key(FACT_PERIOD) == "2023-02-01/2024-01-31"
+    instant = i.FactPeriod("instant", date(2024, 1, 31), None, None)
+    assert i.period_key(instant) == "2024-01-31"
+    raw = FACT["period"]
+    fixture_period = i.FactPeriod(
+        raw["type"], _day(raw["instant"]), _day(raw["start"]), _day(raw["end"])
+    )
+    assert i.period_key(fixture_period) == FACT["period_key"]
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("instant", None, None, None), "only instant"),
+        (("instant", date(2024, 1, 31), date(2023, 2, 1), None), "only instant"),
+        (("duration", date(2024, 1, 31), date(2023, 2, 1), date(2024, 1, 31)), "only start"),
+        (("duration", None, None, date(2024, 1, 31)), "only start"),
+        (("duration", None, date(2024, 1, 31), date(2023, 2, 1)), "end before"),
+    ],
+)
+def test_fact_period_shape_follows_its_type(args: tuple[Any, ...], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        i.FactPeriod(*args)
+
+
+def test_fact_serves_only_verifier_scales_and_its_own_period_key() -> None:
+    assert _fact().period_key == "2023-02-01/2024-01-31"
+    for scale in (-3, 1, 2, 12, True):
+        with pytest.raises(ValueError, match="scale"):
+            _fact(scale=scale)
+    for key in ("FY2024", "2024-01-31", "2023-02-01/2024-01-30"):
+        with pytest.raises(ValueError, match="period_key"):
+            _fact(period_key=key)
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        (("34857", 6), ("34857", 6)),
+        (("1.2", 9), ("1.2", 9)),
+        (("125", 2), ("12500", 0)),
+        (("1.25", 1), ("12.5", 0)),
+        (("5", -3), ("0.005", 0)),
+        (("-12.50", -2), ("-0.125", 0)),
+        (("0", 2), ("0", 0)),
+        (("-0.0", -1), ("0", 0)),
+        (
+            ("12345678901234567890123456789012", 12),
+            ("12345678901234567890123456789012000000000000", 0),
+        ),
+    ],
+)
+def test_serve_fact_scale_is_exact(stored: tuple[str, int], served: tuple[str, int]) -> None:
+    result = i.serve_fact_scale(*stored)
+    assert result == served
+    value, scale = stored
+    assert Decimal(result[0]).scaleb(result[1]) == Decimal(value).scaleb(scale)
+    # A served tuple is one a Fact can carry.
+    _fact(value=result[0], scale=result[1])
+
+
+def test_serve_fact_scale_rejects_unstored_forms() -> None:
+    for value, scale in (("1e3", 0), ("+1", 0), ("1", 1.0), ("1", "6")):
+        with pytest.raises(ValueError):
+            i.serve_fact_scale(value, scale)  # type: ignore[arg-type]
+
+
+def test_a_fact_copied_into_verify_claim_is_a_valid_claim_numeric() -> None:
+    fact = _fact()
+    numeric = i.ClaimNumeric(
+        value=Decimal(fact.value),
+        unit=fact.unit,
+        scale=fact.scale,  # type: ignore[arg-type]
+        period=fact.period_key,
+        concept=fact.concept,
+    )
+    assert numeric.period == fact.period_key
+    limits.check_request(i.FactsRequest("CRM", 10, period=fact.period_key))
+    limits.check_request(i.SearchRequest("revenue", 5, periods=(fact.period_key,)))
+    i.ContextFilters(period=fact.period_key, periods=(fact.period_key,))
+
+
+@pytest.mark.parametrize("label", ["FY2024", "Q1 FY2027", "2023-02-30"])
+def test_period_inputs_reject_labels(label: str) -> None:
+    with pytest.raises(ValueError, match="period key"):
+        i.ClaimNumeric(Decimal("1"), "USD", 0, label)
+    for request, field in (
+        (i.FactsRequest("CRM", 10, period=label), "period"),
+        (i.SearchRequest("revenue", 5, periods=(label,)), "periods"),
+    ):
+        with pytest.raises(i.EvidenceReadError, match="period key") as raised:
+            limits.check_request(request)
+        assert (raised.value.code, raised.value.field) == ("invalid_input", field)
+    with pytest.raises(ValueError, match="period key"):
+        i.ContextFilters(period=label)
+    with pytest.raises(ValueError, match="period key"):
+        i.ContextFilters(periods=(label,))
+
+
+def test_search_hit_period_key_is_set_exactly_on_fact_hits() -> None:
+    lanes = (i.LaneContribution("facts", 1, "0.016393"),)
+    i.SearchHit(1, "fact", "2023-02-01/2024-01-31", "0.016393", lanes, CITATION)
+    i.SearchHit(1, "passage", None, "0.016393", lanes, CITATION)
+    with pytest.raises(ValueError, match="period key"):
+        i.SearchHit(1, "fact", None, "0.016393", lanes, CITATION)
+    with pytest.raises(ValueError, match="period key"):
+        i.SearchHit(1, "fact", "FY2024", "0.016393", lanes, CITATION)
+    for kind in ("passage", "table_row"):
+        with pytest.raises(ValueError, match="only a fact hit"):
+            i.SearchHit(1, kind, "2024-01-31", "0.016393", lanes, CITATION)  # type: ignore[arg-type]
+
+
+def test_integrity_failure_requires_its_reason_and_an_irrelevant_edge() -> None:
+    hash_bad = i.IntegrityChecks(True, False, None)
+    quote_bad = i.IntegrityChecks(True, True, False)
+    i.CitationVerdict(0, hash_bad, "hash_mismatch", "irrelevant", None)
+    for edge in ("entailed", "partial", "contradictory"):
+        with pytest.raises(ValueError, match="irrelevant edge"):
+            i.CitationVerdict(0, hash_bad, "hash_mismatch", edge, None)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="irrelevant edge"):
+            i.CitationVerdict(0, quote_bad, "quote_not_found", edge, None)  # type: ignore[arg-type]
+    # hash_valid false names hash_mismatch first, even if the quote also failed.
+    with pytest.raises(ValueError, match="first failed"):
+        i.CitationVerdict(0, hash_bad, "quote_not_found", "irrelevant", None)
+    with pytest.raises(ValueError, match="first failed"):
+        i.CitationVerdict(
+            0, i.IntegrityChecks(True, False, False), "quote_not_found", "irrelevant", None
+        )
+    with pytest.raises(ValueError, match="boolean hash_valid"):
+        i.CitationVerdict(0, i.IntegrityChecks(True, None, None), None, "partial", None)
+
+
+def _verdict_of(kind: str, index: int) -> i.CitationVerdict:
+    if kind == "hidden":
+        return i.CitationVerdict.not_visible(index)
+    if kind == "hash_bad":
+        return i.CitationVerdict(
+            index, i.IntegrityChecks(True, False, None), "hash_mismatch", "irrelevant", None
+        )
+    if kind == "quote_bad":
+        return i.CitationVerdict(
+            index, i.IntegrityChecks(True, True, False), "quote_not_found", "irrelevant", None
+        )
+    return i.CitationVerdict(index, i.IntegrityChecks(True, True, None), None, kind, None)  # type: ignore[arg-type]
+
+
+def _verdicts(*kinds: str) -> tuple[i.CitationVerdict, ...]:
+    return tuple(_verdict_of(kind, index) for index, kind in enumerate(kinds))
+
+
+@pytest.mark.parametrize(
+    ("kinds", "status"),
+    [
+        (("contradictory", "hash_bad"), "unsupported"),
+        (("contradictory", "quote_bad"), "unsupported"),
+        (("contradictory", "hidden"), "unsupported"),
+        (("entailed", "hidden"), "unsupported"),
+        (("entailed",), "supported"),
+        (("entailed", "entailed"), "supported"),
+        (("entailed", "partial"), "partially_supported"),
+        (("partial",), "partially_supported"),
+        (("contradictory", "entailed"), "contradicted"),
+        (("irrelevant", "irrelevant"), "unsupported"),
+    ],
+)
+def test_report_claim_status_is_fixed_by_its_citations(kinds: tuple[str, ...], status: str) -> None:
+    citations = _verdicts(*kinds)
+    assert i.expected_claim_status(citations) == status
+    i.VerificationReport("deterministic-v1", status, citations, "whitespace-collapse-v1")  # type: ignore[arg-type]
+    for other in ("supported", "partially_supported", "contradicted", "unsupported"):
+        if other != status:
+            with pytest.raises(ValueError, match="claim_status"):
+                i.VerificationReport("deterministic-v1", other, citations, "whitespace-collapse-v1")  # type: ignore[arg-type]
+
+
+def test_expected_claim_status_matches_the_builder_rule_exhaustively() -> None:
+    """Integrity failure first, then classify_claim: the rule #396's builder applies."""
+    import itertools
+
+    from fel_retrieval.verification import classify_claim
+
+    kinds = (
+        "entailed",
+        "partial",
+        "contradictory",
+        "irrelevant",
+        "hidden",
+        "hash_bad",
+        "quote_bad",
+    )
+    for size in (1, 2, 3):
+        for combo in itertools.product(kinds, repeat=size):
+            citations = _verdicts(*combo)
+            builder = (
+                "unsupported"
+                if any(v.reason is not None for v in citations)
+                else classify_claim([v.edge_status for v in citations])
+            )
+            assert i.expected_claim_status(citations) == builder, combo
+
+
+def test_report_names_citations_by_position() -> None:
+    with pytest.raises(ValueError, match="1 to 10"):
+        i.VerificationReport("deterministic-v1", "unsupported", (), "whitespace-collapse-v1")
+    shuffled = (_verdict_of("entailed", 1), _verdict_of("entailed", 0))
+    with pytest.raises(ValueError, match="request position"):
+        i.VerificationReport("deterministic-v1", "supported", shuffled, "whitespace-collapse-v1")

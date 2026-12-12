@@ -8,14 +8,21 @@ on:
   schedule:
     - cron: "0 6 * * 1" # Monday 06:00 UTC
   workflow_dispatch: {}
+  pull_request:
+    paths:
+      - .github/workflows/advisories.yml
+      - .github/scripts/advisory-pip-audit-locks.sh
+      - .github/scripts/advisory-pip-audit-locks.test.sh
+      - .github/scripts/advisories-workflow.test.sh
+      - docs/development/testing.md
 
 permissions:
-  issues: write
   contents: read
 
 jobs:
-  advisories:
-    name: Advisory scan
+  js-advisory-scan:
+    name: JS advisory scan
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -25,29 +32,35 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
-      - name: JS advisory scan
-        id: js_audit
-        run: |
+      - run: |
           pnpm install --frozen-lockfile
           node scripts/audit-bulk.mjs
+
+  py-advisory-scan:
+    name: Python advisory scan
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version-file: .python-version
           cache: pip
           cache-dependency-path: requirements-dev.lock
-      - name: Python advisory scan
-        id: py_audit
-        run: |
-          pip install --require-hashes -r requirements-dev.lock
-          pip-audit -r requirements.lock
-          pip-audit -r requirements-dev.lock
-          pip-audit -r scripts/runtime/build.lock
-          pip-audit -r scripts/runtime/image-tools.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - run: bash .github/scripts/advisory-pip-audit-locks.sh
 
-      - name: Open or update tracking issue on failure
-        if: failure()
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+  track-advisory-failure:
+    name: Open or update tracking issue on failure
+    runs-on: ubuntu-latest
+    needs: [js-advisory-scan, py-advisory-scan]
+    if: ${{ github.event_name != 'pull_request' && always() && (needs.js-advisory-scan.result == 'failure' || needs.py-advisory-scan.result == 'failure') }}
+    permissions:
+      issues: write
+      contents: read
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const date = new Date().toISOString().slice(0, 10);
@@ -58,8 +71,8 @@ jobs:
               `The scheduled dependency-advisory refresh failed.`,
               ``,
               `- Workflow run: ${runUrl}`,
-              `- JS advisory scan (\`node scripts/audit-bulk.mjs\`): ${{ steps.js_audit.outcome }}`,
-              `- Python advisory scan (\`pip-audit\`): ${{ steps.py_audit.outcome }}`,
+              `- JS advisory scan (\`node scripts/audit-bulk.mjs\`): ${{ needs.js-advisory-scan.result }}`,
+              `- Python advisory scan (\`pip-audit\`): ${{ needs.py-advisory-scan.result }}`,
               ``,
               `See docs/development/testing.md for how to reproduce locally.`,
             ].join("\n");
@@ -85,3 +98,12 @@ jobs:
                 labels: [label],
               });
             }
+
+  advisory-regression:
+    name: Advisory workflow regression
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash .github/scripts/advisory-pip-audit-locks.test.sh
+      - run: bash .github/scripts/advisories-workflow.test.sh

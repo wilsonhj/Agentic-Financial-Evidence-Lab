@@ -9,13 +9,19 @@
   "required": ["evidence_context", "coverage_note", "coverage", "live_status"],
   "properties": {
     "evidence_context": {
-      "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1",
-      "properties": {
-        "verifier_version": {
-          "const": "deterministic-v1",
-          "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+      "allOf": [
+        {
+          "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1"
+        },
+        {
+          "properties": {
+            "verifier_version": {
+              "const": "deterministic-v1",
+              "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+            }
+          }
         }
-      }
+      ]
     },
     "coverage_note": {
       "type": "object",

@@ -270,6 +270,49 @@ is authorized. Owner inputs 2 and 5 stay open.
 
 Different-vendor review and integration-lead approval remain merge gates.
 
+## Amendment 4 (2026-12-11): period keys, claim-level rules and bundle-safe outputs
+
+**Status: Accepted** under owner and integration-lead review on 2026-12-11.
+Issue #462 carries the change. It closes three gaps in the
+contract merged with #389, #401, #402, #406 and #407, before #396 and #397
+freeze against it. Design §7.2 and §7.6 hold the full rules.
+
+**1. One period grammar.** Every MCP period is a _period key_: `YYYY-MM-DD` for
+an instant, or `YYYY-MM-DD/YYYY-MM-DD` for a duration, with start and end as
+XBRL reports them. This applies to `verify_claim` `numeric.period`,
+`get_financial_facts` `period`, `search_filings` `periods` and the frozen
+context filters. Facts and `fact` search hits carry `period_key`; other hits
+carry `null`. Fiscal labels are no longer accepted. A date that is not on the
+calendar, or an end before its start, returns `invalid_input`.
+
+**2. Served tuples round-trip.** `get_financial_facts` serves `scale` only as 0,
+3, 6 or 9. A stored fact with another scale is served re-expressed exactly at
+scale 0. `verify_claim` compares a claim with the same served tuple (`value`,
+`unit`, `scale`, `period_key`) of the fact behind the cited span, so a fact
+copied into `numeric` cannot be contradicted by its own tuple.
+
+**3. Integrity failures take precedence.** Any failed integrity check makes the
+claim `unsupported`, including when another citation has a `contradictory`
+edge. The report cannot stand behind a contradiction while some cited
+evidence was not the evidence it checked. The contradictory edge stays visible
+on its citation. Otherwise `classify_claim` applies unchanged, so `supported`
+requires every edge to be `entailed`. `claim_status` is a function of the
+citations. The report schema and `VerificationReport` both enforce it, and
+`CitationVerdict` requires an `irrelevant` edge for every integrity failure.
+
+**4. Output schemas are bundle-safe.** No MCP schema places keywords beside a
+`$ref`. Each tool's `evidence_context` refinement is
+`allOf: [{"$ref": ...}, {"properties": ...}]`. A test validates every output
+fixture against a dereferenced, shallow-merged bundle.
+
+The MCP schemas stay at `$id` `v1` and `x-fel-version` 1.0.0, as they did under
+Amendments 1 and 2: no lane has frozen against them or shipped them.
+`reader-response/v1` moves to 1.2.1, because it now enforces its documented
+rule that `public_at_basis` is present exactly when `public_at` is. OpenAPI
+`DocumentMeta` gains the same rule, and the generated client does not change.
+
+Different-vendor review and integration-lead approval remain merge gates.
+
 ## Consequences
 
 - One reviewed contract package (#392) freezes the migration, schemas and

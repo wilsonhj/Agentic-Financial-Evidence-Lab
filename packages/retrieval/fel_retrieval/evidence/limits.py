@@ -19,7 +19,7 @@ from fel_retrieval.evidence import interfaces as i
 MAX_QUERY_CHARS: Final = 500
 MAX_NAME_CHARS: Final = 200  # company, companies[], concept
 MAX_FORM_CHARS: Final = 20
-MAX_PERIOD_CHARS: Final = 32
+MAX_PERIOD_CHARS: Final = len("YYYY-MM-DD/YYYY-MM-DD")  # the longest period key
 MAX_HEADING_CHARS: Final = 500
 MAX_CURSOR_CHARS: Final = 2048
 MAX_COMPANIES: Final = 10
@@ -79,6 +79,16 @@ def _items(
         raise invalid_input(field, f"must hold 1 to {maximum} distinct items")
 
 
+def _period(field: str, value: object) -> None:
+    # One grammar (ADR-0034 Amendment 4): the schema pattern, plus real
+    # calendar dates in order, which no pattern can check.
+    if not i.is_period_key(value):
+        raise invalid_input(
+            field,
+            "must be a period key (YYYY-MM-DD or YYYY-MM-DD/YYYY-MM-DD) of real dates in order",
+        )
+
+
 def _count(field: str, value: object, maximum: int) -> None:
     if type(value) is not int or not 1 <= value <= maximum:
         raise invalid_input(field, f"must be an integer from 1 to {maximum}")
@@ -108,6 +118,8 @@ def check_request(request: object) -> None:
             "forms", request.forms, MAX_FORMS, MAX_FORM_CHARS, FORM_PATTERN, case_insensitive=True
         )
         _items("periods", request.periods, MAX_PERIODS, MAX_PERIOD_CHARS)
+        for period in request.periods or ():
+            _period("periods", period)
     elif isinstance(request, i.ReadFilingRequest):
         if request.document_id is not None:
             check_uuid("document_id", request.document_id)
@@ -122,7 +134,8 @@ def check_request(request: object) -> None:
         _text("company", request.company, MAX_NAME_CHARS)
         _count("limit", request.limit, MAX_LIMIT)
         _optional_text("concept", request.concept, MAX_NAME_CHARS)
-        _optional_text("period", request.period, MAX_PERIOD_CHARS)
+        if request.period is not None:
+            _period("period", request.period)
         _optional_text("cursor", request.cursor, MAX_CURSOR_CHARS)
     elif isinstance(request, i.SpanIdRef):
         check_uuid("span_id", request.span_id)
