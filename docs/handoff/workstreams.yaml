@@ -1827,6 +1827,15 @@ packages:
       - workers/tests/extraction/test_span_scope_binding.py
       - workers/tests/extraction/test_run_binding.py
       - workers/tests/extraction/test_postgres_crash_resume.py # _seed_parents + 0012 public_at probe: span in the pinned corpus, published before every seeded as_of
+  - id: PNPM-SUPPLY-CHAIN
+    issue: 470
+    tasks: [] # Security-scan finding: pnpm supply-chain settings (release age, trust downgrade, exotic subdependencies) were off.
+    depends_on: []
+    team: integration
+    branch: claude/busy-darwin-5e309i
+    status: review # Registered 2026-12-11 with its draft PR; owner-requested repair. Shared root config, so contract-change plus an integration-lead authorization record (#141 table, workspace row); no ADR. The branch name was reused from FIX-EVIDENCE-SPAN-SCOPE (#451), whose PR #455 merged on 2026-11-23; the branch was restarted from main at fac168e.
+    allowed_paths:
+      - pnpm-workspace.yaml # adds minimumReleaseAge, trustPolicy, trustPolicyExclude and blockExoticSubdeps; overrides unchanged
   # --- Documentation-only research packages ---
   # Research and specification only; neither dispatches implementation work.
   # Both list docs/research/README.md for one index entry each, so their merges
