@@ -89,7 +89,7 @@ and `reader-response/v1` (then 1.2.0) gain four optional fields: `accepted_at`,
 `public_at`, `public_at_basis` (`acceptance` or `next_session_open`) and
 `timestamp_precision` (`date` or `second`).
 
-### Period keys, claim rules and bundling (ADR-0034 Amendment 4, proposed)
+### Period keys, claim rules and bundling (ADR-0034 Amendment 4)
 
 - **Period keys.** Every MCP period input and frozen filter, and `period_key`
   on facts and `fact` search hits, uses `MCP_PERIOD_KEY_PATTERN` from
