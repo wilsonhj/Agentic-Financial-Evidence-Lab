@@ -98,6 +98,31 @@ packages:
 # need; the floor lives in pnpm-lock.yaml, which is what audit-bulk.mjs reads and
 # what `pnpm install --frozen-lockfile` enforces in CI. Do not "tidy" this into a
 # global nanoid override.
+# Supply-chain settings (pnpm >= 10.26; packageManager pins 10.33.0). They apply
+# whenever pnpm resolves versions: `pnpm add`, `pnpm update`, a lockfile
+# regeneration. Two of them are pnpm 11's defaults; set here so the policy does
+# not depend on which pnpm major runs.
+# - minimumReleaseAge: a version must have been published for this many minutes
+#   (1440 = one day) before pnpm resolves it. Most malicious releases are found
+#   and pulled from the registry within hours, so a fresh hijack cannot land in
+#   this lockfile on the day it is published.
+# - trustPolicy no-downgrade: refuse a version whose publish trust evidence
+#   (trusted publisher, provenance) is weaker than an earlier release of the same
+#   package. That is the signature of a stolen token publishing outside CI.
+# - blockExoticSubdeps: only direct dependencies may come from git URLs or raw
+#   tarballs; every transitive dependency must come from the registry.
+minimumReleaseAge: 1440
+trustPolicy: no-downgrade
+# Version-scoped exceptions only, each with its reason; never a bare package
+# name, which would switch the check off for every future release of it.
+# - undici-types@6.21.0 (via @types/node@22.20.7 in @fel/contracts): published
+#   without provenance after earlier releases that had it. A `pnpm update -r
+#   --lockfile-only` on 2026-12-11 stopped on it with ERR_PNPM_TRUST_DOWNGRADE
+#   and on nothing else. It is a types-only package already in this lockfile.
+trustPolicyExclude:
+  - "undici-types@6.21.0"
+blockExoticSubdeps: true
+
 overrides:
   "postcss": "^8.5.23"
   "minimatch@^10": "^11.0.10"
