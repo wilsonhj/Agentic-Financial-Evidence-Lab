@@ -270,10 +270,10 @@ is authorized. Owner inputs 2 and 5 stay open.
 
 Different-vendor review and integration-lead approval remain merge gates.
 
-## Amendment 4 (proposed 2026-12-05): period keys, claim-level rules and bundle-safe outputs
+## Amendment 4 (2026-12-11): period keys, claim-level rules and bundle-safe outputs
 
-**Status: Proposed.** It takes effect only when the owner or integration lead
-accepts it. Issue #462 carries the change. It closes three gaps in the
+**Status: Accepted** under owner and integration-lead review on 2026-12-11.
+Issue #462 carries the change. It closes three gaps in the
 contract merged with #389, #401, #402, #406 and #407, before #396 and #397
 freeze against it. Design §7.2 and §7.6 hold the full rules.
 
