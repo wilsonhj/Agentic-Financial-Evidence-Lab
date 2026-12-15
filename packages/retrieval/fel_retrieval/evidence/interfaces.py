@@ -18,11 +18,12 @@ keyword:
 
 Conventions the implementations must keep (design contract §6-§7):
 
-* **Context.** Every method takes a resolved ``EvidenceContext``. Every result
-  returns that context unchanged as ``evidence_context``, with a
-  ``CoverageNote``. Only ``resolve_context`` turns request inputs into a
-  context, and it never falls back from an unavailable pin. Every evidence
-  tool accepts ``corpus_version_id``, including company and citation reads.
+* **Context.** Only ``resolve_context`` resolves the cutoff, mode and version
+  pins; no read may replace them or fall back from an unavailable pin.
+  After a guarded selection, ``get_citation`` and ``read_filing`` return a
+  copy with the selected document version and parser. A filing read also
+  freezes the resolved section ID in its filters before issuing a cursor.
+  Every tool accepts ``corpus_version_id``, including company and citation reads.
   Non-index tools keep ``index_version_id=None`` even when indexes change;
   search resolves the index it actually uses. Corpus status validates and
   echoes an explicit index pin, or keeps None when omitted. Non-verification

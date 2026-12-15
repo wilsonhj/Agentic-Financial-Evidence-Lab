@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -102,7 +103,10 @@ def test_a_visible_span_is_returned_with_its_recomputed_hash(read: Any) -> None:
     result = read()
     citation = result.citation
     assert result.hash_verified is True
-    assert result.evidence_context is read.context  # returned unchanged
+    assert result.evidence_context == replace(
+        read.context, document_version_id=VERSION, parser_version="edgar-html-v3"
+    )
+    assert read.context.document_version_id is None
     assert citation == i.Citation(
         span_id=SPAN,
         accession="0001108524-24-000012",

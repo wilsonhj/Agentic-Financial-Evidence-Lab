@@ -51,6 +51,19 @@ const fileName = (tool: string, side: "input" | "output") =>
   `mcp-${tool.replace(/_/g, "-")}-${side}`;
 
 describe("replay context (ADR-0034 Amendment 2)", () => {
+  it("single-document reads echo the guarded selection, including a resolved heading", () => {
+    const result = fixture("mcp-get-citation-output");
+    const filing = fixture("mcp-read-filing-output");
+    for (const [context, selected] of [
+      [result.evidence_context, result.citation],
+      [filing.evidence_context, filing.document],
+    ]) {
+      expect(context.document_version_id).toBe(selected.document_version_id);
+      expect(context.parser_version).toBe(selected.parser_version);
+    }
+    expect(filing.evidence_context.filters.section).toBe(filing.section.section_id);
+  });
+
   it("every evidence tool accepts an optional corpus pin without weakening input bounds", () => {
     for (const tool of TOOLS) {
       const valid = validator(MCP_TOOL_SCHEMAS[tool].input);
@@ -186,6 +199,12 @@ describe("MCP tool registry", () => {
 });
 
 describe("as_of (design contract §6.1, §7.4)", () => {
+  it.each(TOOLS)("%s admits the UTC floor expressed in the previous local year", (tool) => {
+    const accepts = validator(MCP_TOOL_SCHEMAS[tool].input);
+    const input = fixture(fileName(tool, "input"));
+    expect(accepts({ ...input, as_of: "1993-12-31T19:00:00-05:00" })).toBe(true);
+  });
+
   const valid = validator(SCHEMA_IDS.mcpGetCitationInput);
   const withAsOf = (as_of: unknown) => ({ ...fixture("mcp-get-citation-input"), as_of });
 
@@ -531,7 +550,12 @@ describe("verification report (design contract §7.2)", () => {
     // A lone partial edge with no integrity failure is partially_supported.
     expect(
       valid({
-        ...withCitation({ ...visible, checks: { ...visible.checks, quote_found: null } }),
+        ...withCitation({
+          ...visible,
+          checks: { ...visible.checks, quote_found: null },
+          edge_status: "partial",
+          numeric_checks: null,
+        }),
         claim_status: "partially_supported",
       }),
     ).toBe(true);

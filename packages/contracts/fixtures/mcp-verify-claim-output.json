@@ -31,8 +31,14 @@
           "quote_found": true
         },
         "reason": null,
-        "edge_status": "partial",
-        "numeric_checks": null
+        "edge_status": "contradictory",
+        "numeric_checks": {
+          "value": false,
+          "unit": false,
+          "period": true,
+          "sign": true,
+          "scale": false
+        }
       },
       {
         "index": 1,

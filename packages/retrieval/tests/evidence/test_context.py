@@ -12,6 +12,7 @@ import pytest
 from fel_retrieval import content_sha256
 from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.context import effective_as_of, resolve_context
+from fel_retrieval.index_build import IndexBuildError, publish_index_version
 from fel_retrieval.index_version import index_version_id
 
 NOW = datetime(2026, 11, 14, 15, 30, 0, 123456, tzinfo=UTC)
@@ -37,6 +38,7 @@ def _error(code: str, field: str | None) -> Any:
             datetime(2024, 3, 6, 21, 14, 9, tzinfo=UTC),
         ),
         (datetime(1994, 1, 1, tzinfo=UTC), datetime(1994, 1, 1, tzinfo=UTC)),
+        (datetime.fromisoformat("1993-12-31T19:00:00-05:00"), datetime(1994, 1, 1, tzinfo=UTC)),
     ],
 )
 def test_effective_as_of(as_of: datetime | date | None, expected: datetime) -> None:
@@ -52,6 +54,7 @@ def test_effective_as_of(as_of: datetime | date | None, expected: datetime) -> N
         date(2026, 11, 15),
         datetime(1994, 1, 1, tzinfo=UTC) - MICRO,
         date(1993, 12, 31),
+        datetime.fromisoformat("1994-01-01T00:00:00+01:00"),
         datetime(9999, 12, 31, 23, 0, tzinfo=timezone(timedelta(hours=-5))),
         datetime(1, 1, 1, 1, 0, tzinfo=timezone(timedelta(hours=5))),
     ],
@@ -182,16 +185,19 @@ def test_an_incompatible_index_pin_is_named(fake_conn: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _index(conn: Any, corpus_version_id: str, status: str) -> str:
+def _index(conn: Any, corpus_version_id: str, status: str, provider: str = "none") -> str:
     config_hash = content_sha256(str(uuid.uuid4()))
     identity = index_version_id(
-        corpus_version_id=corpus_version_id, config_hash=config_hash, provider="none", model="none"
+        corpus_version_id=corpus_version_id,
+        config_hash=config_hash,
+        provider=provider,
+        model=provider,
     )
     conn.execute(
         "INSERT INTO retrieval_index_versions (id, corpus_version_id, chunker_version, "
         "config_hash, embedding_provider, embedding_model) VALUES (%s, %s, 'c/1', %s, "
-        "'none', 'none')",
-        (identity, corpus_version_id, config_hash),
+        "%s, %s)",
+        (identity, corpus_version_id, config_hash, provider, provider),
     )
     steps = {
         "building": "UPDATE retrieval_index_versions SET status = 'building' WHERE id = %s",
@@ -241,6 +247,24 @@ def test_an_omitted_corpus_pin_resolves_the_active_corpus(
                 "UPDATE corpus_versions SET is_active = true, status = 'active' WHERE id = %s",
                 (previous[0],),
             )
+
+
+def test_keyword_publication_never_takes_the_rest_default(
+    pg_conn: Any, evidence_helpers: Any
+) -> None:
+    corpus = evidence_helpers.new_corpus(pg_conn)
+    active = "SELECT id FROM retrieval_index_versions WHERE is_active"
+    before = pg_conn.execute(active).fetchall()
+    keyword = _index(pg_conn, corpus, "building")
+    with pytest.raises(IndexBuildError, match="keyword"):
+        publish_index_version(pg_conn, keyword)
+    publish_index_version(pg_conn, keyword, activate=False)
+    dense = _index(pg_conn, corpus, "ready", provider="mock")
+    assert pg_conn.execute(active).fetchall() == before
+    request = i.ContextRequest(request_time=NOW, corpus_version_id=corpus, require_index=True)
+    assert resolve_context(pg_conn, request).index_version_id == keyword
+    pinned = i.ContextRequest(request_time=NOW, corpus_version_id=corpus, index_version_id=dense)
+    assert resolve_context(pg_conn, pinned).index_version_id == dense
 
 
 def test_index_pins_against_postgres(pg_conn: Any, evidence_helpers: Any) -> None:

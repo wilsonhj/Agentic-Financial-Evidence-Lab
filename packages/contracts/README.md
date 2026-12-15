@@ -89,6 +89,17 @@ and `reader-response/v1` (then 1.2.0) gain four optional fields: `accepted_at`,
 `public_at`, `public_at_basis` (`acceptance` or `next_session_open`) and
 `timestamp_precision` (`date` or `second`).
 
+**Reader rollout gate.** A reader built against the former closed
+`documentMeta` rejects even the default `timestamp_precision: "date"` on
+existing rows. Deploy readers accepting all four optional fields **before**
+the API can emit them (including via `SELECT d.*` after migration 0012).
+Drain older clients or keep them on the old API. Smoke-test a target and
+a sibling with both date-only and verified metadata before switching
+traffic. Roll back the producer first; do not roll back only the reader.
+Deploy the publication-aware retrieval lanes and reader/corpus predicates
+before enabling writers or backfills that populate `public_at`: the 0012
+candidate guard can otherwise reject a stale lane's entire transaction.
+
 ### Period keys, claim rules and bundling (ADR-0034 Amendment 4)
 
 - **Period keys.** Every MCP period input and frozen filter, and `period_key`

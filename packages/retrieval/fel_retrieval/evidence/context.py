@@ -36,11 +36,14 @@ _PINNED_INDEX: Final = (
     "SELECT id FROM retrieval_index_versions "
     "WHERE id = %s AND corpus_version_id = %s AND status IN ('ready', 'superseded')"
 )
-# The active index when it belongs to this corpus, else its latest published one.
+# Prefer a ready keyword build. Until one exists, the lexical lanes of a
+# published index remain usable without ever resolving its embedding provider.
 _CORPUS_INDEX: Final = (
     "SELECT id FROM retrieval_index_versions "
     "WHERE corpus_version_id = %s AND status IN ('ready', 'superseded') "
-    "ORDER BY is_active DESC, published_at DESC, id DESC LIMIT 1"
+    "ORDER BY (status = 'ready' AND embedding_provider = 'none' "
+    "AND embedding_model = 'none') DESC, "
+    "is_active DESC, published_at DESC, id DESC LIMIT 1"
 )
 
 

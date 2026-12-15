@@ -116,7 +116,7 @@ because #402 merged: #404 is a separate required dependency. #405 requires
 | #394 | `apps/api/app/corpus.py`, `apps/api/app/reader.py`, `apps/api/tests/**`, `packages/retrieval/fel_retrieval/lanes.py`, lane tests |
 | #395 | `packages/retrieval/fel_retrieval/evidence/**` except `interfaces.py`, `packages/retrieval/tests/evidence/**` |
 | #396 | `packages/retrieval/fel_retrieval/verification.py`, `verification_report.py`, verification tests |
-| #397 | `packages/mcp-server/**`, the mount in `apps/api/app/main.py`, one setting in `apps/api/app/config.py`, one mount test |
+| #397 | `packages/mcp-server/**`, the mount in `apps/api/app/main.py`, one setting in `apps/api/app/config.py`, one mount test, runtime wheel registration in `scripts/runtime/install.sh` and installed smoke in `scripts/runtime/verify.py` |
 | #398 | `plugins/financial-evidence-lab/**`, `.claude-plugin/marketplace.json` |
 | #399 | `evals/mcp/**` |
 | #400 | `infra/**`, `docs/runbooks/**`, `docs/handoff/CREDENTIALS.md` |
@@ -124,6 +124,11 @@ because #402 merged: #404 is a separate required dependency. #405 requires
 
 Rules:
 
+- Before enabling the mount, verify the installed wheel and disabled API
+  startup outside the checkout. The two runtime script changes require
+  explicit lead review with #397; the ADR-0008 scaffold exception does not
+  cover the runtime builder. Apply the [reader rollout gate](../../packages/contracts/README.md)
+  before publishing acceptance metadata. Merge order alone is not a deployment gate.
 - #394, #395 and #396 share `packages/retrieval` but no file. #395 imports
   `lanes.py` and must not edit it.
 - #394 and #397 both touch `apps/api`. #394 owns two modules and the test

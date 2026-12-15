@@ -101,7 +101,8 @@ Added on 2026-11-16 under ADR-0034 Amendment 3, decision 1. It follows #393.
 - `MCP-405` Implement fact reads that exclude company-facts snapshots and
   filter lineage links by visibility (`FR-MCP-008`).
 - `MCP-406` Implement keyword-only search and index build with no provider
-  (`FR-MCP-009`).
+  (`FR-MCP-009`). Publish with `activate=False`; prove MCP resolves the
+  keyword default without changing the active REST index (§6.3).
 - `MCP-407` Enforce request limits before database work, on the read-only
   role with a statement timeout (`FR-MCP-010`, `013`).
 
@@ -118,11 +119,14 @@ Added on 2026-11-16 under ADR-0034 Amendment 3, decision 1. It follows #393.
 ## MCP-SERVER (#397)
 
 - `MCP-601` Scaffold `packages/mcp-server` and register it with the shared
-  gates.
+  gates. Include its wheel in `scripts/runtime/install.sh`. In the installed
+  environment outside the source tree, `scripts/runtime/verify.py` must
+  import `fel_mcp` and the API with the mount disabled. Smoke-test the
+  installed stdio entry point and enabled ASGI mount with mock dependencies.
 - `MCP-602` Implement the eight tools with annotations, schemas, structured
   content and resource links (`FR-MCP-001`).
 - `MCP-603` Map errors (§7.5) and enforce the deadline, concurrency caps and
-  global budget (§7.4).
+  global budget (§7.4) across tool calls and both resource templates.
 - `MCP-604` Provide the stdio entry point and the ASGI app with host and
   origin validation.
 - `MCP-605` Mount at `/mcp` behind an explicit setting, with no tenant
@@ -146,9 +150,11 @@ Added on 2026-11-16 under ADR-0034 Amendment 3, decision 1. It follows #393.
 - `MCP-804` Determinism and replay across a corpus publish and index
   rebuild, excluding only cursor token bytes and `live_status`; verify
   cursor nullness, context binding and expiry independently.
-- `MCP-805` Error-contract and request-limit scenarios.
+- `MCP-805` Error-contract and request-limit scenarios, including mixed
+  `tools/call` and `resources/read` traffic and resource cutoff/hash parity.
 - Register `evals/mcp` in root pytest collection when the subtree lands and
-  prove a failing MCP test fails the normal CI invocation.
+  prove the normal PostgreSQL-backed CI invocation collects and runs the
+  MCP tests and propagates a failing test.
 - `MCP-806` Retrieval baseline over the 65-question seed, reported and not
   gated.
 
