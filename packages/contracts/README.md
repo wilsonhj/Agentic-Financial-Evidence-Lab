@@ -73,7 +73,7 @@ tools fix `verifier_version` to `deterministic-v1`; `verify_claim` keeps its
 explicit verifier pin and defaults to `deterministic-v1` when omitted.
 
 **Compatibility decision (#472).** Retain MCP v1 (1.0.0) under the
-pre-release rule in [ADR-0034, Amendment 4](../decisions/ADR-0034-public-read-only-evidence-surface.md).
+pre-release rule in [ADR-0034, Amendment 4](../../docs/decisions/ADR-0034-public-read-only-evidence-surface.md).
 The MCP server has not shipped. The change affects only an omitted search
 index: prefer the newest ready keyword build, then the active published
 index for the corpus, then its newest published index. Break publication
