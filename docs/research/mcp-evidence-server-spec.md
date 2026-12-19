@@ -276,8 +276,10 @@ replayable (ADR-0034 Amendment 2):
   (`none`/`none`) versions with `activate=False`; the single global active
   slot is the REST embedding default. An omitted pin selects the corpus's
   latest ready keyword build, otherwise its active or latest published
-  index (publication time, then ID descending). Only lexical, facts and
-  tables lanes run, even on a dense-capable index. Return the selected pin.
+  index (publication time, then ID descending). A legacy active keyword
+  build gets no priority over a newer ready keyword build. Only lexical,
+  facts and tables lanes run, even on a dense-capable index. Return the
+  selected pin.
   Other evidence tools do not use an index and return
   `evidence_context.index_version_id: null`, regardless of active indexes.
   Internally, only the search adapter sets `ContextRequest.require_index`;
@@ -294,8 +296,12 @@ replayable (ADR-0034 Amendment 2):
   mode, corpus/index/parser/verifier pins, selected document version where
   applicable, and frozen filters. After visibility and integrity checks,
   single-document reads add the selected version and parser to a copy of
-  the context. Resolve a heading to a section ID before freezing the cursor
-  filters. Never change the cutoff, mode, corpus, index or verifier.
+  the context. Within the visible document version, resolve an exact heading
+  path to a section ID before freezing the cursor filters. For duplicate
+  paths choose the first in document order (lowest section ordinal); an
+  explicit section ID selects that exact section. Missing or hidden
+  selections return `not_found`. Never change the cutoff, mode, corpus,
+  index or verifier.
   Clients replay by passing the original
   inputs, explicit cutoff and the applicable request pins back to the tool.
 - The same resolved context and input reproduce byte-identical evidence,
@@ -487,9 +493,11 @@ grade its own work. Independent semantic entailment is deferred to phase 4 (§11
 ### 7.4 Request limits and backend work bounds
 
 Output caps alone do not bound work. One admitted request could still trigger
-large reads and hashing. Input schemas enforce these maxima, and an
-over-limit request is rejected with `invalid_input` before any database
-work. The numbers are proposed defaults that ADR-0034 freezes.
+large reads and hashing. Schemas enforce the static input limits. The
+service normalizes `as_of` to UTC and checks both bounds before database
+work; a negative offset can put a 1993-12-31 local instant in 1994 UTC.
+Reject invalid inputs before lookup with `invalid_input`; cursor expiry
+and binding errors follow §7.5. ADR-0034 freezes these limits.
 
 | Field | Limit |
 |---|---|
@@ -541,7 +549,7 @@ actionable, as the connector review criteria require.
 | `not_found` | The reference is missing **or** hidden by the cutoff. Both cases are identical outward. | No | Check the identifier, or search within the current context. |
 | `invalid_input` | Schema or §7.4 limit violation, or a cursor used with a different context | No | Names `field` and the violated constraint. |
 | `cursor_expired` | Cursor older than its lifetime | No | Restart the listing with the same `evidence_context`. |
-| `pin_unavailable` | Pinned corpus, index or verifier version unknown, unpublished, retired or incompatible (§6.3) | No | Names the pin. Omit it to start a new context on active versions. |
+| `pin_unavailable` | Pinned corpus, index or verifier version unknown, unpublished, retired or incompatible (§6.3) | No | Names the pin. Omit it to resolve the default for a new context (§6.3). |
 | `rate_limited` | Per-IP or global token bucket empty | Yes | Wait `retry_after_seconds`. |
 | `overloaded` | Concurrency cap reached | Yes | Wait `retry_after_seconds`. |
 | `deadline_exceeded` | Request deadline hit | Yes | Narrow filters or `top_k`, then retry. |
@@ -805,6 +813,9 @@ integration.
      hidden, oversized and hash-mismatched evidence.
    - Publish a keyword index beside an active REST index. Verify both
      defaults independently, then replay a pinned search after rebuild.
+   - With two identical heading paths, verify document-order selection and
+     replay by the frozen section ID. Check an explicit ID for the second
+     occurrence independently.
 7. **Error contract.** Each §7.5 code is produced by a fixture scenario, with
    the documented `retryable` flag, `field` and recovery text. No error
    message contains filing text or hidden-document facts.

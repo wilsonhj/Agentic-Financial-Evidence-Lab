@@ -199,6 +199,14 @@ describe("MCP tool registry", () => {
 });
 
 describe("as_of (design contract §6.1, §7.4)", () => {
+  it("keeps the same cutoff rules on all eight tools", () => {
+    const reference = load("schemas/mcp-get-citation-input.schema.json").properties.as_of;
+    for (const tool of TOOLS) {
+      const input = load(`schemas/${fileName(tool, "input")}.schema.json`);
+      expect(input.properties.as_of, tool).toEqual(reference);
+    }
+  });
+
   it.each(TOOLS)("%s admits the UTC floor expressed in the previous local year", (tool) => {
     const accepts = validator(MCP_TOOL_SCHEMAS[tool].input);
     const input = fixture(fileName(tool, "input"));
@@ -219,12 +227,13 @@ describe("as_of (design contract §6.1, §7.4)", () => {
     }
   });
 
-  it("rejects naive datetimes, pre-1994 cutoffs and non-strings", () => {
+  it("rejects naive datetimes, unambiguous pre-floor dates and non-strings", () => {
     for (const value of [
       "2024-03-07T14:30:00",
       "2024-03-07 14:30:00Z",
       "1993-12-31",
       "1993-12-31T23:59:59Z",
+      "1993-12-31T23:59:59+01:00",
       "",
       1709821800,
     ]) {

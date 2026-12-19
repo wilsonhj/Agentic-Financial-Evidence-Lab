@@ -119,7 +119,10 @@ Added on 2026-11-16 under ADR-0034 Amendment 3, decision 1. It follows #393.
 ## MCP-SERVER (#397)
 
 - `MCP-601` Scaffold `packages/mcp-server` and register it with the shared
-  gates. Include its wheel in `scripts/runtime/install.sh`. In the installed
+  gates. In the same change as adding its wheel to `scripts/runtime/install.sh`,
+  include `packages/mcp-server/` in `.dockerignore` and copy it into
+  `infra/docker/api.Dockerfile` before installation. Prove a clean image
+  build, non-root startup, disabled mount and working `/health`. In the installed
   environment outside the source tree, `scripts/runtime/verify.py` must
   import `fel_mcp` and the API with the mount disabled. Smoke-test the
   installed stdio entry point and enabled ASGI mount with mock dependencies.

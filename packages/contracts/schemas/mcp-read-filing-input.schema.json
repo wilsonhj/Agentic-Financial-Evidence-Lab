@@ -22,7 +22,7 @@
         {
           "type": "string",
           "format": "date-time",
-          "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}|1993-12-31(?=.*-[0-9]{2}:[0-9]{2}$))T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
         },
         {
           "type": "string",
@@ -38,7 +38,7 @@
       "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
     },
     "section": {
-      "description": "Section id, or heading path from the outline.",
+      "description": "Exact section ID, or a heading path from the outline. For duplicate paths the first section in document order wins; use the ID to select a later occurrence.",
       "oneOf": [
         {
           "type": "string",

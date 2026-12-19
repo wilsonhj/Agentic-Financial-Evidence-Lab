@@ -1695,6 +1695,8 @@ packages:
       - apps/api/tests/test_mcp_mount.py # Serialize after #394 releases apps/api/tests/**.
       - scripts/runtime/install.sh # #472: add only the fel_mcp wheel; lead review.
       - scripts/runtime/verify.py # #472: installed module smoke, outside the source tree.
+      - .dockerignore # #397: include only packages/mcp-server/; retain secret exclusions.
+      - infra/docker/api.Dockerfile # #397: copy that package before install; serialize with #400.
       - pyproject.toml # Mechanical package directory lists only; ADR-0008 and ADR-0034 Amendment 2.
       - Makefile # Mechanical package directory lists only.
       - .github/workflows/ci.yml # Python job package directory lists only; schedule shared hunks with lead.

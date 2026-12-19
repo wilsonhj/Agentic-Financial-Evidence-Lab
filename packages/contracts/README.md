@@ -72,6 +72,17 @@ null, with current index inventory confined to `live_status`. Non-verification
 tools fix `verifier_version` to `deterministic-v1`; `verify_claim` keeps its
 explicit verifier pin and defaults to `deterministic-v1` when omitted.
 
+**Compatibility decision (#472).** Retain MCP v1 (1.0.0) under the
+pre-release rule in [ADR-0034, Amendment 4](../decisions/ADR-0034-public-read-only-evidence-surface.md).
+The MCP server has not shipped. The change affects only an omitted search
+index: prefer the newest ready keyword build, then the active published
+index for the corpus, then its newest published index. Break publication
+ties by descending ID. A legacy active keyword build has no special rank.
+Explicit pins, the REST default and stored identities do not change. The
+offset fix admits equivalent representations of the same UTC instant.
+After release, changing the default's meaning requires the breaking-change
+process in [VERSIONING.md](VERSIONING.md).
+
 For an explicit cutoff and applicable pins, context and evidence replay
 byte-identically. `get_corpus_status.live_status` and expiring cursor token
 bytes are the two exemptions. Cursors still bind context and filters, expire
