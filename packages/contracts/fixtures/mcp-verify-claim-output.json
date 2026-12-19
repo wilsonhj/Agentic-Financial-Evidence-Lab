@@ -5,7 +5,7 @@
     "temporal_guarantee": "strict",
     "corpus_version_id": "a07c9a8e-2f1d-4e4a-9b3c-738495a6b7c8",
     "index_version_id": null,
-    "parser_version": "edgar-html-v3",
+    "parser_version": null,
     "verifier_version": "deterministic-v1",
     "document_version_id": null,
     "filters": {}
@@ -31,8 +31,14 @@
           "quote_found": true
         },
         "reason": null,
-        "edge_status": "partial",
-        "numeric_checks": null
+        "edge_status": "contradictory",
+        "numeric_checks": {
+          "value": false,
+          "unit": false,
+          "period": true,
+          "sign": true,
+          "scale": false
+        }
       },
       {
         "index": 1,

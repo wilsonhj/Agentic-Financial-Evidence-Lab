@@ -247,6 +247,15 @@ def publish_index_version(
     """
     with conn.transaction():
         if activate:
+            # The global active row drives REST embedding-provider resolution.
+            # Keyword-only builds are published independently (ADR-0034 §6).
+            keyword = conn.execute(
+                "SELECT id FROM retrieval_index_versions WHERE id = %s "
+                "AND embedding_provider = 'none' AND embedding_model = 'none'",
+                (index_version_id,),
+            ).fetchone()
+            if keyword is not None:
+                raise IndexBuildError("publish keyword indexes with activate=False")
             conn.execute(
                 "UPDATE retrieval_index_versions "
                 "SET is_active = false, status = 'superseded' "
