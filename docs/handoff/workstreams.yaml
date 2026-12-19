@@ -99,7 +99,7 @@ packages:
     depends_on: [MCP-CONTRACT, MCP-REPLAY-CONTRACT]
     team: integration
     branch: agent/mcp-review-corrections
-    status: review # Owner-requested corrections; no dependent lane dispatched.
+    status: review # Submitted in #473. Lead records merged in a follow-up after verification.
     allowed_paths:
       - packages/contracts/schemas/mcp-*-input.schema.json
       - packages/contracts/fixtures/mcp-*.json

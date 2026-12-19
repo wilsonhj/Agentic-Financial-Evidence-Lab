@@ -295,15 +295,17 @@ replayable (ADR-0034 Amendment 2):
 - Every response returns one `evidence_context`: resolved cutoff, timestamp
   mode, corpus/index/parser/verifier pins, selected document version where
   applicable, and frozen filters. After visibility and integrity checks,
-  single-document reads add the selected version and parser to a copy of
-  the context. Within the visible document version, resolve an exact heading
-  path to a section ID before freezing the cursor filters. For duplicate
-  paths choose the first in document order (lowest section ordinal); an
-  explicit section ID selects that exact section. Missing or hidden
-  selections return `not_found`. Never change the cutoff, mode, corpus,
-  index or verifier.
-  Clients replay by passing the original
-  inputs, explicit cutoff and the applicable request pins back to the tool.
+  `get_citation` adds the selected version and parser to a copy of the
+  context. Never change the cutoff, mode, corpus, index or verifier.
+  Clients replay by passing the original inputs, explicit cutoff and the
+  applicable request pins back to the tool.
+- **Filing read acceptance (#395, MCP-404).** Implement and test the
+  guarded selection in `read_filing`: echo the selected version and parser,
+  then freeze the resolved section ID before issuing a cursor. Within the
+  visible version, resolve duplicate exact heading paths by lowest section
+  ordinal. An explicit ID selects that exact section. Return `not_found`
+  for missing or hidden selections. An output fixture alone does not
+  establish service behavior.
 - The same resolved context and input reproduce byte-identical evidence,
   ordering, page boundaries and context. There are exactly two exceptions:
   - `get_corpus_status.live_status` describes current inventory and limitations

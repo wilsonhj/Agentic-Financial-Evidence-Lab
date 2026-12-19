@@ -51,7 +51,7 @@ const fileName = (tool: string, side: "input" | "output") =>
   `mcp-${tool.replace(/_/g, "-")}-${side}`;
 
 describe("replay context (ADR-0034 Amendment 2)", () => {
-  it("single-document reads echo the guarded selection, including a resolved heading", () => {
+  it("citation and filing fixtures agree with their selected version and section", () => {
     const result = fixture("mcp-get-citation-output");
     const filing = fixture("mcp-read-filing-output");
     for (const [context, selected] of [

@@ -97,7 +97,11 @@ Added on 2026-11-16 under ADR-0034 Amendment 3, decision 1. It follows #393.
 - `MCP-403` Implement the company resolver and filing listing with
   cutoff-filtered coverage (`FR-MCP-002`).
 - `MCP-404` Implement bounded section reads and citation reads with
-  code-point slicing and hash recomputation (`FR-MCP-005`).
+  code-point slicing and hash recomputation (`FR-MCP-005`). For #395,
+  exercise the real `read_filing` service: verify the returned version,
+  parser and section ID after guarded heading selection (§6.3), replay
+  the cursor and reject a different section. Check duplicate headings
+  and hidden sections. Fixture validation alone is insufficient.
 - `MCP-405` Implement fact reads that exclude company-facts snapshots and
   filter lineage links by visibility (`FR-MCP-008`).
 - `MCP-406` Implement keyword-only search and index build with no provider
