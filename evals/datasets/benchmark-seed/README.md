@@ -6,13 +6,27 @@ T0214a's build and gate automation are complete
 (`specs/001-financial-evidence-lab/tasks.md`): `evals/harness/retrieval_gate.py`
 grades this seed through the retrieval pipeline (`make eval-retrieval-gate`),
 and its reports live in [`evals/reports/retrieval-gate/`](../../reports/retrieval-gate/).
-The seed itself becomes M2 exit-gate evidence only after two promotion checks
-pass. First, every record must be checked against the SEC
-acceptance/publication timestamp used by the product's point-in-time policy;
-same-day midnight UTC cutoffs are provisional and may otherwise introduce
-look-ahead leakage. Second, source bytes must be verified reproducibly:
-the authoring session reported source-byte verification, but it is not
-reproducible from the committed artifacts.
+The synthetic gate assigns its own timestamps. Its temporal score is not a
+check of the original filing times. The offline check below uses SEC index
+observations instead. It does not certify a live corpus.
+
+### Offline timing review (#498)
+
+`sec-index.json` records the SEC filing date, Accepted wall time (Eastern),
+CIK, form and exhibit or amendment URL for each accession. To reproduce the
+index check, replace the final URL component with `<accession>-index.htm`.
+All 24 index pages matched. For 20 filings the time also matched the header
+in the rendered complete submission (`<accession>.txt`). A false
+`header_matched` means **unverified**, not a conflicting time. The search
+matched 73 quoted strings after normalizing rendered whitespace. This does
+not verify document bytes, unique offsets, or claim entailment.
+
+For 60 questions the provisional midnight cutoff preceded a reviewed filing.
+Use the latest reviewed publication instant, inclusive, derived by the worker
+from the index observations. Both BILL amendments roll to the next session.
+BM-0046 through BM-0050 keep their historical cutoffs. BM-0037, BM-0038 and
+BM-0040 ask only for the amount scored. Negative questions are scoped to the
+specified release; subscription backlog alone cannot establish combined RPO.
 
 ## Deliverable summary
 
@@ -71,7 +85,8 @@ Not yet covered (4): FIVN, APPF, PCTY, PAYC — see Known gaps.
   - *temporal_cutoff_trap* — `as_of` is set to a date **before** a
     subsequently issued guidance revision, so the correct answer is the
     earlier, then-current guidance. Both the then-current filing and the
-    later revising filing are listed in `documents_reviewed`. Examples: MDB
+    later revising filing are separated into `documents_reviewed` and
+    `future_revisions`, respectively. Examples: MDB
     and CRM full-year guidance raised in the following quarter; NOW Q1 2026
     subscription guidance superseded by actuals; HubSpot FY2026 guidance
     raised.
@@ -96,6 +111,10 @@ Not yet covered (4): FIVN, APPF, PCTY, PAYC — see Known gaps.
 ## Validation
 
 Run from the repository root:
+
+```sh
+python -m pytest evals/tests/test_benchmark_cutoffs.py packages/retrieval-evals/tests
+```
 
 ```sh
 python3 - <<'PY'
@@ -126,8 +145,8 @@ PY
 
 - **Temporal eligibility (blocking):** resolve each evidence document's actual
   SEC acceptance/publication timestamp and prove it is less than or equal to
-  the record's `as_of`. Correct provisional midnight cutoffs; never reinterpret
-  timestamps as calendar dates.
+  the record's `as_of`. Reconcile headers with submissions JSON per ADR-0034
+  Amendment 3 before hosted use. Never reinterpret timestamps as calendar dates.
 - **Reproducible provenance (blocking):** commit a sanitized source manifest and
   deterministic verifier, then re-run all quote checks.
 - **Absence coverage (blocking for six unanswerable records):** review all
