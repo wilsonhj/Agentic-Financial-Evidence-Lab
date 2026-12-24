@@ -149,25 +149,25 @@ Execution graph has an equivalent ordered keyboard table with step/status/attemp
 
 ## Verification and acceptance evidence
 
-Use dedicated per-lane/reviewer PG databases, never another agent's database; locked Python3.11 environment and Node24.20.0/pnpm10.33.0. Existing `/private/tmp/fel203-dev` can be used immutably. No install/lock regeneration in implementation lanes. Record baseline fa4cfa2 and final commit SHAs, migration state, counts, coverage floors and actual limitations.
+Use dedicated per-lane/reviewer PG databases, never another agent's database; locked Python3.11 environment and Node24.20.0/pnpm10.33.0. Use the existing locked `.venv` without modifying it. No install/lock regeneration in implementation lanes. Record baseline fa4cfa2 and final commit SHAs, migration state, counts, coverage floors and actual limitations.
 
 Control: generate/check-generated and full contracts tests, schema fixtures including negative commands, migration fresh install+upgrade from0010, all migration SQL regressions, RLS/immutability/occurrence FK+unique+insert guard tests. Worker: complete extraction+ontology suite with PG and financial/golden compatibility; occurrence concurrency and resolved-parent child run tests. Backend: forged token role and role matrix; hidden tenant objects/cursors/stream404; complete byte/hash/version/corpus/cutoff checks; normalizer block propagation and negative-only canonicalization; no override; same-key replay after head changes; changed-body/actor/resource409; different-key concurrent review/correction one success/one412; group insertion race; overlapping group rollback; unchanged unselected states; merge evidence union/incompatibility; cancel queued/running/waiting_review; terminal event ordering; immutable direct-SQL version history. Web: adapter parity, bounded forward/back/empty/error pages, selection/draft/412 behavior, keyboard/a11y, incremental SSE disconnect/reconnect and correct terminal behavior, browser review/correction/rerun proof.
 
-Commands from implementation checkout with assigned TEST_DATABASE_URL set through local test configuration:
+Run from the implementation checkout with the assigned `TEST_DATABASE_URL` set through local test configuration and Node and pnpm on `PATH`:
 
 ```sh
-/private/tmp/fel203-dev/bin/python scripts/db/migrate.py
-/private/tmp/fel203-dev/bin/python scripts/db/migrate.py --check
-/private/tmp/fel203-dev/bin/pytest apps/api/tests workers/tests/extraction packages/ontology/tests
-/private/tmp/fel203-dev/bin/ruff check apps/api workers/src/fel_workers/extraction
-/private/tmp/fel203-dev/bin/black --check apps/api workers/src/fel_workers/extraction
-/private/tmp/fel203-dev/bin/mypy apps/api workers/src/fel_workers/extraction
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH pnpm --filter @fel/contracts generate
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH pnpm --filter @fel/contracts check:generated
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH pnpm exec vitest run --coverage
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH pnpm --filter @fel/web run typecheck
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH pnpm --filter @fel/web run test:e2e
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH make ci PY=/private/tmp/fel203-dev/bin
+.venv/bin/python scripts/db/migrate.py
+.venv/bin/python scripts/db/migrate.py --check
+.venv/bin/pytest apps/api/tests workers/tests/extraction packages/ontology/tests
+.venv/bin/ruff check apps/api workers/src/fel_workers/extraction
+.venv/bin/black --check apps/api workers/src/fel_workers/extraction
+.venv/bin/mypy apps/api workers/src/fel_workers/extraction
+pnpm --filter @fel/contracts generate
+pnpm --filter @fel/contracts check:generated
+pnpm exec vitest run --coverage
+pnpm --filter @fel/web run typecheck
+pnpm --filter @fel/web run test:e2e
+make ci
 ```
 
 Only the control owner runs generate/stages generated artifacts; consumers run check:generated. Execute the repository's migration SQL test runner exactly as current CI does. Do not lower coverage floors or exclude production to pass. No financial golden rewrites. Measure reference p95 create<500ms, 100-item review<1s and reconnect<2s under bounded mock inputs; report observed results, do not infer them from unit passes. Full CI and independent review are required before merge.
