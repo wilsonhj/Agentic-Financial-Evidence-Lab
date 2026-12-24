@@ -8,7 +8,7 @@
 
 **Tech stack:** Existing Python3.11/FastAPI/Pydantic/psycopg/PostgreSQL stack, frozen worker/ontology wheels and generated OpenAPI0.9.0 contract after #284. No new dependencies or provider work.
 
-**Spec:** `docs/superpowers/plans/2026-09-10-extraction-review.md`, accepted ADR0024, `specs/003-agentic-extraction/{spec,data-model}.md`, current root OpenAPI and extraction JSON schemas. Source inspected in `/private/tmp/fel-impl-278` at a7ad7ac plus permissions delta0bb237b. Root owns final published control records and merges.
+**Spec:** `docs/superpowers/plans/2026-09-10-extraction-review.md`, accepted ADR0024, `specs/003-agentic-extraction/{spec,data-model}.md`, current root OpenAPI and extraction JSON schemas. Source inspected at a7ad7ac plus permissions delta0bb237b. Root owns final published control records and merges.
 
 ## Readiness and integration decisions
 
@@ -152,20 +152,20 @@ Run actual create→durable mock job→waiting_review→conflict adjudication→
 
 ## Verification and handoff
 
-Before implementation record merged baseline SHA, fresh migrated lane database and full API/worker baseline. Configure only the assigned database; never modify another agent's DB or immutable `/private/tmp/fel203-dev`. No installs/lock regeneration. Focused commands from the implementation checkout:
+Before implementation record merged baseline SHA, fresh migrated lane database and full API/worker baseline. Configure only the assigned database; never modify another agent's DB or the existing locked `.venv`. No installs/lock regeneration. Run from the implementation checkout with the project’s Node and pnpm versions on `PATH`:
 
 ```sh
 export FEL_REQUIRE_DB=1
 : "${TEST_DATABASE_URL:?Set the dedicated local test database URL before running tests}"
-/private/tmp/fel203-dev/bin/pytest apps/api/tests/extraction -q
-/private/tmp/fel203-dev/bin/pytest apps/api/tests/test_openapi_parity.py -q
-/private/tmp/fel203-dev/bin/pytest apps/api/tests workers/tests/extraction -q
-/private/tmp/fel203-dev/bin/ruff check apps/api/app/extraction apps/api/tests/extraction apps/api/app/main.py apps/api/app/pagination.py
-/private/tmp/fel203-dev/bin/black --check apps/api/app/extraction apps/api/tests/extraction apps/api/app/main.py apps/api/app/pagination.py
-/private/tmp/fel203-dev/bin/mypy apps/api/app
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH pnpm --filter @fel/contracts check:generated
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH pnpm exec vitest run packages/contracts
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH make ci PY=/private/tmp/fel203-dev/bin
+.venv/bin/pytest apps/api/tests/extraction -q
+.venv/bin/pytest apps/api/tests/test_openapi_parity.py -q
+.venv/bin/pytest apps/api/tests workers/tests/extraction -q
+.venv/bin/ruff check apps/api/app/extraction apps/api/tests/extraction apps/api/app/main.py apps/api/app/pagination.py
+.venv/bin/black --check apps/api/app/extraction apps/api/tests/extraction apps/api/app/main.py apps/api/app/pagination.py
+.venv/bin/mypy apps/api/app
+pnpm --filter @fel/contracts check:generated
+pnpm exec vitest run packages/contracts
+make ci
 ```
 
 Run required full coverage/CI without lowering floors or excluding production; report meaningful RED/GREEN failures, final counts, exact heads, migration state and limits. Measure accepted mock-reference p95 create<500ms,100-item review<1s,reconnect<2s; record observed values and workload, not inference from unit passes. Final independent review must inspect RLS, real-byte revalidation, complete peer sets, exact replay, lock order/concurrency, immutable history and live streaming. Root alone approves/merges and updates canonical completion.

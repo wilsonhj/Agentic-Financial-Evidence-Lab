@@ -1,10 +1,10 @@
 {
-  "checksum": "sha256:b139c5032d4b9a3ac6b6330799d16692d4b1658077a25fd9a00d84304846ca34",
+  "checksum": "sha256:f91246058ca5bc60c7fdf8ee54cd53a7cca759da7dfd05e9c1aa1c15cead0a57",
   "corpus_version_id": null,
   "entries": [
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -37,7 +37,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:18:26Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001108524-26-000125"
@@ -70,7 +70,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-04-22T00:00:00Z",
+      "as_of": "2026-04-22T20:49:29Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001373715-26-000054"
@@ -103,7 +103,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-07T00:00:00Z",
+      "as_of": "2026-05-07T11:05:30Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001628280-26-031677"
@@ -136,7 +136,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-26T00:00:00Z",
+      "as_of": "2026-05-26T20:08:28Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001713683-26-000095"
@@ -169,7 +169,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:07:20Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001640147-26-000027"
@@ -202,7 +202,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:27Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001707753-26-000008"
@@ -235,7 +235,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-21T00:00:00Z",
+      "as_of": "2026-05-21T20:02:46Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001327811-26-000024"
@@ -268,7 +268,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-21T00:00:00Z",
+      "as_of": "2026-05-21T20:06:07Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001585521-26-000069"
@@ -301,7 +301,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "filing_section_retrieval",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -330,7 +330,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "filing_section_retrieval",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -359,7 +359,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:18:26Z",
       "category": "filing_section_retrieval",
       "documents_reviewed": [
         "0001108524-26-000125"
@@ -392,7 +392,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-26T00:00:00Z",
+      "as_of": "2026-05-26T20:08:28Z",
       "category": "filing_section_retrieval",
       "documents_reviewed": [
         "0001713683-26-000095"
@@ -421,7 +421,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-04-22T00:00:00Z",
+      "as_of": "2026-04-22T20:49:29Z",
       "category": "filing_section_retrieval",
       "documents_reviewed": [
         "0001373715-26-000054"
@@ -454,7 +454,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2023-05-26T00:00:00Z",
+      "as_of": "2023-05-26T10:00:00Z",
       "category": "filing_section_retrieval",
       "documents_reviewed": [
         "0001786352-23-000038"
@@ -483,7 +483,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "multi_period_comparison",
       "documents_reviewed": [
         "0001628280-26-013199",
@@ -525,7 +525,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-07T00:00:00Z",
+      "as_of": "2026-05-07T11:05:30Z",
       "category": "multi_period_comparison",
       "documents_reviewed": [
         "0001628280-26-006645",
@@ -567,7 +567,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-04-22T00:00:00Z",
+      "as_of": "2026-04-22T20:49:29Z",
       "category": "multi_period_comparison",
       "documents_reviewed": [
         "0001373715-26-000005",
@@ -609,7 +609,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-04-22T00:00:00Z",
+      "as_of": "2026-04-22T20:49:29Z",
       "category": "multi_period_comparison",
       "documents_reviewed": [
         "0001373715-26-000005",
@@ -651,7 +651,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-21T00:00:00Z",
+      "as_of": "2026-05-21T20:02:46Z",
       "category": "multi_period_comparison",
       "documents_reviewed": [
         "0001327811-26-000010",
@@ -693,7 +693,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "table_reasoning",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -734,7 +734,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:18:26Z",
       "category": "table_reasoning",
       "documents_reviewed": [
         "0001108524-26-000125"
@@ -775,7 +775,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-04-22T00:00:00Z",
+      "as_of": "2026-04-22T20:49:29Z",
       "category": "table_reasoning",
       "documents_reviewed": [
         "0001373715-26-000054"
@@ -816,7 +816,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-21T00:00:00Z",
+      "as_of": "2026-05-21T20:06:07Z",
       "category": "table_reasoning",
       "documents_reviewed": [
         "0001585521-26-000069"
@@ -849,7 +849,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:07:20Z",
       "category": "table_reasoning",
       "documents_reviewed": [
         "0001640147-26-000027"
@@ -890,7 +890,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-07T00:00:00Z",
+      "as_of": "2026-05-07T20:12:20Z",
       "category": "table_reasoning",
       "documents_reviewed": [
         "0001193125-26-211923"
@@ -923,7 +923,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -956,7 +956,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -989,7 +989,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:18:26Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001108524-26-000125"
@@ -1022,7 +1022,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:03:34Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001660134-26-000050"
@@ -1055,7 +1055,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-07T00:00:00Z",
+      "as_of": "2026-05-07T20:12:20Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001193125-26-211923"
@@ -1088,7 +1088,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:27Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001707753-26-000008"
@@ -1121,7 +1121,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:07:54Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001568100-26-000030"
@@ -1154,7 +1154,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:07:20Z",
       "category": "guidance_extraction",
       "documents_reviewed": [
         "0001640147-26-000027"
@@ -1187,7 +1187,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "revenue_driver_extraction",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -1216,7 +1216,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-07T00:00:00Z",
+      "as_of": "2026-05-07T11:05:30Z",
       "category": "revenue_driver_extraction",
       "documents_reviewed": [
         "0001628280-26-031677"
@@ -1245,7 +1245,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-21T00:00:00Z",
+      "as_of": "2026-05-21T20:06:07Z",
       "category": "revenue_driver_extraction",
       "documents_reviewed": [
         "0001585521-26-000069"
@@ -1274,11 +1274,11 @@
         "cik": "0001585521",
         "ticker": "ZM"
       },
-      "question": "Which revenue category does Zoom highlight as an Enterprise growth driver in the first quarter of fiscal 2027, and what was its value and growth?"
+      "question": "How much Enterprise revenue did Zoom report for the first quarter of fiscal 2027?"
     },
     {
       "answerable": true,
-      "as_of": "2026-04-30T00:00:00Z",
+      "as_of": "2026-04-30T20:13:26Z",
       "category": "revenue_driver_extraction",
       "documents_reviewed": [
         "0001650372-26-000024"
@@ -1307,11 +1307,11 @@
         "cik": "0001650372",
         "ticker": "TEAM"
       },
-      "question": "What Cloud revenue and growth rate does Atlassian report for the third quarter of fiscal 2026 as a driver of its results?"
+      "question": "How much Cloud revenue did Atlassian report for the third quarter of fiscal 2026?"
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:18:26Z",
       "category": "revenue_driver_extraction",
       "documents_reviewed": [
         "0001108524-26-000125"
@@ -1340,7 +1340,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-26T00:00:00Z",
+      "as_of": "2026-05-26T20:08:28Z",
       "category": "revenue_driver_extraction",
       "documents_reviewed": [
         "0001713683-26-000095"
@@ -1369,11 +1369,11 @@
         "cik": "0001713683",
         "ticker": "ZS"
       },
-      "question": "What annual recurring revenue (ARR) and growth rate does Zscaler report as its core recurring-revenue driver in the third quarter of fiscal 2026?"
+      "question": "What annual recurring revenue (ARR) did Zscaler report for the third quarter of fiscal 2026?"
     },
     {
       "answerable": true,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "contradiction_detection",
       "documents_reviewed": [
         "0001628280-26-013199",
@@ -1411,7 +1411,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:18:26Z",
       "category": "contradiction_detection",
       "documents_reviewed": [
         "0001108524-26-000056",
@@ -1449,7 +1449,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-27T00:00:00Z",
+      "as_of": "2026-05-27T20:07:20Z",
       "category": "contradiction_detection",
       "documents_reviewed": [
         "0001640147-26-000027"
@@ -1478,7 +1478,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-04-22T00:00:00Z",
+      "as_of": "2026-04-22T20:49:29Z",
       "category": "contradiction_detection",
       "documents_reviewed": [
         "0001373715-26-000005",
@@ -1516,7 +1516,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-07T00:00:00Z",
+      "as_of": "2026-05-07T20:12:20Z",
       "category": "contradiction_detection",
       "documents_reviewed": [
         "0001193125-26-046563",
@@ -1729,7 +1729,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2023-05-26T00:00:00Z",
+      "as_of": "2023-05-26T10:00:00Z",
       "category": "restatement_handling",
       "documents_reviewed": [
         "0001786352-23-000037"
@@ -1758,7 +1758,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2023-05-26T00:00:00Z",
+      "as_of": "2023-05-26T10:00:00Z",
       "category": "restatement_handling",
       "documents_reviewed": [
         "0001786352-23-000037"
@@ -1799,7 +1799,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2023-05-26T00:00:00Z",
+      "as_of": "2023-05-26T10:00:00Z",
       "category": "restatement_handling",
       "documents_reviewed": [
         "0001786352-23-000038"
@@ -1828,7 +1828,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2023-05-26T00:00:00Z",
+      "as_of": "2023-05-26T10:00:00Z",
       "category": "restatement_handling",
       "documents_reviewed": [
         "0001786352-23-000038"
@@ -1857,7 +1857,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2023-05-26T00:00:00Z",
+      "as_of": "2023-05-26T10:00:00Z",
       "category": "restatement_handling",
       "documents_reviewed": [
         "0001786352-23-000037"
@@ -1886,7 +1886,7 @@
     },
     {
       "answerable": false,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:06:39Z",
       "category": "insufficient_evidence",
       "documents_reviewed": [
         "0001628280-26-038798"
@@ -1899,11 +1899,11 @@
         "cik": "0001441816",
         "ticker": "MDB"
       },
-      "question": "What was MongoDB's net revenue retention rate for the first quarter of fiscal 2027?"
+      "question": "What net revenue retention rate does MongoDB disclose in its first quarter fiscal 2027 earnings release?"
     },
     {
       "answerable": false,
-      "as_of": "2026-05-07T00:00:00Z",
+      "as_of": "2026-05-07T11:05:30Z",
       "category": "insufficient_evidence",
       "documents_reviewed": [
         "0001628280-26-031677"
@@ -1916,11 +1916,11 @@
         "cik": "0001561550",
         "ticker": "DDOG"
       },
-      "question": "What was Datadog's net revenue retention rate in the first quarter of 2026?"
+      "question": "What net revenue retention rate does Datadog give in its first quarter 2026 earnings release?"
     },
     {
       "answerable": false,
-      "as_of": "2026-05-21T00:00:00Z",
+      "as_of": "2026-05-21T20:06:07Z",
       "category": "insufficient_evidence",
       "documents_reviewed": [
         "0001585521-26-000069"
@@ -1933,11 +1933,11 @@
         "cik": "0001585521",
         "ticker": "ZM"
       },
-      "question": "What were Zoom's remaining performance obligations (RPO) as of the end of the first quarter of fiscal 2027?"
+      "question": "What quarter-end remaining performance obligations (RPO) does Zoom disclose in its first quarter fiscal 2027 earnings release?"
     },
     {
       "answerable": false,
-      "as_of": "2026-04-30T00:00:00Z",
+      "as_of": "2026-04-30T20:13:26Z",
       "category": "insufficient_evidence",
       "documents_reviewed": [
         "0001650372-26-000024"
@@ -1950,11 +1950,11 @@
         "cik": "0001650372",
         "ticker": "TEAM"
       },
-      "question": "What dollar-based net revenue retention rate did Atlassian report for the third quarter of fiscal 2026?"
+      "question": "What dollar-based net revenue retention rate does Atlassian give in its third quarter fiscal 2026 earnings release?"
     },
     {
       "answerable": false,
-      "as_of": "2026-05-21T00:00:00Z",
+      "as_of": "2026-05-21T20:02:46Z",
       "category": "insufficient_evidence",
       "documents_reviewed": [
         "0001327811-26-000024"
@@ -1967,11 +1967,11 @@
         "cik": "0001327811",
         "ticker": "WDAY"
       },
-      "question": "What were Workday's total remaining performance obligations (RPO) as of the end of the first quarter of fiscal 2027?"
+      "question": "What combined remaining performance obligations (RPO) for subscriptions and professional services does Workday report in its first quarter fiscal 2027 earnings release?"
     },
     {
       "answerable": false,
-      "as_of": "2026-05-28T00:00:00Z",
+      "as_of": "2026-05-28T20:03:34Z",
       "category": "insufficient_evidence",
       "documents_reviewed": [
         "0001660134-26-000050"
@@ -1984,11 +1984,11 @@
         "cik": "0001660134",
         "ticker": "OKTA"
       },
-      "question": "What was Okta's total annual recurring revenue (ARR) as of the first quarter of fiscal 2027?"
+      "question": "What total annual recurring revenue (ARR) does Okta state in its first quarter fiscal 2027 earnings release?"
     },
     {
       "answerable": true,
-      "as_of": "2026-04-30T00:00:00Z",
+      "as_of": "2026-04-30T20:08:23Z",
       "category": "revenue_driver_extraction",
       "documents_reviewed": [
         "0001447669-26-000046"
@@ -2017,7 +2017,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-06-04T00:00:00Z",
+      "as_of": "2026-06-04T20:07:25Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001261333-26-000072"
@@ -2050,7 +2050,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-05-26T00:00:00Z",
+      "as_of": "2026-05-26T20:08:28Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001713683-26-000095"
@@ -2083,7 +2083,7 @@
     },
     {
       "answerable": true,
-      "as_of": "2026-02-10T00:00:00Z",
+      "as_of": "2026-02-10T12:11:00Z",
       "category": "exact_fact_lookup",
       "documents_reviewed": [
         "0001628280-26-006645"
