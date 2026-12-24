@@ -547,6 +547,21 @@ packages:
       - packages/retrieval-evals/**
       - apps/api/**
       - evals/**
+  - id: BENCHMARK-SEC-CUTOFFS
+    issue: 498
+    tasks: [] # Offline T0214a correction only, not live acceptance (#132).
+    depends_on: [M2-CLAIMS-VERIFICATION, ARCH-RETRIEVAL-GATE]
+    team: trust
+    branch: agent/benchmark-sec-cutoffs
+    status: review # Owner-requested draft. Lead review required for registration.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml
+      - evals/datasets/benchmark-seed/questions.jsonl
+      - evals/datasets/benchmark-seed/README.md
+      - evals/datasets/benchmark-seed/sec-index.json
+      - evals/datasets/m2-smoke/manifest.json
+      - evals/reports/retrieval-gate/2026-09-01-synthetic-seed.json
+      - evals/tests/test_benchmark_cutoffs.py
   - id: M2-OBSERVATORY-UI # consumes the retrieval trace schema
     issue: 59
     tasks: [T0210]
