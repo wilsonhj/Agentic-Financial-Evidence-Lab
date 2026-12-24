@@ -44,7 +44,8 @@ router = APIRouter(prefix="/v1", tags=["corpus"])
 _LIST_DOCUMENTS_SQL = """
     SELECT d.* FROM documents d
     WHERE d.entity_id = %s
-      AND (%s::timestamptz IS NULL OR d.published_at <= %s)
+      AND (%s::timestamptz IS NULL
+           OR GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= %s)
       AND EXISTS (
         SELECT 1 FROM document_versions dv
         WHERE dv.document_id = d.id AND dv.status = 'parsed'
@@ -124,7 +125,8 @@ def resolve_document_versions(
             SELECT dv.id AS document_version_id, dv.document_id
             FROM document_versions dv JOIN documents d ON d.id = dv.document_id
             WHERE dv.id = ANY(%s) AND dv.status = 'parsed'
-              AND (%s::timestamptz IS NULL OR d.published_at <= %s)
+              AND (%s::timestamptz IS NULL
+                   OR GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= %s)
               AND (%s::uuid IS NULL OR EXISTS (
                 SELECT 1 FROM corpus_version_documents cvd
                 WHERE cvd.document_version_id = dv.id AND cvd.corpus_version_id = %s))
