@@ -50,7 +50,7 @@ __all__ = [
     "normalize_facts",
 ]
 
-NORMALIZER_VERSION = "fel-xbrl/1.0.0"
+NORMALIZER_VERSION = "fel-xbrl/1.1.0"
 
 _UNIT_MEASURES = {
     "iso4217:usd": "USD",

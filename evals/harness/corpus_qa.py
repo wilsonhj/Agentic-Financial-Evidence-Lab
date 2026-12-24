@@ -119,6 +119,7 @@ from fel_workers.ingestion.discovery import (
     DiscoveryError,
     FilingRef,
     discover_filings,
+    fetch_job_key,
 )
 from fel_workers.ingestion.parser import PARSER_VERSION
 from fel_workers.ingestion.sec_client import SecFetchError
@@ -647,7 +648,7 @@ def collect_job_outcomes(
     and any expected fetch job created before ``run_started_at`` is a
     stale historical row (belt-and-braces; the gate should have refused it).
     """
-    fetch_keys = {f"sec-fetch|{accession}": accession for accession in expected_accessions}
+    fetch_keys = {fetch_job_key(accession): accession for accession in expected_accessions}
     with conn.cursor(row_factory=dict_row) as cur:
         rows = list(cur.execute(_JOBS_BY_ID_SQL, (list(discovery_job_ids),)).fetchall())
         all_fetch_rows = list(
@@ -1286,7 +1287,7 @@ def run_corpus_qa(
             # snapshot; refuse if another writer claimed any of them since
             # the empty-queue gate.
             ensure_expected_keys_unclaimed(
-                conn, [f"sec-fetch|{accession}" for accession in expected_accessions]
+                conn, [fetch_job_key(accession) for accession in expected_accessions]
             )
             started_row = conn.execute("SELECT now()").fetchone()
             run_started_at: datetime = (

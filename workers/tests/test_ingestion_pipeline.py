@@ -382,6 +382,26 @@ def test_rounded_duplicate_before_its_precise_value_is_stored_and_linked(
     assert corpus_conn.execute(linked).fetchone() == (0,)
 
 
+def test_filing_quarantined_by_the_first_release_is_ingested_again(
+    corpus_conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Version 1.0.0 rejected this filing's number words (issues #446 and #477).
+    storage = MockStorageProvider()
+    raw = fixture_bytes("sec_excerpt_crm_20260731.html")
+
+    def reject(*args: object, **kwargs: object) -> None:
+        raise NormalizationError("UNKNOWN_FORMAT", "unregistered format")
+
+    with monkeypatch.context() as old:
+        old.setattr(pipeline, "PARSER_VERSION", "fel-parser/1.0.0")
+        old.setattr(pipeline, "NORMALIZER_VERSION", "fel-xbrl/1.0.0")
+        old.setattr(pipeline, "normalize_facts", reject)
+        assert _ingest(corpus_conn, storage, raw=raw).status == "quarantined"
+
+    assert _ingest(corpus_conn, storage, raw=raw).status == "succeeded"
+    assert _ingest(corpus_conn, storage, raw=raw).status == "noop"
+
+
 def test_long_typed_dimension_value_is_stored_in_full(corpus_conn: psycopg.Connection) -> None:
     # Incompressible, so PostgreSQL cannot shrink it below its index entry limit.
     member = "".join(hashlib.sha256(str(n).encode()).hexdigest() for n in range(100))
