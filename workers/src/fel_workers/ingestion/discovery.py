@@ -16,7 +16,9 @@ import psycopg
 
 from fel_providers.interfaces import SecClient
 from fel_workers import queue
+from fel_workers.ingestion.parser import PARSER_VERSION
 from fel_workers.ingestion.sec_client import normalize_cik
+from fel_workers.ingestion.xbrl import NORMALIZER_VERSION
 
 JOB_KIND_SEC_DISCOVERY = "sec_discovery"
 JOB_KIND_SEC_FILING_FETCH = "sec_filing_fetch"
@@ -130,6 +132,16 @@ def fetch_job_payload(ref: FilingRef) -> dict[str, object]:
     }
 
 
+def fetch_job_key(accession: str) -> str:
+    """The idempotency key of a filing's fetch job.
+
+    It names the versions, as ``pipeline.job_key`` does, so that the first
+    discovery after a bump fetches each filing once more to parse it again.
+    Old workers must be stopped first (workers/README.md).
+    """
+    return f"sec-fetch|{accession}|{PARSER_VERSION}|{NORMALIZER_VERSION}"
+
+
 def _enqueue_order(ref: FilingRef) -> tuple[date, bool, str, str]:
     return (
         ref.filed_on,
@@ -148,11 +160,11 @@ def run_discovery_job(
 ) -> list[FilingRef]:
     """Handle a ``sec_discovery`` job: list filings, enqueue idempotent fetches.
 
-    Fetch jobs are deduplicated per accession via the queue's idempotency
-    key, so re-running discovery never duplicates work. Jobs are enqueued
-    in (filing date, acceptance time, accession) order, whatever order the
-    index lists them in, so that on one worker an original is ingested before
-    its amendment. Acceptance times are compared as the SEC strings, without
+    Fetch jobs are deduplicated per accession and parser and normalizer
+    version (``fetch_job_key``), so re-running discovery never duplicates
+    work. Jobs are enqueued in (filing date, acceptance time, accession) order,
+    whatever order the index lists them in, so that on one worker an original
+    is ingested before its amendment. Acceptance times are compared as the SEC strings, without
     interpreting them, and a filing without one comes last on its date. That
     is best effort only: ``backfill.repair_restatement_links`` is what makes
     links independent of ingestion order.
@@ -167,6 +179,6 @@ def run_discovery_job(
             kind=JOB_KIND_SEC_FILING_FETCH,
             payload=fetch_job_payload(ref),
             queue=job_queue,
-            idempotency_key=f"sec-fetch|{ref.accession}",
+            idempotency_key=fetch_job_key(ref.accession),
         )
     return refs

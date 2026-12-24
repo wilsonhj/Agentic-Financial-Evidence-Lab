@@ -33,8 +33,8 @@ not exist before it — but still before anything is enqueued, as a race
 guard: a writer that inserted one of this run's expected keys between
 the two checks is refused the same way (exit 2).
 
-Why: the pipeline deduplicates fetch jobs per accession
-(`sec-fetch|<accession>`), so against a shared/used database, historical
+Why: the pipeline deduplicates fetch jobs per accession and ingestion
+version (`sec-fetch|<accession>|<parser>|<normalizer>`), so against a shared/used database, historical
 jobs — a prior harness run's or a production worker's — would be silently
 remapped into this run's accounting (false acceptance attesting to work
 this run never did, or one historical parked-failed job permanently

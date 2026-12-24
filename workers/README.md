@@ -83,6 +83,20 @@ dispatch any job kind to them yet. `extraction/isotonic.py` (the offline
 tests, not by runtime code. `forecasting/` is a placeholder package with no
 code.
 
+## Re-ingest after a version bump
+
+Stored results never change. After `PARSER_VERSION` or `NORMALIZER_VERSION`
+changes, filings keep their old parse until they are ingested again:
+
+1. Deploy the new worker and **stop every old one**. An old worker that claims
+   a new fetch job replays its old result and marks the job done, and discovery
+   does not queue that filing again.
+2. Enqueue `sec_discovery` for each issuer. It fetches every listed filing from
+   the SEC once more and stores a new document version beside the old one.
+3. Check `ingestion_runs` for the new versions, including quarantined filings.
+4. Publish a corpus version with the new document versions and rebuild its
+   index. Published corpus versions keep serving the old parse.
+
 ## Job lifecycle
 
 ```mermaid

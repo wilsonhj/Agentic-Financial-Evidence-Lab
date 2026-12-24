@@ -64,7 +64,7 @@ def _empty_unit_measures() -> dict[str, list[str]]:
     return {_UNIT_TOP: [], _UNIT_NUMERATOR: [], _UNIT_DENOMINATOR: []}
 
 
-PARSER_VERSION = "fel-parser/1.0.0"
+PARSER_VERSION = "fel-parser/1.1.0"
 
 ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion")
 

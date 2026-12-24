@@ -12,6 +12,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from fel_workers.ingestion import discovery
 from fel_workers.ingestion.discovery import (
     JOB_KIND_SEC_FILING_FETCH,
     DiscoveryError,
@@ -240,9 +241,31 @@ def test_discovery_job_enqueues_idempotent_fetches(corpus_conn: psycopg.Connecti
     ).fetchone()
     assert count is not None and count[0] == 3
     payload = corpus_conn.execute(
-        "SELECT payload FROM jobs WHERE idempotency_key = %s",
-        ("sec-fetch|0009999999-26-000010",),
+        "SELECT payload FROM jobs WHERE payload->>'accession' = %s",
+        ("0009999999-26-000010",),
     ).fetchone()
     assert payload is not None
     assert payload[0]["form"] == "10-Q"
     assert datetime.fromisoformat(payload[0]["filed_on"]).date() == date(2026, 5, 5)
+
+
+@requires_db
+@pytest.mark.parametrize("constant", ["PARSER_VERSION", "NORMALIZER_VERSION"])
+def test_version_bump_fetches_each_filing_once_more(
+    corpus_conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch, constant: str
+) -> None:
+    # A finished job is never queued again under its key, so without a new key
+    # a bump would leave ingested filings on their old parse (issue #446).
+    def discover() -> int:
+        run_discovery_job(corpus_conn, FixtureSecClient(), {"cik": "9999999"})
+        corpus_conn.execute("UPDATE jobs SET status = 'succeeded'")
+        row = corpus_conn.execute(
+            "SELECT count(*) FROM jobs WHERE kind = %s", (JOB_KIND_SEC_FILING_FETCH,)
+        ).fetchone()
+        assert row is not None
+        return int(row[0])
+
+    assert discover() == 3
+    monkeypatch.setattr(discovery, constant, "bumped", raising=False)
+    assert discover() == 6
+    assert discover() == 6

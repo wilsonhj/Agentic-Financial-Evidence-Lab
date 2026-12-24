@@ -1,7 +1,7 @@
 {
   "_note": "Golden expectations for the SYNTHETIC stress fixture synthetic_8k_narrative.html; regenerate ONLY on an intentional parser/normalizer version bump via workers/tests/fixtures/regen_parser_goldens.py (workflow in that module's docstring).",
-  "parser_version": "fel-parser/1.0.0",
-  "normalizer_version": "fel-xbrl/1.0.0",
+  "parser_version": "fel-parser/1.1.0",
+  "normalizer_version": "fel-xbrl/1.1.0",
   "golden_entity_id": "00000000-0000-4000-8000-0000000000e1",
   "golden_version_id": "00000000-0000-4000-8000-0000000000d1",
   "content_hash": "sha256:3c7f26b26e8782d4fdd973735a628927c59f59296d458f565ac6befd3e57f4f7",
@@ -9,7 +9,7 @@
   "text_hash": "sha256:ec7b5e8d5c128b8d8e9a6c59da530d9258645fccb50dadc8f5ad248d52b50c69",
   "sections": [
     {
-      "id": "d02e57e2-140d-5eab-8422-0ec0f6d56a4e",
+      "id": "a6145591-3392-5eaf-affe-1bfbd09c1958",
       "parent_id": null,
       "heading": "(document)",
       "heading_path": [
@@ -20,8 +20,8 @@
       "end_char": 60
     },
     {
-      "id": "010340e8-f042-52ae-a1c0-f865b658678b",
-      "parent_id": "d02e57e2-140d-5eab-8422-0ec0f6d56a4e",
+      "id": "81e33123-3f1a-5122-90a3-59c122744ff4",
+      "parent_id": "a6145591-3392-5eaf-affe-1bfbd09c1958",
       "heading": "Synthetic Stress Corporation",
       "heading_path": [
         "(document)",
@@ -32,8 +32,8 @@
       "end_char": 184
     },
     {
-      "id": "9bf202f3-2059-523c-ad3b-2312a4eb877d",
-      "parent_id": "010340e8-f042-52ae-a1c0-f865b658678b",
+      "id": "5ecf7049-7476-5af6-a4a7-c81b1fb3de5c",
+      "parent_id": "81e33123-3f1a-5122-90a3-59c122744ff4",
       "heading": "Item 2.02. Results of Operations",
       "heading_path": [
         "(document)",
@@ -45,8 +45,8 @@
       "end_char": 217
     },
     {
-      "id": "afc5ca82-3611-5e33-8cd8-aa50b71bd763",
-      "parent_id": "9bf202f3-2059-523c-ad3b-2312a4eb877d",
+      "id": "8cbdd529-9e78-5c49-8b3b-089c6ae356a0",
+      "parent_id": "5ecf7049-7476-5af6-a4a7-c81b1fb3de5c",
       "heading": "Preliminary, unaudited highlights",
       "heading_path": [
         "(document)",
@@ -59,8 +59,8 @@
       "end_char": 418
     },
     {
-      "id": "c621da18-27a1-5f3c-bbed-d70be7d22e54",
-      "parent_id": "010340e8-f042-52ae-a1c0-f865b658678b",
+      "id": "033c438f-371e-5a19-a471-38546c7eaf60",
+      "parent_id": "81e33123-3f1a-5122-90a3-59c122744ff4",
       "heading": "Item 9.01. Exhibits",
       "heading_path": [
         "(document)",
@@ -74,29 +74,29 @@
   ],
   "spans": [
     {
-      "id": "242eb1bd-d252-5109-98ad-725dd180dc17",
-      "section_id": "010340e8-f042-52ae-a1c0-f865b658678b",
+      "id": "d8181806-308e-5aa7-a9f6-2e89cc85ed1c",
+      "section_id": "81e33123-3f1a-5122-90a3-59c122744ff4",
       "start_char": 89,
       "end_char": 183,
       "text_hash": "sha256:82cf8c77c2b385b3e485b8f171cd4c5077e648a75c79d7b953fc18a37db449fe"
     },
     {
-      "id": "7bf4fbcf-b707-5350-a774-7d58663d9d7a",
-      "section_id": "afc5ca82-3611-5e33-8cd8-aa50b71bd763",
+      "id": "dd46ca01-9e77-5079-8a1c-bedf956932b1",
+      "section_id": "8cbdd529-9e78-5c49-8b3b-089c6ae356a0",
       "start_char": 251,
       "end_char": 364,
       "text_hash": "sha256:8a199e57989eeb6e7240cd9ca2c40e88e4f09bc1d8b2cd51aad1c9e570081390"
     },
     {
-      "id": "511fb50b-207b-5b2c-bb64-950de4a87fb8",
-      "section_id": "c621da18-27a1-5f3c-bbed-d70be7d22e54",
+      "id": "b31381bf-0abc-50ff-92bb-24534720c3ab",
+      "section_id": "033c438f-371e-5a19-a471-38546c7eaf60",
       "start_char": 438,
       "end_char": 496,
       "text_hash": "sha256:06c680eeb0492864357594ff58d9084c9c8e4bfb07496ae80da593271b6eb973"
     },
     {
-      "id": "f55441e5-1bb8-53be-b580-73475e664278",
-      "section_id": "c621da18-27a1-5f3c-bbed-d70be7d22e54",
+      "id": "b01ebd02-3b9a-5391-a802-3fbcee066a24",
+      "section_id": "033c438f-371e-5a19-a471-38546c7eaf60",
       "start_char": 543,
       "end_char": 604,
       "text_hash": "sha256:89c363d69aa2cc4666fe112c6288fbdc71c798f6ed1299241175ac13d1fa31e2"
@@ -104,8 +104,8 @@
   ],
   "tables": [
     {
-      "id": "e02cf889-c559-55ea-8513-9b37deab0bf9",
-      "section_id": "afc5ca82-3611-5e33-8cd8-aa50b71bd763",
+      "id": "47c2ff51-e5d2-5a3d-affd-2cabb0a92c4d",
+      "section_id": "8cbdd529-9e78-5c49-8b3b-089c6ae356a0",
       "order": 0,
       "caption": null,
       "headers": [],
@@ -121,8 +121,8 @@
       ]
     },
     {
-      "id": "878c26f8-ccff-56fa-9a58-866f03707b61",
-      "section_id": "c621da18-27a1-5f3c-bbed-d70be7d22e54",
+      "id": "1cdf0f45-f50e-5855-9e5b-44b44a79b022",
+      "section_id": "033c438f-371e-5a19-a471-38546c7eaf60",
       "order": 1,
       "caption": "Exhibit index (synthetic)",
       "headers": [

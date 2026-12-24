@@ -36,7 +36,11 @@ from psycopg import conninfo
 from fel_providers.mocks import MockStorageProvider
 from fel_workers import queue
 from fel_workers.consumer import entity_id_for_cik, run_worker
-from fel_workers.ingestion.discovery import JOB_KIND_SEC_DISCOVERY, JOB_KIND_SEC_FILING_FETCH
+from fel_workers.ingestion.discovery import (
+    JOB_KIND_SEC_DISCOVERY,
+    JOB_KIND_SEC_FILING_FETCH,
+    fetch_job_key,
+)
 from fel_workers.ingestion.sec_client import SEC_USER_AGENT, normalize_cik
 from harness import corpus_qa
 from harness.corpus_qa import (
@@ -640,7 +644,7 @@ def test_preexisting_expected_fetch_key_is_refused_fail_closed(
             kind=JOB_KIND_SEC_FILING_FETCH,
             payload={"accession": accession},
             queue="ingestion",
-            idempotency_key=f"sec-fetch|{accession}",
+            idempotency_key=fetch_job_key(accession),
         )
     monkeypatch.setenv("TEST_DATABASE_URL", qa_database_url)
     rc = main(
@@ -1003,7 +1007,7 @@ def test_expected_key_race_guard_is_the_gates_second_half(qa_database_url: str) 
     expected fetch keys between the empty-queue gate and enqueue is still
     refused fail-closed."""
     accession = build_plan(_synthetic_ciks()[0], 0)[0].accession
-    key = f"sec-fetch|{accession}"
+    key = fetch_job_key(accession)
     with psycopg.connect(qa_database_url, autocommit=True) as conn:
         corpus_qa.ensure_expected_keys_unclaimed(conn, [key])  # empty queue: passes
         queue.enqueue(
