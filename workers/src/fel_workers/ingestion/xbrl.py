@@ -6,26 +6,33 @@ Turns raw inline-XBRL occurrences into financial-fact/v1-shaped records:
   applied so the stored value is the full unscaled amount (output scale 0);
 - iXBRL transformation-registry formats resolved through a CLOSED registry
   (``_FORMAT_TRANSFORMS``): num-dot-decimal, num-comma-decimal, fixed-zero,
-  fixed-empty (registry policy: reject, never silently zero), with
-  parenthesized-negative and dash-as-zero handling; an UNKNOWN format fails
-  closed with ``UNKNOWN_FORMAT`` — never a silent guess;
+  fixed-empty (registry policy: reject, never silently zero), numwordsen
+  (English number words), with parenthesized-negative and dash-as-zero
+  handling; an UNKNOWN format fails closed with ``UNKNOWN_FORMAT`` — never a
+  silent guess;
 - non-finite decimals (NaN/sNaN/Infinity) rejected fail-closed;
 - sign attributes resolved;
 - units mapped from XBRL measures (iso4217:USD -> USD);
-- instant/duration periods and explicit dimensions from the fact context;
-- duplicate detection within a filing (identical fact key + value collapses
-  onto the canonical row; conflicting values fail closed); and
+- instant/duration periods and explicit and typed dimensions from the fact
+  context;
+- duplicate detection within a filing: facts with one key whose values agree
+  within their stated ``decimals`` (XBRL "consistent duplicates", such as a
+  table's 1,818 million and the prose's $1.8 billion) link to the most precise
+  one and keep their own reported value; conflicting values fail closed; and
 - restatement linkage: a fact whose key matches an earlier filing's fact but
-  whose value differs records ``restates`` -> the superseded fact id.
+  whose canonical value differs records ``restates`` -> the superseded fact id.
 """
 
 from __future__ import annotations
 
+import hashlib
+import re
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from types import MappingProxyType
 
 from fel_workers.ingestion.errors import NormalizationError, ReasonCode
@@ -189,6 +196,66 @@ def _fixed_empty(text: str) -> Decimal:
     )
 
 
+_ONES = {
+    word: number
+    for number, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen"
+        " fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    )
+}
+_TENS = {
+    word: number * 10
+    for number, word in enumerate(
+        "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2
+    )
+}
+_LARGE_SCALES = (("billion", 10**9), ("million", 10**6), ("thousand", 10**3))
+# One hyphen, or spaces with an optional comma, and only between two words: a
+# leading "-" would be a sign, which must not be dropped.
+_WORD_SEPARATOR = re.compile(r",?\s+|[-\u2010\u2011]")
+
+
+def _digit_word(word: str) -> bool:
+    return 1 <= _ONES.get(word, 0) <= 9
+
+
+def _words_below_thousand(words: list[str]) -> int:
+    hundreds = 0
+    if len(words) >= 2 and words[1] == "hundred" and _digit_word(words[0]):
+        hundreds, words = _ONES[words[0]] * 100, words[2:]
+        if not words:
+            return hundreds
+        if words[0] == "and":
+            words = words[1:]
+    if len(words) == 1 and words[0] in _ONES:
+        return hundreds + _ONES[words[0]]
+    if len(words) == 1 and words[0] in _TENS:
+        return hundreds + _TENS[words[0]]
+    if len(words) == 2 and words[0] in _TENS and _digit_word(words[1]):
+        return hundreds + _TENS[words[0]] + _ONES[words[1]]
+    raise _ValueRejected(
+        ReasonCode.UNPARSEABLE_FACT_VALUE, "is not a number written in English words"
+    )
+
+
+def _num_words_en(text: str) -> Decimal:
+    """ixt-sec:numwordsen — 'twenty-five', 'two hundred and five', 'no'."""
+    words = _WORD_SEPARATOR.split(text.lower())
+    if words in (["no"], ["none"]):
+        return Decimal(0)
+    total = 0
+    for name, size in _LARGE_SCALES:
+        if name in words:
+            split = words.index(name)
+            total += _words_below_thousand(words[:split]) * size
+            words = words[split + 1 :]
+            if not words:
+                return Decimal(total)
+            if words[0] == "and":
+                words = words[1:]
+    return Decimal(total + _words_below_thousand(words))
+
+
 # CLOSED transform registry, keyed by the format's local name (namespace
 # prefix stripped, lowercased). Formats outside the registry — including
 # ixt:num-unit-decimal, deliberately unregistered — fail closed with
@@ -204,7 +271,22 @@ _FORMAT_TRANSFORMS: dict[str, Callable[[str], Decimal]] = {
     "fixedempty": _fixed_empty,
     "zerodash": lambda text: Decimal(0),
     "numdash": lambda text: Decimal(0),
+    "numwordsen": _num_words_en,
 }
+
+
+# Rounding to more than a trillion, or to more than 12 places, is not credible.
+_MAX_ACCURACY = 12
+
+
+@contextmanager
+def _every_digit_of(value: Decimal) -> Iterator[None]:
+    """Decimal rounds results to 28 digits by default; make room for all of them."""
+    with localcontext() as context:
+        # Bounds add digits down to half a unit of the finest accuracy.
+        digits = len(value.as_tuple().digits) + 2 * _MAX_ACCURACY + 2
+        context.prec = max(context.prec, digits)
+        yield
 
 
 def parse_fact_value(fact: InlineFact) -> Decimal:
@@ -242,13 +324,14 @@ def parse_fact_value(fact: InlineFact) -> Decimal:
                 f"fact '{fact.concept}' has non-finite value "
                 f"{fact.raw_text!r}; NaN/Infinity are never storable",
             )
-        if negative:
-            magnitude = -magnitude
-        if fact.sign == "-":
-            magnitude = -magnitude
-        # scaleb stays inside the try: exotic operands signal
-        # InvalidOperation and must fail closed, not crash the run.
-        return magnitude.scaleb(fact.scale)
+        with _every_digit_of(magnitude):
+            if negative:
+                magnitude = -magnitude
+            if fact.sign == "-":
+                magnitude = -magnitude
+            # scaleb stays inside the try: exotic operands signal
+            # InvalidOperation and must fail closed, not crash the run.
+            return magnitude.scaleb(fact.scale)
     except _ValueRejected as exc:
         raise NormalizationError(
             exc.reason_code,
@@ -259,6 +342,13 @@ def parse_fact_value(fact: InlineFact) -> Decimal:
             ReasonCode.UNPARSEABLE_FACT_VALUE,
             f"fact '{fact.concept}' has unparseable value {fact.raw_text!r}",
         ) from exc
+
+
+# Typed dimension values are free text, so the key's own separators are escaped.
+_KEY_ESCAPES = str.maketrans({"%": "%25", "|": "%7C", ";": "%3B", "=": "%3D"})
+# fact_key is indexed with a uuid, and PostgreSQL refuses a B-tree entry over
+# 2704 bytes. Keys that fit stay literal so that they match stored ones.
+_MAX_KEY_BYTES = 2676
 
 
 def fact_key(
@@ -277,8 +367,75 @@ def fact_key(
         if period_type == "instant"
         else f"duration:{period_start}:{period_end}"
     )
-    dims_repr = ";".join(f"{k}={dimensions[k]}" for k in sorted(dimensions))
-    return f"{concept}|{unit}|{period_repr}|{dims_repr}"
+    dims_repr = ";".join(f"{k}={dimensions[k].translate(_KEY_ESCAPES)}" for k in sorted(dimensions))
+    key = f"{concept}|{unit}|{period_repr}|{dims_repr}"
+    if len(key.encode()) > _MAX_KEY_BYTES:
+        key = f"sha256:{hashlib.sha256(key.encode()).hexdigest()}"
+    return key
+
+
+def _stated_accuracy(decimals: str | None) -> int | None:
+    """The ``decimals`` attribute as a number; ``None`` (as for ``INF``) is exact."""
+    match = re.fullmatch(r"([+-]?)0*([0-9]{1,2})", (decimals or "").strip())
+    return int(match[1] + match[2]) if match else None
+
+
+def _credible_accuracy(value: Decimal, stated: int | None) -> int | None:
+    """``stated``, or ``None`` (exact) when ``value`` cannot be such a rounding.
+
+    1499 is not a multiple of a thousand, so it was not rounded to one. Calling
+    it exact keeps a wrong accuracy from excusing a difference between values.
+    """
+    if stated is None or abs(stated) > _MAX_ACCURACY:
+        return None
+    with _every_digit_of(value):
+        units = value.scaleb(stated)
+    return stated if units == units.to_integral_value() else None
+
+
+def _rounding_interval(value: Decimal, accuracy: int | None) -> tuple[Decimal, Decimal]:
+    """The range of exact amounts that ``value`` can be a rounding of."""
+    if accuracy is None:
+        return value, value
+    half_unit = Decimal(5).scaleb(-accuracy - 1)
+    with _every_digit_of(value):
+        return value - half_unit, value + half_unit
+
+
+def _conflict(first: NormalizedFact, second: NormalizedFact) -> NormalizationError:
+    return NormalizationError(
+        ReasonCode.INCONSISTENT_DUPLICATE,
+        f"fact '{first.concept}' ({first.fact_key}) appears twice with "
+        f"conflicting values {first.value} (span {first.source_span_id}) "
+        f"and {second.value} (span {second.source_span_id}); the filing "
+        "needs manual review",
+    )
+
+
+def _canonical_duplicate(group: list[tuple[NormalizedFact, int | None]]) -> NormalizedFact:
+    """The most precise of the facts sharing one key; reject if they conflict.
+
+    They agree when one exact amount could round to every reported value, and
+    values stated to the same accuracy are equal. The first occurrence of the
+    most precise value is canonical.
+    """
+    if len({fact.value for fact, _ in group}) == 1:
+        return group[0][0]
+    by_stated: dict[int | None, NormalizedFact] = {}
+    for fact, stated in group:
+        same = by_stated.setdefault(stated, fact)
+        if same.value != fact.value:
+            raise _conflict(same, fact)
+    credible = [(fact, _credible_accuracy(Decimal(fact.value), stated)) for fact, stated in group]
+    intervals = [
+        (_rounding_interval(Decimal(fact.value), accuracy), fact) for fact, accuracy in credible
+    ]
+    (lower, _), highest = max(intervals, key=lambda entry: entry[0][0])
+    (_, upper), lowest = min(intervals, key=lambda entry: entry[0][1])
+    if lower > upper:
+        raise _conflict(lowest, highest)
+    precise, _ = max(credible, key=lambda entry: (entry[1] is None, entry[1] or 0))
+    return next(fact for fact, _ in group if fact.value == precise.value)
 
 
 def normalize_facts(
@@ -295,7 +452,7 @@ def normalize_facts(
     restatement linkage.
     """
     prior = prior_facts or {}
-    canonical: dict[str, NormalizedFact] = {}
+    by_key: dict[str, list[tuple[NormalizedFact, int | None]]] = {}
     out: list[NormalizedFact] = []
     for fact in parsed.facts:
         context = parsed.contexts[fact.context_ref]
@@ -325,23 +482,6 @@ def normalize_facts(
             period_end=period_end,
             dimensions=context.dimensions,
         )
-        value_text = decimal_str(value)
-        duplicate_of: str | None = None
-        existing = canonical.get(key)
-        if existing is not None:
-            if existing.value != value_text:
-                raise NormalizationError(
-                    ReasonCode.INCONSISTENT_DUPLICATE,
-                    f"fact '{fact.concept}' ({key}) appears twice with "
-                    f"conflicting values {existing.value} (span "
-                    f"{existing.source_span_id}) and {value_text} (span "
-                    f"{fact.span_id}); the filing needs manual review",
-                )
-            duplicate_of = existing.id
-        restates: str | None = None
-        earlier = prior.get(key)
-        if earlier is not None and earlier.value != value_text:
-            restates = earlier.fact_id
         ordinal = len(out)
         normalized = NormalizedFact(
             id=str(uuid.uuid5(ID_NAMESPACE, f"{document_version_id}|fact|{ordinal}|{key}")),
@@ -349,7 +489,7 @@ def normalize_facts(
             document_version_id=document_version_id,
             concept=fact.concept,
             label=None,
-            value=value_text,
+            value=decimal_str(value),
             unit=unit,
             scale=0,
             period_type=period_type,
@@ -361,10 +501,25 @@ def normalize_facts(
             reported_or_derived="reported",
             confidence=1.0,
             fact_key=key,
-            duplicate_of=duplicate_of,
-            restates=restates,
+            duplicate_of=None,
+            restates=None,
         )
-        if duplicate_of is None:
-            canonical[key] = normalized
+        by_key.setdefault(key, []).append((normalized, _stated_accuracy(fact.decimals)))
         out.append(normalized)
-    return out
+    canonical = {key: _canonical_duplicate(group) for key, group in by_key.items()}
+    linked: list[NormalizedFact] = []
+    for normalized in out:
+        chosen = canonical[normalized.fact_key]
+        earlier = prior.get(normalized.fact_key)
+        linked.append(
+            replace(
+                normalized,
+                duplicate_of=None if normalized is chosen else chosen.id,
+                restates=(
+                    earlier.fact_id
+                    if earlier is not None and earlier.value != chosen.value
+                    else None
+                ),
+            )
+        )
+    return linked

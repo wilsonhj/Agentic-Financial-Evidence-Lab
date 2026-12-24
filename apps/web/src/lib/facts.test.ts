@@ -87,6 +87,12 @@ describe("factIdentityKey", () => {
     );
   });
 
+  it("keeps separators inside a free-text dimension value from merging facts", () => {
+    expect(factIdentityKey(fact({ dimensions: { "a:X": "A&b:Y=B" } }))).not.toBe(
+      factIdentityKey(fact({ dimensions: { "a:X": "A", "b:Y": "B" } })),
+    );
+  });
+
   it("treats dimension ordering as irrelevant", () => {
     expect(factIdentityKey(fact({ dimensions: { a: "1", b: "2" } }))).toBe(
       factIdentityKey(fact({ dimensions: { b: "2", a: "1" } })),

@@ -30,6 +30,7 @@ from fel_workers.ingestion.pipeline import (
 )
 from fel_workers.ingestion.publication import Publication
 from fel_workers.ingestion.raw_store import content_address, store_raw_document
+from fel_workers.ingestion.restatement import repair_restatement_links
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
@@ -346,6 +347,54 @@ def test_restatement_links_across_document_versions(corpus_conn: psycopg.Connect
         "SELECT value FROM financial_facts WHERE id = %s", (rows[0][1],)
     ).fetchone()
     assert restated is not None and restated[0] == "1250000000"
+
+
+def test_rounded_duplicate_before_its_precise_value_is_stored_and_linked(
+    corpus_conn: psycopg.Connection,
+) -> None:
+    # Real excerpt: the prose ($2.1 billion) precedes the table (2,143 millions).
+    storage = MockStorageProvider()
+    raw = fixture_bytes("sec_excerpt_crm_20250131.html")
+    earlier = _ingest(corpus_conn, storage, raw=raw, publication=_public(PUBLISHED))
+    assert earlier.status == "succeeded"
+    rows = corpus_conn.execute(
+        "SELECT f.value, c.value FROM financial_facts f"
+        " LEFT JOIN financial_facts c ON c.id = f.duplicate_of"
+        " WHERE f.document_version_id = %s ORDER BY f.value",
+        (earlier.document_version_id,),
+    ).fetchall()
+    assert rows == [("2100000000", "2143000000"), ("2143000000", None)]
+
+    # The same amounts in a later filing restate nothing, at ingest or after a repair.
+    later_at = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    later = _ingest(
+        corpus_conn,
+        storage,
+        raw=raw + b"<!-- later filing -->",
+        accession="0009999999-26-000011",
+        published_at=later_at,
+        publication=_public(later_at),
+    )
+    linked = "SELECT count(*) FROM financial_facts WHERE restates IS NOT NULL"
+    assert later.status == "succeeded"
+    assert corpus_conn.execute(linked).fetchone() == (0,)
+    repair_restatement_links(corpus_conn, entity_id=ENTITY)
+    assert corpus_conn.execute(linked).fetchone() == (0,)
+
+
+def test_long_typed_dimension_value_is_stored_in_full(corpus_conn: psycopg.Connection) -> None:
+    # Incompressible, so PostgreSQL cannot shrink it below its index entry limit.
+    member = "".join(hashlib.sha256(str(n).encode()).hexdigest() for n in range(100))
+    raw = fixture_bytes("sec_excerpt_snow_20230430.html").replace(
+        b">2023-05-01<", f">{member}<".encode()
+    )
+    outcome = _ingest(corpus_conn, MockStorageProvider(), raw=raw)
+    assert outcome.status == "succeeded"
+    row = corpus_conn.execute(
+        "SELECT dimensions FROM financial_facts WHERE document_version_id = %s",
+        (outcome.document_version_id,),
+    ).fetchone()
+    assert row is not None and list(row[0].values()) == [member]
 
 
 def test_malformed_source_is_quarantined_with_actionable_diagnostic(

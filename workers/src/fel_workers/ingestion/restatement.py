@@ -30,6 +30,8 @@ class RepairReport:
 # The expected target of a fact is the canonical fact with the same key in
 # the latest parsed version of the latest earlier filing, when its value
 # differs: exactly what ingest links (``pipeline._prior_canonical_facts``).
+# A duplicate is compared by its canonical fact's value, so a rounded
+# presentation of an unchanged amount restates nothing (issue #477).
 # Earlier requires lower known public_at, or equal public_at with both known
 # accepted_at instants strictly ordered. Filing dates never override them.
 # A link already pointing at the expected filing through an older parse of it
@@ -63,6 +65,7 @@ expected AS (
     FROM financial_facts f
     JOIN document_versions fv ON fv.id = f.document_version_id
     JOIN filing fd ON fd.id = fv.document_id
+    LEFT JOIN financial_facts canonical ON canonical.id = f.duplicate_of
     LEFT JOIN LATERAL (
         SELECT p.id, p.value, pd.id AS document_id
         FROM filing pd
@@ -75,7 +78,7 @@ expected AS (
                OR (pd.public_at = fd.public_at AND pd.accepted_at < fd.accepted_at))
         ORDER BY pd.public_at DESC, pd.accepted_at DESC NULLS LAST, pd.accession DESC, p.id
         LIMIT 1
-    ) target ON target.value <> f.value
+    ) target ON target.value <> COALESCE(canonical.value, f.value)
     LEFT JOIN financial_facts held ON held.id = f.restates
     LEFT JOIN document_versions held_version ON held_version.id = held.document_version_id
     WHERE f.entity_id = %(entity_id)s

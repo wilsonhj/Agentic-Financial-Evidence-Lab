@@ -241,6 +241,7 @@ class _FilingHTMLParser(HTMLParser):
         self._in_unit = False
         self._capture_kind: str | None = None
         self._capture_parts: list[str] = []
+        self._capture_elements = 0
         self._capture_dimension: str | None = None
 
     # -- canonical text helpers ------------------------------------------------
@@ -409,6 +410,16 @@ class _FilingHTMLParser(HTMLParser):
     # -- iXBRL header (contexts and units) ------------------------------------------
 
     def _start_header_tag(self, tag: str, attr_map: dict[str, str | None]) -> None:
+        if self._capture_kind == "dimension-member":
+            # A typed member is one element holding text. Flattening several
+            # would let different members share a value.
+            self._capture_elements += 1
+            if self._capture_elements > 1:
+                raise ParseError(
+                    ReasonCode.UNKNOWN_CONTEXT,
+                    f"context '{self._context_id}' has a dimension member with nested or "
+                    f"repeated elements ({tag}); only a single text value is supported",
+                )
         if tag == "xbrli:context":
             self._context_id = attr_map.get("id")
             self._context_period = {}
@@ -416,9 +427,10 @@ class _FilingHTMLParser(HTMLParser):
         elif tag in ("xbrli:instant", "xbrli:startdate", "xbrli:enddate"):
             self._capture_kind = tag.removeprefix("xbrli:")
             self._capture_parts = []
-        elif tag == "xbrldi:explicitmember":
+        elif tag in ("xbrldi:explicitmember", "xbrldi:typedmember"):
             self._capture_kind = "dimension-member"
             self._capture_parts = []
+            self._capture_elements = 0
             self._capture_dimension = attr_map.get("dimension")
         elif tag == "xbrli:unit":
             self._unit_id = attr_map.get("id")
@@ -464,8 +476,11 @@ class _FilingHTMLParser(HTMLParser):
                     f"value {captured!r}; expected an ISO date",
                 ) from exc
             self._capture_kind = None
-        elif tag == "xbrldi:explicitmember":
-            if self._capture_dimension and captured:
+        elif tag in ("xbrldi:explicitmember", "xbrldi:typedmember"):
+            # A typed member holds its value in a child element. Keep its axis
+            # even when that is empty: without it the fact would pass for a
+            # company total (issue #477).
+            if self._capture_dimension and (captured or tag == "xbrldi:typedmember"):
                 self._context_dims[self._capture_dimension] = captured
             self._capture_kind = None
             self._capture_dimension = None

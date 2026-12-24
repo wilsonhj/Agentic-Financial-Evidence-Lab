@@ -51,7 +51,8 @@ function periodKey(period: NormalizedFinancialFact["period"]): string {
 
 function dimensionsKey(dimensions: Record<string, string> | undefined): string {
   const entries = Object.entries(dimensions ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  return entries.map(([k, v]) => `${k}=${v}`).join("&");
+  // JSON, because a typed dimension's value is free text and can hold any separator.
+  return JSON.stringify(entries);
 }
 
 /**
