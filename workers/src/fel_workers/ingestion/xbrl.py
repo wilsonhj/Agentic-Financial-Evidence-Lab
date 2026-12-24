@@ -25,6 +25,7 @@ Turns raw inline-XBRL occurrences into financial-fact/v1-shaped records:
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -329,6 +330,8 @@ def parse_fact_value(fact: InlineFact) -> Decimal:
 
 # Typed dimension values are free text, so the key's own separators are escaped.
 _KEY_ESCAPES = str.maketrans({"%": "%25", "|": "%7C", ";": "%3B", "=": "%3D"})
+# PostgreSQL refuses a B-tree entry over 2704 bytes, and fact_key is indexed.
+_MAX_KEY_DIMENSIONS_BYTES = 1000
 
 
 def fact_key(
@@ -348,6 +351,8 @@ def fact_key(
         else f"duration:{period_start}:{period_end}"
     )
     dims_repr = ";".join(f"{k}={dimensions[k].translate(_KEY_ESCAPES)}" for k in sorted(dimensions))
+    if len(dims_repr.encode()) > _MAX_KEY_DIMENSIONS_BYTES:
+        dims_repr = f"sha256:{hashlib.sha256(dims_repr.encode()).hexdigest()}"
     return f"{concept}|{unit}|{period_repr}|{dims_repr}"
 
 
@@ -355,20 +360,22 @@ def fact_key(
 _MAX_ACCURACY = 12
 
 
-def _accuracy(value: Decimal, decimals: str | None) -> int | None:
-    """The ``decimals`` attribute as a number; ``None`` means exact.
-
-    ``INF``, a missing attribute and anything implausible all mean exact, so
-    an unusable accuracy can never excuse a difference between two values.
-    A non-zero value smaller than its own rounding unit is implausible too.
-    """
+def _stated_accuracy(decimals: str | None) -> int | None:
+    """The ``decimals`` attribute as a number; ``None`` (as for ``INF``) is exact."""
     text = (decimals or "").strip()
-    if not re.fullmatch(r"[+-]?[0-9]{1,2}", text):
+    return int(text) if re.fullmatch(r"[+-]?[0-9]{1,2}", text) else None
+
+
+def _credible_accuracy(value: Decimal, stated: int | None) -> int | None:
+    """``stated``, or ``None`` (exact) when ``value`` cannot be such a rounding.
+
+    1499 is not a multiple of a thousand, so it was not rounded to one. Calling
+    it exact keeps a wrong accuracy from excusing a difference between values.
+    """
+    if stated is None or abs(stated) > _MAX_ACCURACY:
         return None
-    accuracy = int(text)
-    if abs(accuracy) > _MAX_ACCURACY or 0 < abs(value) < Decimal(1).scaleb(-accuracy):
-        return None
-    return accuracy
+    units = value.scaleb(stated)
+    return stated if units == units.to_integral_value() else None
 
 
 def _rounding_interval(value: Decimal, accuracy: int | None) -> tuple[Decimal, Decimal]:
@@ -398,19 +405,20 @@ def _canonical_duplicate(group: list[tuple[NormalizedFact, int | None]]) -> Norm
     """
     if len({fact.value for fact, _ in group}) == 1:
         return group[0][0]
-    by_accuracy: dict[int | None, NormalizedFact] = {}
-    for fact, accuracy in group:
-        same = by_accuracy.setdefault(accuracy, fact)
+    by_stated: dict[int | None, NormalizedFact] = {}
+    for fact, stated in group:
+        same = by_stated.setdefault(stated, fact)
         if same.value != fact.value:
             raise _conflict(same, fact)
+    credible = [(fact, _credible_accuracy(Decimal(fact.value), stated)) for fact, stated in group]
     intervals = [
-        (_rounding_interval(Decimal(fact.value), accuracy), fact) for fact, accuracy in group
+        (_rounding_interval(Decimal(fact.value), accuracy), fact) for fact, accuracy in credible
     ]
     (lower, _), highest = max(intervals, key=lambda entry: entry[0][0])
     (_, upper), lowest = min(intervals, key=lambda entry: entry[0][1])
     if lower > upper:
         raise _conflict(lowest, highest)
-    precise, _ = max(group, key=lambda entry: (entry[1] is None, entry[1] or 0))
+    precise, _ = max(credible, key=lambda entry: (entry[1] is None, entry[1] or 0))
     return next(fact for fact, _ in group if fact.value == precise.value)
 
 
@@ -480,7 +488,7 @@ def normalize_facts(
             duplicate_of=None,
             restates=None,
         )
-        by_key.setdefault(key, []).append((normalized, _accuracy(value, fact.decimals)))
+        by_key.setdefault(key, []).append((normalized, _stated_accuracy(fact.decimals)))
         out.append(normalized)
     canonical = {key: _canonical_duplicate(group) for key, group in by_key.items()}
     linked: list[NormalizedFact] = []

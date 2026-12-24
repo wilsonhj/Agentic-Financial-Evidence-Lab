@@ -382,6 +382,21 @@ def test_rounded_duplicate_before_its_precise_value_is_stored_and_linked(
     assert corpus_conn.execute(linked).fetchone() == (0,)
 
 
+def test_long_typed_dimension_value_is_stored_in_full(corpus_conn: psycopg.Connection) -> None:
+    # Incompressible, so PostgreSQL cannot shrink it below its index entry limit.
+    member = "".join(hashlib.sha256(str(n).encode()).hexdigest() for n in range(100))
+    raw = fixture_bytes("sec_excerpt_snow_20230430.html").replace(
+        b">2023-05-01<", f">{member}<".encode()
+    )
+    outcome = _ingest(corpus_conn, MockStorageProvider(), raw=raw)
+    assert outcome.status == "succeeded"
+    row = corpus_conn.execute(
+        "SELECT dimensions FROM financial_facts WHERE document_version_id = %s",
+        (outcome.document_version_id,),
+    ).fetchone()
+    assert row is not None and list(row[0].values()) == [member]
+
+
 def test_malformed_source_is_quarantined_with_actionable_diagnostic(
     corpus_conn: psycopg.Connection,
 ) -> None:

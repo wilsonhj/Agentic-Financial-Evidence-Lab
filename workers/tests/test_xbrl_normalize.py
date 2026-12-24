@@ -643,6 +643,9 @@ def _normalize_duplicates(*facts: InlineFact):
         (_fact("400", decimals="0"), _fact("5", decimals="-3")),
         # Rounding the same amount to the same place gives one value, not two.
         (_fact("2", decimals="0"), _fact("3", decimals="0")),
+        (_fact("1000", decimals="-3"), _fact("999", decimals="-3")),
+        # 1499 is not a multiple of a thousand, so it was not rounded to one.
+        (_fact("1499", decimals="-3"), _fact("1998", decimals="INF")),
     ],
 )
 def test_values_that_rounding_does_not_explain_still_conflict(
@@ -662,8 +665,8 @@ def test_rounded_midpoint_agrees_in_either_direction() -> None:
 
 
 def test_every_duplicate_must_agree_with_every_other_in_any_order() -> None:
-    # 10 and 20.4 each agree with 15 to the nearest ten, but not with each other.
-    trio = (_fact("15", decimals="0"), _fact("10", decimals="-1"), _fact("20.4", decimals="-1"))
+    # 14.9 and 20 (to the nearest ten) each agree with 15, but not with each other.
+    trio = (_fact("15", decimals="0"), _fact("14.9", decimals="1"), _fact("20", decimals="-1"))
     for order in itertools.permutations(trio):
         with pytest.raises(NormalizationError) as excinfo:
             _normalize_duplicates(*order)
@@ -720,3 +723,20 @@ def test_fact_key_separators_inside_a_typed_value_cannot_collide() -> None:
     one_axis = fact_key("c", "USD", dimensions={"a:X": "1;a:Y=2"}, **period)
     two_axes = fact_key("c", "USD", dimensions={"a:X": "1", "a:Y": "2"}, **period)
     assert one_axis != two_axes
+
+
+def test_fact_key_stays_short_enough_to_index_and_still_distinguishes() -> None:
+    period = {
+        "period_type": "instant",
+        "period_instant": date(2026, 3, 31),
+        "period_start": None,
+        "period_end": None,
+    }
+    long_text = "\u20ac" * 3000
+    keys = {
+        fact_key("c", "USD", dimensions={"a:X": value}, **period)
+        for value in (long_text, long_text + "x")
+    }
+    assert len(keys) == 2
+    # PostgreSQL refuses a B-tree entry over 2704 bytes.
+    assert all(len(key.encode()) < 2000 for key in keys)
