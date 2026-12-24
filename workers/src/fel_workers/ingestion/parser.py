@@ -416,7 +416,7 @@ class _FilingHTMLParser(HTMLParser):
         elif tag in ("xbrli:instant", "xbrli:startdate", "xbrli:enddate"):
             self._capture_kind = tag.removeprefix("xbrli:")
             self._capture_parts = []
-        elif tag == "xbrldi:explicitmember":
+        elif tag in ("xbrldi:explicitmember", "xbrldi:typedmember"):
             self._capture_kind = "dimension-member"
             self._capture_parts = []
             self._capture_dimension = attr_map.get("dimension")
@@ -464,8 +464,11 @@ class _FilingHTMLParser(HTMLParser):
                     f"value {captured!r}; expected an ISO date",
                 ) from exc
             self._capture_kind = None
-        elif tag == "xbrldi:explicitmember":
-            if self._capture_dimension and captured:
+        elif tag in ("xbrldi:explicitmember", "xbrldi:typedmember"):
+            # A typed member holds its value in a child element. Keep its axis
+            # even when that is empty: without it the fact would pass for a
+            # company total (issue #477).
+            if self._capture_dimension and (captured or tag == "xbrldi:typedmember"):
                 self._context_dims[self._capture_dimension] = captured
             self._capture_kind = None
             self._capture_dimension = None

@@ -481,7 +481,9 @@ def ingest_filing(
                         fact.restates,
                         fact.fact_key,
                     )
-                    for fact in facts
+                    # A duplicate can precede its canonical fact in the filing,
+                    # but duplicate_of must reference a row that exists.
+                    for fact in sorted(facts, key=lambda f: f.duplicate_of is not None)
                 ],
             )
         result = {
