@@ -272,8 +272,14 @@ replayable (ADR-0034 Amendment 2):
 - Every tool accepts optional `corpus_version_id`, including
   `resolve_company` and `get_citation`. Omitted corpus pins resolve to the
   active corpus. A supplied pin is never replaced with the active version.
-- `search_filings` accepts `index_version_id` and resolves an omitted index
-  to the active published index for its corpus. Its response has an index pin.
+- `search_filings` accepts `index_version_id`. Publish keyword-only
+  (`none`/`none`) versions with `activate=False`; the single global active
+  slot is the REST embedding default. An omitted pin selects the corpus's
+  latest ready keyword build, otherwise its active or latest published
+  index (publication time, then ID descending). A legacy active keyword
+  build gets no priority over a newer ready keyword build. Only lexical,
+  facts and tables lanes run, even on a dense-capable index. Return the
+  selected pin.
   Other evidence tools do not use an index and return
   `evidence_context.index_version_id: null`, regardless of active indexes.
   Internally, only the search adapter sets `ContextRequest.require_index`;
@@ -288,8 +294,18 @@ replayable (ADR-0034 Amendment 2):
   `pin_unavailable`, naming the unavailable pin. There is no silent fallback.
 - Every response returns one `evidence_context`: resolved cutoff, timestamp
   mode, corpus/index/parser/verifier pins, selected document version where
-  applicable, and frozen filters. Clients replay by passing the original
-  inputs, explicit cutoff and the applicable request pins back to the tool.
+  applicable, and frozen filters. After visibility and integrity checks,
+  `get_citation` adds the selected version and parser to a copy of the
+  context. Never change the cutoff, mode, corpus, index or verifier.
+  Clients replay by passing the original inputs, explicit cutoff and the
+  applicable request pins back to the tool.
+- **Filing read acceptance (#395, MCP-404).** Implement and test the
+  guarded selection in `read_filing`: echo the selected version and parser,
+  then freeze the resolved section ID before issuing a cursor. Within the
+  visible version, resolve duplicate exact heading paths by lowest section
+  ordinal. An explicit ID selects that exact section. Return `not_found`
+  for missing or hidden selections. An output fixture alone does not
+  establish service behavior.
 - The same resolved context and input reproduce byte-identical evidence,
   ordering, page boundaries and context. There are exactly two exceptions:
   - `get_corpus_status.live_status` describes current inventory and limitations
@@ -341,7 +357,9 @@ Every resource-bearing output also returns `resource_link` items with URIs of
 the form `fel://filings/{accession}?as_of={instant}&corpus_version_id={id}`
 and `fel://spans/{span_id}?as_of={instant}&corpus_version_id={id}`, plus a
 scoped web reader deep link (§7.1). Matching resource templates resolve them
-under the same cutoff guard and pins.
+under the same cutoff guard and pins. A `resources/read` request must use
+the guarded filing or citation read, including its hash checks, no-oracle
+errors and §7.3–7.4 bounds. Never serve a raw object or unbounded filing.
 
 ### 7.1 Citation object (`mcp-citation/v1`)
 
@@ -477,9 +495,11 @@ grade its own work. Independent semantic entailment is deferred to phase 4 (§11
 ### 7.4 Request limits and backend work bounds
 
 Output caps alone do not bound work. One admitted request could still trigger
-large reads and hashing. Input schemas enforce these maxima, and an
-over-limit request is rejected with `invalid_input` before any database
-work. The numbers are proposed defaults that ADR-0034 freezes.
+large reads and hashing. Schemas enforce the static input limits. The
+service normalizes `as_of` to UTC and checks both bounds before database
+work; a negative offset can put a 1993-12-31 local instant in 1994 UTC.
+Reject invalid inputs before lookup with `invalid_input`; cursor expiry
+and binding errors follow §7.5. ADR-0034 freezes these limits.
 
 | Field | Limit |
 |---|---|
@@ -496,16 +516,18 @@ work. The numbers are proposed defaults that ADR-0034 freezes.
 | `as_of` | Between 1994-01-01T00:00:00Z and request time; future cutoffs rejected |
 | Cursor | Lifetime ≤ 15 minutes, bound to its `evidence_context` |
 
-Per-request backend bounds:
+Per-request backend bounds for both `tools/call` and `resources/read`.
+Count each request once in the same admission controls, before lookup.
+Parsing, canonical reads, hashing and serialization share one deadline:
 
-- **Deadline.** Each tool call has a 10 s total deadline. The public pool sets
+- **Deadline.** Each request has a 10 s total deadline. The public pool sets
   `statement_timeout` to 2 s with `SET LOCAL`.
 - **Reads.** Canonical-text bytes read per request are capped at 4 MiB.
   Hashing is limited to the spans the request names or returns.
-- **Concurrency.** Each replica admits at most 16 in-flight tool calls, and
+- **Concurrency.** Each replica admits at most 16 in-flight requests, and
   each client IP at most 4 concurrent calls. Excess returns `overloaded` with
   `retry_after_seconds`.
-- **Global budget.** A server-wide token bucket on tool calls per minute is
+- **Global budget.** A server-wide token bucket on requests per minute is
   sized to a monthly infrastructure budget that ADR-0034 records. When it is
   exhausted, the server sheds load with `rate_limited` or `overloaded`. It
   never degrades the cutoff or verification guarantees.
@@ -529,7 +551,7 @@ actionable, as the connector review criteria require.
 | `not_found` | The reference is missing **or** hidden by the cutoff. Both cases are identical outward. | No | Check the identifier, or search within the current context. |
 | `invalid_input` | Schema or §7.4 limit violation, or a cursor used with a different context | No | Names `field` and the violated constraint. |
 | `cursor_expired` | Cursor older than its lifetime | No | Restart the listing with the same `evidence_context`. |
-| `pin_unavailable` | Pinned corpus, index or verifier version unknown, unpublished, retired or incompatible (§6.3) | No | Names the pin. Omit it to start a new context on active versions. |
+| `pin_unavailable` | Pinned corpus, index or verifier version unknown, unpublished, retired or incompatible (§6.3) | No | Names the pin. Omit it to resolve the default for a new context (§6.3). |
 | `rate_limited` | Per-IP or global token bucket empty | Yes | Wait `retry_after_seconds`. |
 | `overloaded` | Concurrency cap reached | Yes | Wait `retry_after_seconds`. |
 | `deadline_exceeded` | Request deadline hit | Yes | Narrow filters or `top_k`, then retry. |
@@ -787,6 +809,15 @@ integration.
      any database work.
    - The deadline, `statement_timeout`, concurrency caps and global bucket
      shed load with the §7.5 codes and `retry_after_seconds`.
+   - Mix tool calls and resource reads against the same limits. Exhaust
+     each pool from one entry point and check rejection from the other.
+     Replay both URI templates at a historical cutoff, including missing,
+     hidden, oversized and hash-mismatched evidence.
+   - Publish a keyword index beside an active REST index. Verify both
+     defaults independently, then replay a pinned search after rebuild.
+   - With two identical heading paths, verify document-order selection and
+     replay by the frozen section ID. Check an explicit ID for the second
+     occurrence independently.
 7. **Error contract.** Each §7.5 code is produced by a fixture scenario, with
    the documented `retryable` flag, `field` and recovery text. No error
    message contains filing text or hidden-document facts.

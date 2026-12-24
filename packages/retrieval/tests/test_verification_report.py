@@ -85,13 +85,21 @@ def _span(
 class FakeSource:
     """Visible spans by reference; ``hidden`` stands for spans past the cutoff."""
 
-    def __init__(self, spans: dict[str, SpanEvidence], hidden: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        spans: dict[str, SpanEvidence],
+        hidden: tuple[str, ...] = (),
+        *,
+        ranges: dict[i.SpanRangeRef, str] | None = None,
+    ) -> None:
         self.spans = {key: span for key, span in spans.items() if key not in hidden}
+        self.ranges = ranges or {}
         self.calls = 0
 
     def resolve_span(self, ref: i.SpanRef, context: i.EvidenceContext) -> SpanEvidence | None:
         self.calls += 1
-        return self.spans.get(ref.span_id) if isinstance(ref, i.SpanIdRef) else None
+        span_id = ref.span_id if isinstance(ref, i.SpanIdRef) else self.ranges.get(ref)
+        return self.spans.get(span_id) if span_id is not None else None
 
     def coverage_note(self, context: i.EvidenceContext) -> i.CoverageNote:
         return NOTE
@@ -252,13 +260,47 @@ def test_no_combination_is_supported_without_whole_evidence_text_identity() -> N
 
 # --- MCP-502: integrity checks in front of the rules -------------------------
 def test_reproduces_the_contract_fixture() -> None:
-    evidence = "Total revenues were $34.9 billion, an increase of 11% year-over-year."
-    payload = _build(
-        "Salesforce total revenues grew 11% year-over-year.",
-        {"a": _span(evidence)},
-        quotes={"a": "an increase of 11% year-over-year"},
-        cite=("a", "missing"),
+    fixtures = CONTRACTS / "fixtures"
+    request = json.loads((fixtures / "mcp-verify-claim-input.json").read_text())
+    output = json.loads((fixtures / "mcp-verify-claim-output.json").read_text())
+    fact = json.loads((fixtures / "mcp-get-financial-facts-output.json").read_text())["facts"][0]
+    citation = fact["citation"]
+    span = SpanEvidence(
+        citation["span_id"],
+        citation["document_version_id"],
+        citation["text"],
+        citation["text_hash"],
+        EvidenceFact(fact["value"], fact["unit"], fact["period_key"], fact["scale"]),
     )
+    first, missing = request["citations"]
+    numeric = request["numeric"]
+    claim = i.VerifyClaimRequest(
+        request["claim"],
+        (
+            i.CitedSpan(i.SpanIdRef(first["span_id"]), first["quote"]),
+            i.CitedSpan(i.SpanRangeRef(**missing)),
+        ),
+        i.ClaimNumeric(**{**numeric, "value": Decimal(numeric["value"])}),
+    )
+    visible = i.SpanRangeRef(
+        citation["document_version_id"], citation["start_char"], citation["end_char"]
+    )
+    source = FakeSource({span.span_id: span}, ranges={visible: span.span_id})
+    assert source.resolve_span(visible, CONTEXT) == span
+    result = DeterministicReportBuilder(source).build(claim, CONTEXT)
+    context = result.evidence_context
+    expected = output["evidence_context"]
+    assert context.document_version_id == expected["document_version_id"]
+    assert context.parser_version == expected["parser_version"]
+    for key in ("corpus_version_id", "verifier_version"):
+        assert getattr(context, key) == expected[key] == request[key]
+    assert context.effective_as_of == datetime.fromisoformat(expected["effective_as_of"])
+    assert context.effective_as_of == datetime.fromisoformat(request["as_of"])
+    payload = report_to_json(result.report)
+    Draft202012Validator(SCHEMA).validate(payload)
+    assert payload["citations"][0]["edge_status"] == "contradictory"
+    assert payload["claim_status"] == "unsupported"  # second reference is invisible
+    assert payload == output["report"]
     assert json.dumps(payload) == json.dumps(FIXTURE)
 
 
