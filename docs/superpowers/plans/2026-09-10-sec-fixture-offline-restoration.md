@@ -20,7 +20,7 @@ The original issue acceptance remains open: this PR restores inspectable histori
 
 ## Independently checked source evidence
 
-Inspected local Git objects in `/Users/hirokazu/Developer_Projects/financial-evidence-lab`; no fetch, checkout, repository mutation or SEC request was performed for this design. The historical contact lines were suppressed before README output.
+Inspected Git objects in a local checkout; no fetch, checkout, repository mutation or SEC request was performed for this design. The historical contact lines were suppressed before README output.
 
 | Material | Source / fingerprint |
 | --- | --- |

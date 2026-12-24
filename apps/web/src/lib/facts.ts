@@ -73,9 +73,26 @@ export function factIdentityKey(fact: NormalizedFinancialFact): string {
 export interface DuplicateFactGroup {
   key: string;
   records: FinancialFactRecord[];
-  /** Distinct canonical (scale-applied) values across the group. */
+  /** Distinct canonical (scale-applied) values across the group; see comparedValue. */
   canonicalValues: string[];
   status: "consistent" | "conflicting";
+}
+
+/**
+ * The value a record is compared by. Ingestion links a rounded presentation
+ * ("$2.1 billion") to the precise fact in the same filing (2,143 million) with
+ * `duplicate_of`, so the pair agrees even though the reported values differ.
+ */
+function comparedValue(
+  record: FinancialFactRecord,
+  records: readonly FinancialFactRecord[],
+): string {
+  const canonical = records.find(
+    (other) =>
+      other.id === record.duplicate_of && other.document_version_id === record.document_version_id,
+  );
+  const { fact } = canonical ?? record;
+  return scaledDecimal(fact.value, fact.scale);
 }
 
 /** Groups duplicated facts and flags groups whose canonical values disagree. */
@@ -90,9 +107,7 @@ export function groupDuplicateFacts(records: readonly FinancialFactRecord[]): Du
   const result: DuplicateFactGroup[] = [];
   for (const [key, bucket] of groups) {
     if (bucket.length < 2) continue;
-    const canonicalValues = [
-      ...new Set(bucket.map((record) => scaledDecimal(record.fact.value, record.fact.scale))),
-    ];
+    const canonicalValues = [...new Set(bucket.map((record) => comparedValue(record, bucket)))];
     result.push({
       key,
       records: bucket,
@@ -126,7 +141,7 @@ function valuesByDocument(
     const docId = documentIdBySpanId[record.fact.source_span_id];
     if (!docId) continue;
     const values = byDoc.get(docId) ?? new Set<string>();
-    values.add(scaledDecimal(record.fact.value, record.fact.scale));
+    values.add(comparedValue(record, group.records));
     byDoc.set(docId, values);
   }
   return byDoc;
