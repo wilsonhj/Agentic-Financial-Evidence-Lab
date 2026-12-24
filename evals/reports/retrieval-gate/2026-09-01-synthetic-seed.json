@@ -25,8 +25,8 @@
     "corpus_version_id": "5ef43e0a-8c4e-5b13-ae83-33cd782b1826",
     "database": "redacted",
     "embedding_model": "mock-embed-retrieval-gate-v1",
-    "generated_at": "2026-12-23T07:59:21.828996+00:00",
-    "index_reused": true,
+    "generated_at": "2026-12-24T01:17:44.951511+00:00",
+    "index_reused": false,
     "index_version_id": "9e3ce7e4-3545-5229-9856-f14fe4f83f28",
     "item_count": 53,
     "provider": "mock",
@@ -99,7 +99,7 @@
       "gold_count": 1,
       "id": "BM-0006",
       "recall_at_10": "0.0000",
-      "retrieved_count": 52,
+      "retrieved_count": 51,
       "temporal_ok": true
     },
     {
@@ -270,7 +270,7 @@
       "gold_count": 2,
       "id": "BM-0025",
       "recall_at_10": "0.5000",
-      "retrieved_count": 52,
+      "retrieved_count": 51,
       "temporal_ok": true
     },
     {
@@ -351,7 +351,7 @@
       "gold_count": 1,
       "id": "BM-0034",
       "recall_at_10": "0.0000",
-      "retrieved_count": 52,
+      "retrieved_count": 51,
       "temporal_ok": true
     },
     {
@@ -432,7 +432,7 @@
       "gold_count": 1,
       "id": "BM-0043",
       "recall_at_10": "0.0000",
-      "retrieved_count": 52,
+      "retrieved_count": 51,
       "temporal_ok": true
     },
     {

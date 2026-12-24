@@ -10,14 +10,17 @@ The synthetic gate assigns its own timestamps. Its temporal score is not a
 check of the original filing times. The offline check below uses SEC index
 observations instead. It does not certify a live corpus.
 
-### Offline timing review (#498)
+## Offline timing review (#498)
 
 `sec-index.json` records the SEC filing date, Accepted wall time (Eastern),
 CIK, form and exhibit or amendment URL for each accession. To reproduce the
 index check, replace the final URL component with `<accession>-index.htm`.
-All 24 index pages matched. For 20 filings the time also matched the header
-in the rendered complete submission (`<accession>.txt`). A false
-`header_matched` means **unverified**, not a conflicting time. The search
+All 24 index pages matched. For 22 filings the acceptance time also matched
+the SEC header: 20 in the rendered complete submission (`<accession>.txt`)
+and two in standalone headers
+([ServiceNow](https://www.sec.gov/Archives/edgar/data/1373715/000137371526000054/0001373715-26-000054-index-headers.html)
+and [MongoDB](https://www.sec.gov/Archives/edgar/data/1441816/000162828026013199/0001628280-26-013199-index-headers.html)).
+A false `header_matched` means **unverified**, not a conflicting time. The search
 matched 73 quoted strings after normalizing rendered whitespace. This does
 not verify document bytes, unique offsets, or claim entailment.
 
@@ -109,6 +112,12 @@ Not yet covered (4): FIVN, APPF, PCTY, PAYC — see Known gaps.
   empty `reviewers` list. Human adjudication happens later (T0214b).
 
 ## Validation
+
+When regenerating or comparing the synthetic report after a seed change,
+point `TEST_DATABASE_URL` at a fresh disposable test database with no existing
+`<database>_retrieval` sibling. The harness reuses document IDs by accession
+and does not overwrite earlier synthetic publication times. Reusing a database
+seeded from another revision can change which candidates meet a cutoff.
 
 Run from the repository root:
 
