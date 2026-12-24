@@ -463,7 +463,8 @@ function ConflictSummary({
                     </>
                   )}
                   <strong>{metrics[groupIndex]}</strong> is reported with{" "}
-                  {group.canonicalValues.length} different values: {sentence}.
+                  {new Set(locations.map((location) => location.value)).size} different values:{" "}
+                  {sentence}.
                 </>
               )}
             </p>
