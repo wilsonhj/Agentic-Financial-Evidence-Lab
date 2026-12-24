@@ -51,6 +51,19 @@ const fileName = (tool: string, side: "input" | "output") =>
   `mcp-${tool.replace(/_/g, "-")}-${side}`;
 
 describe("replay context (ADR-0034 Amendment 2)", () => {
+  it("citation and filing fixtures agree with their selected version and section", () => {
+    const result = fixture("mcp-get-citation-output");
+    const filing = fixture("mcp-read-filing-output");
+    for (const [context, selected] of [
+      [result.evidence_context, result.citation],
+      [filing.evidence_context, filing.document],
+    ]) {
+      expect(context.document_version_id).toBe(selected.document_version_id);
+      expect(context.parser_version).toBe(selected.parser_version);
+    }
+    expect(filing.evidence_context.filters.section).toBe(filing.section.section_id);
+  });
+
   it("every evidence tool accepts an optional corpus pin without weakening input bounds", () => {
     for (const tool of TOOLS) {
       const valid = validator(MCP_TOOL_SCHEMAS[tool].input);
@@ -186,6 +199,20 @@ describe("MCP tool registry", () => {
 });
 
 describe("as_of (design contract §6.1, §7.4)", () => {
+  it("keeps the same cutoff rules on all eight tools", () => {
+    const reference = load("schemas/mcp-get-citation-input.schema.json").properties.as_of;
+    for (const tool of TOOLS) {
+      const input = load(`schemas/${fileName(tool, "input")}.schema.json`);
+      expect(input.properties.as_of, tool).toEqual(reference);
+    }
+  });
+
+  it.each(TOOLS)("%s admits the UTC floor expressed in the previous local year", (tool) => {
+    const accepts = validator(MCP_TOOL_SCHEMAS[tool].input);
+    const input = fixture(fileName(tool, "input"));
+    expect(accepts({ ...input, as_of: "1993-12-31T19:00:00-05:00" })).toBe(true);
+  });
+
   const valid = validator(SCHEMA_IDS.mcpGetCitationInput);
   const withAsOf = (as_of: unknown) => ({ ...fixture("mcp-get-citation-input"), as_of });
 
@@ -200,12 +227,13 @@ describe("as_of (design contract §6.1, §7.4)", () => {
     }
   });
 
-  it("rejects naive datetimes, pre-1994 cutoffs and non-strings", () => {
+  it("rejects naive datetimes, unambiguous pre-floor dates and non-strings", () => {
     for (const value of [
       "2024-03-07T14:30:00",
       "2024-03-07 14:30:00Z",
       "1993-12-31",
       "1993-12-31T23:59:59Z",
+      "1993-12-31T23:59:59+01:00",
       "",
       1709821800,
     ]) {
@@ -531,7 +559,12 @@ describe("verification report (design contract §7.2)", () => {
     // A lone partial edge with no integrity failure is partially_supported.
     expect(
       valid({
-        ...withCitation({ ...visible, checks: { ...visible.checks, quote_found: null } }),
+        ...withCitation({
+          ...visible,
+          checks: { ...visible.checks, quote_found: null },
+          edge_status: "partial",
+          numeric_checks: null,
+        }),
         claim_status: "partially_supported",
       }),
     ).toBe(true);

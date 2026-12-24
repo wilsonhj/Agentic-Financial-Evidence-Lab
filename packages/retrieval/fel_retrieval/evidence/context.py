@@ -36,11 +36,14 @@ _PINNED_INDEX: Final = (
     "SELECT id FROM retrieval_index_versions "
     "WHERE id = %s AND corpus_version_id = %s AND status IN ('ready', 'superseded')"
 )
-# The active index when it belongs to this corpus, else its latest published one.
+# An old publisher could activate a keyword build. Rank all ready keyword
+# builds by recency, reserving the active preference for the fallback tier.
 _CORPUS_INDEX: Final = (
     "SELECT id FROM retrieval_index_versions "
     "WHERE corpus_version_id = %s AND status IN ('ready', 'superseded') "
-    "ORDER BY is_active DESC, published_at DESC, id DESC LIMIT 1"
+    "ORDER BY CASE WHEN status = 'ready' AND embedding_provider = 'none' "
+    "AND embedding_model = 'none' THEN 0 WHEN is_active THEN 1 ELSE 2 END, "
+    "published_at DESC, id DESC LIMIT 1"
 )
 
 
@@ -49,7 +52,7 @@ def _pin_unavailable(pin: str) -> i.EvidenceReadError:
         "pin_unavailable",
         f"The pinned {pin} is unknown, unpublished or incompatible.",
         retryable=False,
-        recovery="Omit the pin to start a new context on active versions.",
+        recovery="Omit the pin to resolve the default for a new context.",
         field=pin,
     )
 

@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any, Final, Protocol
@@ -309,7 +310,12 @@ def get_citation(
         forms=(form,) if form else (),
         date_range=i.DateRange(from_=first, to=last),
     )
-    result = i.CitationResult(evidence_context=context, coverage_note=note, citation=citation)
+    selected = replace(
+        context,
+        document_version_id=citation.document_version_id,
+        parser_version=citation.parser_version,
+    )
+    result = i.CitationResult(evidence_context=selected, coverage_note=note, citation=citation)
     # Include decoding, hashing and result construction; a late success is not served.
     _remaining(deadline)
     return result

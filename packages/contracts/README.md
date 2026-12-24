@@ -72,6 +72,17 @@ null, with current index inventory confined to `live_status`. Non-verification
 tools fix `verifier_version` to `deterministic-v1`; `verify_claim` keeps its
 explicit verifier pin and defaults to `deterministic-v1` when omitted.
 
+**Compatibility decision (#472).** Retain MCP v1 (1.0.0) under the
+pre-release rule in [ADR-0034, Amendment 4](../../docs/decisions/ADR-0034-public-read-only-evidence-surface.md).
+The MCP server has not shipped. The change affects only an omitted search
+index: prefer the newest ready keyword build, then the active published
+index for the corpus, then its newest published index. Break publication
+ties by descending ID. A legacy active keyword build has no special rank.
+Explicit pins, the REST default and stored identities do not change. The
+offset fix admits equivalent representations of the same UTC instant.
+After release, changing the default's meaning requires the breaking-change
+process in [VERSIONING.md](VERSIONING.md).
+
 For an explicit cutoff and applicable pins, context and evidence replay
 byte-identically. `get_corpus_status.live_status` and expiring cursor token
 bytes are the two exemptions. Cursors still bind context and filters, expire
@@ -88,6 +99,17 @@ The OpenAPI document moves to 0.10.0 for one additive change. `DocumentMeta`
 and `reader-response/v1` (then 1.2.0) gain four optional fields: `accepted_at`,
 `public_at`, `public_at_basis` (`acceptance` or `next_session_open`) and
 `timestamp_precision` (`date` or `second`).
+
+**Reader rollout gate.** A reader built against the former closed
+`documentMeta` rejects even the default `timestamp_precision: "date"` on
+existing rows. Deploy readers accepting all four optional fields **before**
+the API can emit them (including via `SELECT d.*` after migration 0012).
+Drain older clients or keep them on the old API. Smoke-test a target and
+a sibling with both date-only and verified metadata before switching
+traffic. Roll back the producer first; do not roll back only the reader.
+Deploy the publication-aware retrieval lanes and reader/corpus predicates
+before enabling writers or backfills that populate `public_at`: the 0012
+candidate guard can otherwise reject a stale lane's entire transaction.
 
 ### Period keys, claim rules and bundling (ADR-0034 Amendment 4)
 

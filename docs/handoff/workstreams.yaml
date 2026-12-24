@@ -93,6 +93,29 @@ defaults:
 # two packages with overlapping paths concurrently: overlap is resolved by
 # time, not ownership.
 packages:
+  - id: MCP-REVIEW-CORRECTIONS
+    issue: 472
+    tasks: [] # Bounded follow-up to the merged ADR-0034 contract.
+    depends_on: [MCP-CONTRACT, MCP-REPLAY-CONTRACT]
+    team: integration
+    branch: agent/mcp-review-corrections
+    status: review # Submitted in #473. Lead records merged in a follow-up after verification.
+    allowed_paths:
+      - packages/contracts/schemas/mcp-*-input.schema.json
+      - packages/contracts/fixtures/mcp-*.json
+      - packages/contracts/mcp-contracts.test.ts
+      - packages/contracts/README.md
+      - packages/retrieval/fel_retrieval/evidence/interfaces.py
+      - packages/retrieval/fel_retrieval/evidence/context.py
+      - packages/retrieval/fel_retrieval/evidence/citations.py
+      - packages/retrieval/fel_retrieval/index_build.py
+      - packages/retrieval/tests/evidence/test_citations.py
+      - packages/retrieval/tests/evidence/test_context.py
+      - packages/retrieval/tests/test_verification_report.py
+      - docs/research/mcp-evidence-server-spec.md
+      - specs/006-mcp-evidence-server/plan.md
+      - specs/006-mcp-evidence-server/tasks.md
+      - docs/handoff/workstreams.yaml
   - id: LOCAL-KUBERNETES-VALIDATION
     issue: 439
     tasks: [] # ADR-0017 November 17 ratifies #439's bounded follow-up; no product gate completion.
@@ -1698,6 +1721,10 @@ packages:
       - apps/api/app/main.py # the /mcp mount only
       - apps/api/app/config.py # one enabling setting only
       - apps/api/tests/test_mcp_mount.py # Serialize after #394 releases apps/api/tests/**.
+      - scripts/runtime/install.sh # #472: add only the fel_mcp wheel; lead review.
+      - scripts/runtime/verify.py # #472: installed module smoke, outside the source tree.
+      - .dockerignore # #397: include only packages/mcp-server/; retain secret exclusions.
+      - infra/docker/api.Dockerfile # #397: copy that package before install; serialize with #400.
       - pyproject.toml # Mechanical package directory lists only; ADR-0008 and ADR-0034 Amendment 2.
       - Makefile # Mechanical package directory lists only.
       - .github/workflows/ci.yml # Python job package directory lists only; schedule shared hunks with lead.
