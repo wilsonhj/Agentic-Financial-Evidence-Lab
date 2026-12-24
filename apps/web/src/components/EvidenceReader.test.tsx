@@ -225,6 +225,25 @@ describe("EvidenceReader conflict summary and history notice", () => {
     expect(markup).toContain("Inconsistent duplicate values");
   });
 
+  it("counts every value it lists, including a linked rounded one", async () => {
+    const data = await readyData(DOC_10Q_ID);
+    const [first, second] = data.facts.filter(
+      (record) =>
+        data.documentIdBySpanId[record.fact.source_span_id] === DOC_10Q_ID &&
+        record.fact.label === "Revenue" &&
+        Object.keys(record.fact.dimensions ?? {}).length === 0,
+    );
+    const rounded = {
+      ...first!,
+      id: "ffffffff-0000-4000-8000-00000000abcd",
+      duplicate_of: first!.id,
+      fact: { ...first!.fact, value: "1300", scale: 6 },
+    };
+    const markup = renderReader(DOC_10Q_ID, { ...data, facts: [first!, rounded, second!] });
+    expect((markup.match(/class="conflict-value"/g) ?? []).length).toBe(3);
+    expect(markup).toContain("3 different values");
+  });
+
   it("labels a difference explained by an amendment as a restatement, not a conflict", async () => {
     const data = await readyData(DOC_10QA_ID);
     // Net income only: $86.4M in the 10-Q, restated to $79.5M by the 10-Q/A.
