@@ -933,6 +933,19 @@ packages:
       - README.md
       - docs/architecture/**
       - docs/development/**
+  - id: DOCS-PORTABLE-PLAN-COMMANDS
+    issue: 500
+    tasks: [] # Documentation only.
+    depends_on: [DOCS-ONBOARDING]
+    team: platform
+    branch: agent/docs-portable-plan-commands
+    status: review # Owner-requested draft; registration requires lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml
+      - docs/superpowers/plans/2026-09-10-extraction-review.md
+      - docs/superpowers/plans/2026-09-10-sec-fixture-offline-restoration.md
+      - docs/superpowers/plans/2026-09-11-extraction-event-ordering.md
+      - docs/superpowers/plans/2026-09-11-extraction-review-backend.md
   - id: DOCS-EXECUTIVE-ARCHITECTURE # executive brief, living architecture-doc corrections, and importable diagram
     issue: 341
     tasks: [] # Documentation only; no duplicate Spec Kit ledger.
