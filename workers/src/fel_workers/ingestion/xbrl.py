@@ -332,7 +332,7 @@ def parse_fact_value(fact: InlineFact) -> Decimal:
 _KEY_ESCAPES = str.maketrans({"%": "%25", "|": "%7C", ";": "%3B", "=": "%3D"})
 # fact_key is indexed with a uuid, and PostgreSQL refuses a B-tree entry over
 # 2704 bytes. Keys that fit stay literal so that they match stored ones.
-_MAX_KEY_BYTES = 2600
+_MAX_KEY_BYTES = 2676
 
 
 def fact_key(
@@ -354,8 +354,7 @@ def fact_key(
     dims_repr = ";".join(f"{k}={dimensions[k].translate(_KEY_ESCAPES)}" for k in sorted(dimensions))
     key = f"{concept}|{unit}|{period_repr}|{dims_repr}"
     if len(key.encode()) > _MAX_KEY_BYTES:
-        digest = hashlib.sha256(dims_repr.encode()).hexdigest()
-        key = f"{concept}|{unit}|{period_repr}|sha256:{digest}"
+        key = f"sha256:{hashlib.sha256(key.encode()).hexdigest()}"
     return key
 
 
@@ -365,8 +364,8 @@ _MAX_ACCURACY = 12
 
 def _stated_accuracy(decimals: str | None) -> int | None:
     """The ``decimals`` attribute as a number; ``None`` (as for ``INF``) is exact."""
-    text = (decimals or "").strip()
-    return int(text) if re.fullmatch(r"[+-]?0*[0-9]{1,2}", text) else None
+    match = re.fullmatch(r"([+-]?)0*([0-9]{1,2})", (decimals or "").strip())
+    return int(match[1] + match[2]) if match else None
 
 
 def _credible_accuracy(value: Decimal, stated: int | None) -> int | None:

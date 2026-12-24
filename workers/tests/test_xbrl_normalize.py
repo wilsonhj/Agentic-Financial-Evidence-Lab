@@ -657,7 +657,7 @@ def test_values_that_rounding_does_not_explain_still_conflict(
         assert excinfo.value.reason_code == ReasonCode.INCONSISTENT_DUPLICATE
 
 
-@pytest.mark.parametrize("decimals", ["-2", "-002", " -2 "])
+@pytest.mark.parametrize("decimals", ["-2", "-002", " -2 ", "-" + "0" * 5000 + "2"])
 def test_equivalent_spellings_of_an_accuracy_agree(decimals: str) -> None:
     facts = _normalize_duplicates(_fact("1818", decimals="0"), _fact("1800", decimals=decimals))
     assert facts[1].duplicate_of == facts[0].id
@@ -731,18 +731,23 @@ def test_fact_key_separators_inside_a_typed_value_cannot_collide() -> None:
     assert one_axis != two_axes
 
 
-def test_fact_key_stays_short_enough_to_index_and_still_distinguishes() -> None:
-    period = {
-        "period_type": "instant",
-        "period_instant": date(2026, 3, 31),
-        "period_start": None,
-        "period_end": None,
-    }
+@pytest.mark.parametrize("part", ["concept", "unit", "dimension"])
+def test_fact_key_stays_short_enough_to_index_and_still_distinguishes(part: str) -> None:
     long_text = "\u20ac" * 3000
-    keys = {
-        fact_key("c", "USD", dimensions={"a:X": value}, **period)
-        for value in (long_text, long_text + "x")
-    }
+    keys = set()
+    for value in (long_text, long_text + "x"):
+        parts = {"concept": "c", "unit": "USD", "dimension": "d", part: value}
+        keys.add(
+            fact_key(
+                parts["concept"],
+                parts["unit"],
+                period_type="instant",
+                period_instant=date(2026, 3, 31),
+                period_start=None,
+                period_end=None,
+                dimensions={"a:X": parts["dimension"]},
+            )
+        )
     assert len(keys) == 2
     # PostgreSQL refuses a B-tree entry over 2704 bytes.
     assert all(len(key.encode()) < 2704 for key in keys)
@@ -750,7 +755,7 @@ def test_fact_key_stays_short_enough_to_index_and_still_distinguishes() -> None:
 
 def test_fact_key_that_already_fits_the_index_is_left_literal() -> None:
     # Stored keys must keep matching, or a restatement of them would be missed.
-    member = "a:" + "M" * 2000
+    member = "a:" + "M" * 2640
     key = fact_key(
         "c",
         "USD",
