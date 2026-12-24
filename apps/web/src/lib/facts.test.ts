@@ -115,6 +115,33 @@ describe("groupDuplicateFacts", () => {
     expect(groups[0]!.canonicalValues).toEqual(["1250000000"]);
   });
 
+  // CRM 10-K for fiscal 2025: the prose says $2.1 billion, the table 2,143 million.
+  const precise = record("precise", { value: "2143000000" });
+  const rounded = { ...record("rounded", { value: "2100000000" }), duplicate_of: "precise" };
+
+  it("compares a linked rounded duplicate by its canonical fact's value", () => {
+    const [group] = groupDuplicateFacts([rounded, precise]);
+    expect(group!.status).toBe("consistent");
+    expect(group!.canonicalValues).toEqual(["2143000000"]);
+    // Both reported values stay available for display.
+    expect(group!.records.map((r) => r.fact.value)).toEqual(["2100000000", "2143000000"]);
+  });
+
+  it("still flags a rounded value that no duplicate link explains", () => {
+    const unlinked = record("unlinked", { value: "2100000000" });
+    expect(groupDuplicateFacts([precise, unlinked])[0]!.status).toBe("conflicting");
+  });
+
+  it("ignores a duplicate link that leaves the group or the document version", () => {
+    const dangling = { ...rounded, duplicate_of: "somewhere-else" };
+    expect(groupDuplicateFacts([precise, dangling])[0]!.status).toBe("conflicting");
+    const otherVersion = {
+      ...rounded,
+      document_version_id: "aaaaaaaa-0000-4000-8000-000000001002",
+    };
+    expect(groupDuplicateFacts([precise, otherVersion])[0]!.status).toBe("conflicting");
+  });
+
   it("does not group facts with different dimensions or concepts", () => {
     const groups = groupDuplicateFacts([
       record("f1"),
@@ -173,6 +200,19 @@ describe("restatement classification", () => {
     const docs = { [span(1)]: ORIGINAL, [span(2)]: ORIGINAL, [span(3)]: AMENDMENT };
     expect(isRestatementGroup(group, docs, links)).toBe(true);
     expect(conflictKind(group, docs, links)).toBe("conflict");
+  });
+
+  it("does not mistake a rounded duplicate for a second value in one filing", () => {
+    const [group] = groupDuplicateFacts([
+      record("precise", { source_span_id: span(1), value: "2143000000" }),
+      {
+        ...record("rounded", { source_span_id: span(2), value: "2100000000" }),
+        duplicate_of: "precise",
+      },
+      record("amended", { source_span_id: span(3), value: "2150000000" }),
+    ]);
+    const docs = { [span(1)]: ORIGINAL, [span(2)]: ORIGINAL, [span(3)]: AMENDMENT };
+    expect(conflictKind(group!, docs, links)).toBe("restatement");
   });
 
   it("follows a chain of successive amendments", () => {
