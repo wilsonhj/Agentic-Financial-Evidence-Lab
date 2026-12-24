@@ -28,7 +28,8 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation, localcontext
@@ -274,6 +275,20 @@ _FORMAT_TRANSFORMS: dict[str, Callable[[str], Decimal]] = {
 }
 
 
+# Rounding to more than a trillion, or to more than 12 places, is not credible.
+_MAX_ACCURACY = 12
+
+
+@contextmanager
+def _every_digit_of(value: Decimal) -> Iterator[None]:
+    """Decimal rounds results to 28 digits by default; make room for all of them."""
+    with localcontext() as context:
+        # Bounds add digits down to half a unit of the finest accuracy.
+        digits = len(value.as_tuple().digits) + 2 * _MAX_ACCURACY + 2
+        context.prec = max(context.prec, digits)
+        yield
+
+
 def parse_fact_value(fact: InlineFact) -> Decimal:
     """Resolve display text + format + sign + scale into the unscaled value.
 
@@ -309,13 +324,14 @@ def parse_fact_value(fact: InlineFact) -> Decimal:
                 f"fact '{fact.concept}' has non-finite value "
                 f"{fact.raw_text!r}; NaN/Infinity are never storable",
             )
-        if negative:
-            magnitude = -magnitude
-        if fact.sign == "-":
-            magnitude = -magnitude
-        # scaleb stays inside the try: exotic operands signal
-        # InvalidOperation and must fail closed, not crash the run.
-        return magnitude.scaleb(fact.scale)
+        with _every_digit_of(magnitude):
+            if negative:
+                magnitude = -magnitude
+            if fact.sign == "-":
+                magnitude = -magnitude
+            # scaleb stays inside the try: exotic operands signal
+            # InvalidOperation and must fail closed, not crash the run.
+            return magnitude.scaleb(fact.scale)
     except _ValueRejected as exc:
         raise NormalizationError(
             exc.reason_code,
@@ -358,10 +374,6 @@ def fact_key(
     return key
 
 
-# Rounding to more than a trillion, or to more than 12 places, is not credible.
-_MAX_ACCURACY = 12
-
-
 def _stated_accuracy(decimals: str | None) -> int | None:
     """The ``decimals`` attribute as a number; ``None`` (as for ``INF``) is exact."""
     match = re.fullmatch(r"([+-]?)0*([0-9]{1,2})", (decimals or "").strip())
@@ -376,7 +388,8 @@ def _credible_accuracy(value: Decimal, stated: int | None) -> int | None:
     """
     if stated is None or abs(stated) > _MAX_ACCURACY:
         return None
-    units = value.scaleb(stated)
+    with _every_digit_of(value):
+        units = value.scaleb(stated)
     return stated if units == units.to_integral_value() else None
 
 
@@ -385,9 +398,7 @@ def _rounding_interval(value: Decimal, accuracy: int | None) -> tuple[Decimal, D
     if accuracy is None:
         return value, value
     half_unit = Decimal(5).scaleb(-accuracy - 1)
-    with localcontext() as exact:
-        # Room for every digit of the value and of the half unit below it.
-        exact.prec = len(value.as_tuple().digits) + 2 * _MAX_ACCURACY + 2
+    with _every_digit_of(value):
         return value - half_unit, value + half_unit
 
 

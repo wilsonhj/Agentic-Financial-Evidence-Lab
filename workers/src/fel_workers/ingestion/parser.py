@@ -241,6 +241,7 @@ class _FilingHTMLParser(HTMLParser):
         self._in_unit = False
         self._capture_kind: str | None = None
         self._capture_parts: list[str] = []
+        self._capture_elements = 0
         self._capture_dimension: str | None = None
 
     # -- canonical text helpers ------------------------------------------------
@@ -409,10 +410,16 @@ class _FilingHTMLParser(HTMLParser):
     # -- iXBRL header (contexts and units) ------------------------------------------
 
     def _start_header_tag(self, tag: str, attr_map: dict[str, str | None]) -> None:
-        if self._capture_kind == "dimension-member" and "".join(self._capture_parts).strip():
-            # Keep the parts of a structured typed member apart: 1 and 23 are
-            # not 12 and 3.
-            self._capture_parts.append(f"<{tag}>")
+        if self._capture_kind == "dimension-member":
+            # A typed member is one element holding text. Flattening several
+            # would let different members share a value.
+            self._capture_elements += 1
+            if self._capture_elements > 1:
+                raise ParseError(
+                    ReasonCode.UNKNOWN_CONTEXT,
+                    f"context '{self._context_id}' has a dimension member with nested or "
+                    f"repeated elements ({tag}); only a single text value is supported",
+                )
         if tag == "xbrli:context":
             self._context_id = attr_map.get("id")
             self._context_period = {}
@@ -423,6 +430,7 @@ class _FilingHTMLParser(HTMLParser):
         elif tag in ("xbrldi:explicitmember", "xbrldi:typedmember"):
             self._capture_kind = "dimension-member"
             self._capture_parts = []
+            self._capture_elements = 0
             self._capture_dimension = attr_map.get("dimension")
         elif tag == "xbrli:unit":
             self._unit_id = attr_map.get("id")
