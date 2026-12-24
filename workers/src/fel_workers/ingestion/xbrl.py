@@ -330,8 +330,9 @@ def parse_fact_value(fact: InlineFact) -> Decimal:
 
 # Typed dimension values are free text, so the key's own separators are escaped.
 _KEY_ESCAPES = str.maketrans({"%": "%25", "|": "%7C", ";": "%3B", "=": "%3D"})
-# PostgreSQL refuses a B-tree entry over 2704 bytes, and fact_key is indexed.
-_MAX_KEY_DIMENSIONS_BYTES = 1000
+# fact_key is indexed with a uuid, and PostgreSQL refuses a B-tree entry over
+# 2704 bytes. Keys that fit stay literal so that they match stored ones.
+_MAX_KEY_BYTES = 2600
 
 
 def fact_key(
@@ -351,9 +352,11 @@ def fact_key(
         else f"duration:{period_start}:{period_end}"
     )
     dims_repr = ";".join(f"{k}={dimensions[k].translate(_KEY_ESCAPES)}" for k in sorted(dimensions))
-    if len(dims_repr.encode()) > _MAX_KEY_DIMENSIONS_BYTES:
-        dims_repr = f"sha256:{hashlib.sha256(dims_repr.encode()).hexdigest()}"
-    return f"{concept}|{unit}|{period_repr}|{dims_repr}"
+    key = f"{concept}|{unit}|{period_repr}|{dims_repr}"
+    if len(key.encode()) > _MAX_KEY_BYTES:
+        digest = hashlib.sha256(dims_repr.encode()).hexdigest()
+        key = f"{concept}|{unit}|{period_repr}|sha256:{digest}"
+    return key
 
 
 # Rounding to more than a trillion, or to more than 12 places, is not credible.
@@ -363,7 +366,7 @@ _MAX_ACCURACY = 12
 def _stated_accuracy(decimals: str | None) -> int | None:
     """The ``decimals`` attribute as a number; ``None`` (as for ``INF``) is exact."""
     text = (decimals or "").strip()
-    return int(text) if re.fullmatch(r"[+-]?[0-9]{1,2}", text) else None
+    return int(text) if re.fullmatch(r"[+-]?0*[0-9]{1,2}", text) else None
 
 
 def _credible_accuracy(value: Decimal, stated: int | None) -> int | None:

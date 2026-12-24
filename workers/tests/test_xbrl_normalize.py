@@ -657,6 +657,12 @@ def test_values_that_rounding_does_not_explain_still_conflict(
         assert excinfo.value.reason_code == ReasonCode.INCONSISTENT_DUPLICATE
 
 
+@pytest.mark.parametrize("decimals", ["-2", "-002", " -2 "])
+def test_equivalent_spellings_of_an_accuracy_agree(decimals: str) -> None:
+    facts = _normalize_duplicates(_fact("1818", decimals="0"), _fact("1800", decimals=decimals))
+    assert facts[1].duplicate_of == facts[0].id
+
+
 def test_rounded_midpoint_agrees_in_either_direction() -> None:
     # Filers round 2.5 to either 2 or 3; both agree with it.
     for rounded in ("2", "3"):
@@ -739,4 +745,19 @@ def test_fact_key_stays_short_enough_to_index_and_still_distinguishes() -> None:
     }
     assert len(keys) == 2
     # PostgreSQL refuses a B-tree entry over 2704 bytes.
-    assert all(len(key.encode()) < 2000 for key in keys)
+    assert all(len(key.encode()) < 2704 for key in keys)
+
+
+def test_fact_key_that_already_fits_the_index_is_left_literal() -> None:
+    # Stored keys must keep matching, or a restatement of them would be missed.
+    member = "a:" + "M" * 2000
+    key = fact_key(
+        "c",
+        "USD",
+        period_type="instant",
+        period_instant=date(2026, 3, 31),
+        period_start=None,
+        period_end=None,
+        dimensions={"a:X": member},
+    )
+    assert key == f"c|USD|instant:2026-03-31|a:X={member}"
