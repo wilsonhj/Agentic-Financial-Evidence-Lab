@@ -632,6 +632,11 @@ def _normalize_duplicates(*facts: InlineFact):
         (_fact("1818", decimals="0"), _fact("1800")),  # no stated accuracy
         (_fact("1818", decimals="0"), _fact("1800", decimals="about -2")),
         (_fact("1818", decimals="0"), _fact("1800", decimals="-999999999999")),
+        # An implausible accuracy must not let a value agree with everything.
+        (_fact("1818", decimals="0"), _fact("1800", decimals="-99")),
+        (_fact("1818", decimals="0"), _fact("0", decimals="-99")),
+        # 5 cannot be an amount rounded to the nearest thousand.
+        (_fact("400", decimals="0"), _fact("5", decimals="-3")),
     ],
 )
 def test_values_that_rounding_does_not_explain_still_conflict(
@@ -651,8 +656,8 @@ def test_rounded_midpoint_agrees_in_either_direction() -> None:
 
 
 def test_every_duplicate_must_agree_with_every_other_in_any_order() -> None:
-    # 9.8 and 20.4 each agree with 15 to the nearest ten, but not with each other.
-    trio = (_fact("15", decimals="0"), _fact("9.8", decimals="-1"), _fact("20.4", decimals="-1"))
+    # 10 and 20.4 each agree with 15 to the nearest ten, but not with each other.
+    trio = (_fact("15", decimals="0"), _fact("10", decimals="-1"), _fact("20.4", decimals="-1"))
     for order in itertools.permutations(trio):
         with pytest.raises(NormalizationError) as excinfo:
             _normalize_duplicates(*order)

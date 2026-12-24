@@ -349,14 +349,24 @@ def fact_key(
     return f"{concept}|{unit}|{period_repr}|{dims_repr}"
 
 
-def _accuracy(decimals: str | None) -> int | None:
+# Rounding to more than a trillion, or to more than 12 places, is not credible.
+_MAX_ACCURACY = 12
+
+
+def _accuracy(value: Decimal, decimals: str | None) -> int | None:
     """The ``decimals`` attribute as a number; ``None`` means exact.
 
     ``INF``, a missing attribute and anything implausible all mean exact, so
     an unusable accuracy can never excuse a difference between two values.
+    A non-zero value smaller than its own rounding unit is implausible too.
     """
     text = (decimals or "").strip()
-    return int(text) if re.fullmatch(r"[+-]?[0-9]{1,2}", text) else None
+    if not re.fullmatch(r"[+-]?[0-9]{1,2}", text):
+        return None
+    accuracy = int(text)
+    if abs(accuracy) > _MAX_ACCURACY or 0 < abs(value) < Decimal(1).scaleb(-accuracy):
+        return None
+    return accuracy
 
 
 def _rounding_interval(value: Decimal, accuracy: int | None) -> tuple[Decimal, Decimal]:
@@ -458,7 +468,7 @@ def normalize_facts(
             duplicate_of=None,
             restates=None,
         )
-        by_key.setdefault(key, []).append((normalized, _accuracy(fact.decimals)))
+        by_key.setdefault(key, []).append((normalized, _accuracy(value, fact.decimals)))
         out.append(normalized)
     canonical = {key: _canonical_duplicate(group) for key, group in by_key.items()}
     linked: list[NormalizedFact] = []
