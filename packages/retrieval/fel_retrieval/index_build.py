@@ -248,14 +248,18 @@ def publish_index_version(
     with conn.transaction():
         if activate:
             # The global active row drives REST embedding-provider resolution.
-            # Keyword-only builds are published independently (ADR-0034 §6).
-            keyword = conn.execute(
-                "SELECT id FROM retrieval_index_versions WHERE id = %s "
-                "AND embedding_provider = 'none' AND embedding_model = 'none'",
+            # Lock the new target before superseding the active row. Under READ COMMITTED a
+            # missing row could otherwise appear as a keyword build on the next statement.
+            target = conn.execute(
+                "SELECT status FROM retrieval_index_versions WHERE id = %s "
+                "AND (embedding_provider, embedding_model) <> ('none', 'none') FOR UPDATE",
                 (index_version_id,),
             ).fetchone()
-            if keyword is not None:
-                raise IndexBuildError("publish keyword indexes with activate=False")
+            if target is None or target[0] != "building":
+                raise IndexBuildError(
+                    f"index version {index_version_id} is unavailable or not in 'building' status. "
+                    "Publish keyword indexes with activate=False."
+                )
             conn.execute(
                 "UPDATE retrieval_index_versions "
                 "SET is_active = false, status = 'superseded' "
