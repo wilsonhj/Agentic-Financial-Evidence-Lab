@@ -332,3 +332,46 @@ def test_index_pins_against_postgres(pg_conn: Any, evidence_helpers: Any) -> Non
     for unavailable in (*unpublished, foreign, str(uuid.uuid4())):
         with _error("pin_unavailable", "index_version_id"):
             resolve(index_version_id=unavailable)
+
+
+def test_uncommitted_keyword_cannot_replace_rest_default(
+    pg_conn: Any, retrieval_db_url: str, evidence_helpers: Any
+) -> None:
+    """Reject a target which is invisible to the first activation statement."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import psycopg
+
+    corpus = evidence_helpers.new_corpus(pg_conn)
+    dense = _index(pg_conn, corpus, "building", provider="mock")
+    publish_index_version(pg_conn, dense)
+
+    with (
+        psycopg.connect(retrieval_db_url, autocommit=True) as activator,
+        ThreadPoolExecutor(max_workers=1) as pool,
+        psycopg.connect(retrieval_db_url) as producer,
+    ):
+        # Hold the active row so the old publisher must wait between its lookup
+        # and its final UPDATE. A publisher that rejects the missing target returns early.
+        producer.execute(
+            "SELECT id FROM retrieval_index_versions WHERE id = %s FOR UPDATE", (dense,)
+        )
+        pending = _index(producer, corpus, "building")
+        future = pool.submit(publish_index_version, activator, pending)
+        deadline = time.monotonic() + 5
+        try:
+            while not future.done():
+                if pg_conn.execute(
+                    "SELECT %s = ANY(pg_blocking_pids(%s))",
+                    (producer.info.backend_pid, activator.info.backend_pid),
+                ).fetchone()[0]:
+                    break
+                assert time.monotonic() < deadline, "publisher did not reach the active row"
+                time.sleep(0.01)
+        finally:
+            producer.commit()
+        with pytest.raises(IndexBuildError):
+            future.result(timeout=5)
+    active = pg_conn.execute("SELECT id FROM retrieval_index_versions WHERE is_active")
+    assert str(active.fetchone()[0]) == dense
