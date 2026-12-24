@@ -409,6 +409,10 @@ class _FilingHTMLParser(HTMLParser):
     # -- iXBRL header (contexts and units) ------------------------------------------
 
     def _start_header_tag(self, tag: str, attr_map: dict[str, str | None]) -> None:
+        if self._capture_kind == "dimension-member" and "".join(self._capture_parts).strip():
+            # Keep the parts of a structured typed member apart: 1 and 23 are
+            # not 12 and 3.
+            self._capture_parts.append(f"<{tag}>")
         if tag == "xbrli:context":
             self._context_id = attr_map.get("id")
             self._context_period = {}

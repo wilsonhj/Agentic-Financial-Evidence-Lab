@@ -646,6 +646,11 @@ def _normalize_duplicates(*facts: InlineFact):
         (_fact("1000", decimals="-3"), _fact("999", decimals="-3")),
         # 1499 is not a multiple of a thousand, so it was not rounded to one.
         (_fact("1499", decimals="-3"), _fact("1998", decimals="INF")),
+        # A whole unit apart, in more digits than Decimal's default precision.
+        (
+            _fact("1000000000000000.000000000001", decimals="12"),
+            _fact("1000000000000000.000000000002", decimals="INF"),
+        ),
     ],
 )
 def test_values_that_rounding_does_not_explain_still_conflict(
@@ -717,6 +722,24 @@ def test_empty_typed_member_still_marks_the_value_as_dimensional() -> None:
     )
     (context,) = parse_filing(raw).contexts.values()
     assert list(context.dimensions.values()) == [""]
+
+
+def test_typed_member_with_several_parts_keeps_them_apart() -> None:
+    def member(parts: bytes) -> str:
+        raw = re.sub(
+            rb"(<xbrldi:typedMember[^>]*>).*?(</xbrldi:typedMember>)",
+            rb"\1" + parts + rb"\2",
+            fixture_bytes("sec_excerpt_snow_20230430.html"),
+        )
+        (context,) = parse_filing(raw).contexts.values()
+        (value,) = context.dimensions.values()
+        return value
+
+    assert member(b"<x:d><x:a>1</x:a><x:b>23</x:b></x:d>") != member(
+        b"<x:d><x:a>12</x:a><x:b>3</x:b></x:d>"
+    )
+    # Layout whitespace is not a part, so a simple member keeps its plain value.
+    assert member(b"\n  <x:d>1</x:d>\n") == member(b"<x:d>1</x:d>") == "1"
 
 
 def test_fact_key_separators_inside_a_typed_value_cannot_collide() -> None:

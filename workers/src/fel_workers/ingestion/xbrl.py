@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from types import MappingProxyType
 
 from fel_workers.ingestion.errors import NormalizationError, ReasonCode
@@ -385,7 +385,10 @@ def _rounding_interval(value: Decimal, accuracy: int | None) -> tuple[Decimal, D
     if accuracy is None:
         return value, value
     half_unit = Decimal(5).scaleb(-accuracy - 1)
-    return value - half_unit, value + half_unit
+    with localcontext() as exact:
+        # Room for every digit of the value and of the half unit below it.
+        exact.prec = len(value.as_tuple().digits) + 2 * _MAX_ACCURACY + 2
+        return value - half_unit, value + half_unit
 
 
 def _conflict(first: NormalizedFact, second: NormalizedFact) -> NormalizationError:
