@@ -208,7 +208,9 @@ _TENS = {
     )
 }
 _LARGE_SCALES = (("billion", 10**9), ("million", 10**6), ("thousand", 10**3))
-_WORD_SEPARATORS = re.compile(r"[\s,\-\u2010-\u2015]+")
+# One hyphen, or spaces with an optional comma, and only between two words: a
+# leading "-" would be a sign, which must not be dropped.
+_WORD_SEPARATOR = re.compile(r",?\s+|[-\u2010\u2011]")
 
 
 def _digit_word(word: str) -> bool:
@@ -236,7 +238,7 @@ def _words_below_thousand(words: list[str]) -> int:
 
 def _num_words_en(text: str) -> Decimal:
     """ixt-sec:numwordsen — 'twenty-five', 'two hundred and five', 'no'."""
-    words = [word for word in _WORD_SEPARATORS.split(text.lower()) if word]
+    words = _WORD_SEPARATOR.split(text.lower())
     if words in (["no"], ["none"]):
         return Decimal(0)
     total = 0
@@ -377,27 +379,37 @@ def _rounding_interval(value: Decimal, accuracy: int | None) -> tuple[Decimal, D
     return value - half_unit, value + half_unit
 
 
+def _conflict(first: NormalizedFact, second: NormalizedFact) -> NormalizationError:
+    return NormalizationError(
+        ReasonCode.INCONSISTENT_DUPLICATE,
+        f"fact '{first.concept}' ({first.fact_key}) appears twice with "
+        f"conflicting values {first.value} (span {first.source_span_id}) "
+        f"and {second.value} (span {second.source_span_id}); the filing "
+        "needs manual review",
+    )
+
+
 def _canonical_duplicate(group: list[tuple[NormalizedFact, int | None]]) -> NormalizedFact:
     """The most precise of the facts sharing one key; reject if they conflict.
 
-    They agree when one exact amount could round to every reported value. The
-    first occurrence of the most precise value is canonical.
+    They agree when one exact amount could round to every reported value, and
+    values stated to the same accuracy are equal. The first occurrence of the
+    most precise value is canonical.
     """
     if len({fact.value for fact, _ in group}) == 1:
         return group[0][0]
+    by_accuracy: dict[int | None, NormalizedFact] = {}
+    for fact, accuracy in group:
+        same = by_accuracy.setdefault(accuracy, fact)
+        if same.value != fact.value:
+            raise _conflict(same, fact)
     intervals = [
         (_rounding_interval(Decimal(fact.value), accuracy), fact) for fact, accuracy in group
     ]
     (lower, _), highest = max(intervals, key=lambda entry: entry[0][0])
     (_, upper), lowest = min(intervals, key=lambda entry: entry[0][1])
     if lower > upper:
-        raise NormalizationError(
-            ReasonCode.INCONSISTENT_DUPLICATE,
-            f"fact '{lowest.concept}' ({lowest.fact_key}) appears twice with "
-            f"conflicting values {lowest.value} (span {lowest.source_span_id}) "
-            f"and {highest.value} (span {highest.source_span_id}); the filing "
-            "needs manual review",
-        )
+        raise _conflict(lowest, highest)
     precise, _ = max(group, key=lambda entry: (entry[1] is None, entry[1] or 0))
     return next(fact for fact, _ in group if fact.value == precise.value)
 

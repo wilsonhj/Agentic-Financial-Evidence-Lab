@@ -583,6 +583,10 @@ def test_number_words(words: str, expected: str) -> None:
         "one hundred and",
         "one thousand two million",
         "about five",
+        "-five",
+        "\u2212five",
+        "five-",
+        "twenty--five",
         "5",
     ],
 )
@@ -637,6 +641,8 @@ def _normalize_duplicates(*facts: InlineFact):
         (_fact("1818", decimals="0"), _fact("0", decimals="-99")),
         # 5 cannot be an amount rounded to the nearest thousand.
         (_fact("400", decimals="0"), _fact("5", decimals="-3")),
+        # Rounding the same amount to the same place gives one value, not two.
+        (_fact("2", decimals="0"), _fact("3", decimals="0")),
     ],
 )
 def test_values_that_rounding_does_not_explain_still_conflict(
