@@ -23,6 +23,8 @@ def main() -> None:
         "fel_workers.extraction.handler",
     ):
         importlib.import_module(module)
+    if importlib.import_module("app.main").mcp_app is not None:
+        raise RuntimeError("MCP must be disabled by default")
     print(json.dumps(installed, sort_keys=True))
 
 
