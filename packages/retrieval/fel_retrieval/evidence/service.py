@@ -18,6 +18,7 @@ from fel_retrieval.evidence.citations import (
 )
 from fel_retrieval.evidence.context import VERIFIER_VERSIONS, resolve_context
 from fel_retrieval.evidence.cursors import CursorCodec
+from fel_retrieval.evidence.search import search
 from fel_retrieval.evidence.sections import read_filing
 from fel_retrieval.evidence.visibility import (
     VISIBLE_VERSIONS,
@@ -86,6 +87,10 @@ class EvidenceService:
         return filings.list_filings(
             self.conn, request, context, companies=self.companies, cursors=self.cursors
         )
+
+    def search(self, request: i.SearchRequest, context: i.EvidenceContext) -> i.SearchResult:
+        _remaining(self.reads.deadline)
+        return search(self.conn, request, context, companies=self.companies, reads=self.reads)
 
     def read_filing(
         self, request: i.ReadFilingRequest, context: i.EvidenceContext
