@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC
+from itertools import takewhile
 from typing import Final
 
 from fel_retrieval.evidence import interfaces as i
@@ -19,6 +20,14 @@ from fel_retrieval.evidence.citations import (
 from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.evidence.filings import _coverage_note
 from fel_retrieval.evidence.limits import check_request, check_uuid, invalid_input
+from fel_retrieval.evidence.pages import (
+    OUTLINE_BYTES,
+    PAGE_BYTES,
+    Budget,
+    add_note,
+    item_bytes,
+    json_bytes,
+)
 from fel_retrieval.evidence.visibility import (
     VISIBLE_VERSIONS,
     public_read_session,
@@ -26,8 +35,10 @@ from fel_retrieval.evidence.visibility import (
 )
 from fel_retrieval.index_build import DBConnection
 
-_CHARS: Final = 2_000
-_SPANS: Final = 3  # leave space for the outline, links and the MCP text copy
+# Most pages end when their citations fill PAGE_BYTES, not at these limits.
+_CHARS: Final = 6_000
+_SPANS: Final = 40
+_CROWDED_CHARS: Final = 1_000  # text beside one citation that nearly fills a page
 _DOCUMENT: Final = " ".join(
     [
         "SELECT",
@@ -116,6 +127,7 @@ def read_filing(
         )
         scope = {"tool": "read_filing"}
         outline = None
+        sections = listed_from = 0
         start, after = section.start_char, None
         if request.cursor is not None:
             position = cursors.decode(request.cursor, pinned, scope)
@@ -134,7 +146,21 @@ def read_filing(
                 "ORDER BY ord",
                 (version,),
             ).fetchall()
-            outline = tuple(i.OutlineEntry(str(r[0]), tuple(r[1]), r[2]) for r in entries)
+            sections = len(entries)
+            if json_bytes([r[1] for r in entries]) + 100 * sections > OUTLINE_BYTES:
+                # Too long for one page. List it from this section on, so that reading
+                # the last section listed shows the next part.
+                listed_from = [str(r[0]) for r in entries].index(section.section_id)
+                entries = entries[listed_from:]
+            listed = Budget(OUTLINE_BYTES)
+            outline = tuple(
+                entry
+                for _, entry in takewhile(
+                    # Always list a second section, or the next part could not be reached.
+                    lambda item: listed.take(json_bytes(asdict(item[1]))) or item[0] == 1,
+                    enumerate(i.OutlineEntry(str(r[0]), tuple(r[1]), r[2]) for r in entries),
+                )
+            )
         end = min(start + _CHARS, section.end_char)
         rows = conn.execute(
             _PAGE,
@@ -149,21 +175,50 @@ def read_filing(
             },
         ).fetchall()
 
-    after = None
-    if len(rows) > _SPANS:
-        end = rows[_SPANS][1]
-        rows = rows[:_SPANS]
-        if rows[-1][1] == end:
-            after = str(rows[-1][0])
-    next_cursor = None
-    if end < section.end_char:
-        next_cursor = cursors.encode(pinned, scope, [end, after])
     company = companies[str(entity)]
     canonical = reads.read(key, f"document {document}")
     if section.end_char > len(canonical):
         raise _integrity_error("section outside canonical text", f"document {document}")
+    # End the page before the first span that does not fit beside the text.
+    spans: list[i.Citation] = []
+    left = PAGE_BYTES - json_bytes(canonical[start:end])
+    omitted = 0
+    after = None
+    for number, row in enumerate(rows):
+        if row[1] >= end:
+            break  # the text was shortened; this span opens a later page
+        if number == _SPANS:
+            end = row[1]
+            if rows[number - 1][1] == end:
+                after = str(rows[number - 1][0])
+            break
+        if row[2] - row[1] > PAGE_BYTES:
+            omitted += 1  # no page could hold it, so do not hash it; the text is still served
+            continue
+        first = number == 0 and row[1] == start
+        if row[2] - row[1] > left and not first:
+            end = row[1]  # it cannot fit, so leave it, unhashed, to the next page
+            if number and rows[number - 1][1] == end:
+                after = str(rows[number - 1][0])
+            break
+        citation = _citation(row, company, reads)
+        size = item_bytes(citation)
+        if size > PAGE_BYTES:
+            omitted += 1
+            continue
+        if size > left and first:
+            end = min(end, start + _CROWDED_CHARS)  # shorten the text to make progress
+        elif size > left:
+            end = row[1]
+            if number and rows[number - 1][1] == end:
+                after = str(rows[number - 1][0])
+            break
+        spans.append(citation)
+        left -= size
+    next_cursor = None
+    if end < section.end_char:
+        next_cursor = cursors.encode(pinned, scope, [end, after])
     chunk = i.TextChunk(start, end, canonical[start:end])
-    spans = tuple(_citation(row, company, reads) for row in rows)
     public = public.astimezone(UTC)
     header = i.DocumentHeader(
         str(document),
@@ -181,5 +236,20 @@ def read_filing(
         digest,
     )
     note = _coverage_note(pinned, [company], [form] if form else [], [(1, public, public)])
+    if outline is not None and len(outline) < sections:
+        note = add_note(
+            note,
+            f"The outline lists sections {listed_from + 1} to {listed_from + len(outline)} of "
+            f"{sections}; reading a listed section by ID lists those after it.",
+        )
+    if omitted:
+        noun = "passage" if omitted == 1 else "passages"
+        note = add_note(
+            note,
+            f"{omitted} {noun} starting on this page {'is' if omitted == 1 else 'are'} too long "
+            "to cite; the text is included.",
+        )
     _remaining(reads.deadline)
-    return i.ReadFilingResult(pinned, note, header, section, chunk, spans, outline, next_cursor)
+    return i.ReadFilingResult(
+        pinned, note, header, section, chunk, tuple(spans), outline, next_cursor
+    )

@@ -40,7 +40,7 @@ _COVERAGE: Final = " ".join(
         "WHERE d.entity_id = ANY(%(entities)s::uuid[]) GROUP BY d.entity_id ORDER BY d.entity_id",
     ]
 )
-_LIMITATIONS: Final = (
+_LIMITATIONS: Final[tuple[i.Limitation, ...]] = (
     i.Limitation(
         "public_at_next_session_open_is_earliest",
         "Next-session open is the earliest possible publication time.",
@@ -53,6 +53,12 @@ _LIMITATIONS: Final = (
         "unanchored_table_rows_excluded",
         "The table lane excludes rows without a verified source span, including raw cell arrays.",
     ),
+)
+# This tool has no paging input. Older versions stay valid pins, just unlisted.
+_LISTED_VERSIONS: Final = 20
+_OLDER_VERSIONS: Final = i.Limitation(
+    "older_versions_not_listed",
+    f"Only the active and the {_LISTED_VERSIONS} newest corpus and index versions are listed.",
 )
 
 
@@ -172,21 +178,30 @@ class EvidenceService:
         with public_read_session(self.conn):
             corpora = self.conn.execute(
                 "SELECT id, status, published_at, is_active FROM corpus_versions "
-                "WHERE status IN ('active', 'superseded') ORDER BY published_at DESC, id DESC"
+                "WHERE status IN ('active', 'superseded') "
+                "ORDER BY is_active DESC, published_at DESC, id DESC LIMIT %s",
+                (_LISTED_VERSIONS + 1,),
             ).fetchall()
             indexes = self.conn.execute(
                 "SELECT iv.id, iv.corpus_version_id, iv.status, iv.published_at, iv.is_active "
                 "FROM retrieval_index_versions iv JOIN corpus_versions cv "
                 "ON cv.id = iv.corpus_version_id AND cv.status IN ('active', 'superseded') "
                 "WHERE iv.status IN ('ready', 'superseded') "
-                "ORDER BY iv.published_at DESC, iv.id DESC"
+                "ORDER BY iv.is_active DESC, iv.published_at DESC, iv.id DESC LIMIT %s",
+                (_LISTED_VERSIONS + 1,),
             ).fetchall()
+        limitations = _LIMITATIONS
+        if max(len(corpora), len(indexes)) > _LISTED_VERSIONS:
+            limitations += (_OLDER_VERSIONS,)
         return i.LiveStatus(
             observed_at,
             next((str(r[0]) for r in corpora if r[3]), None),
-            tuple(i.CorpusVersionRow(str(r[0]), r[1], r[2]) for r in corpora),
+            tuple(i.CorpusVersionRow(str(r[0]), r[1], r[2]) for r in corpora[:_LISTED_VERSIONS]),
             next((str(r[0]) for r in indexes if r[4]), None),
-            tuple(i.IndexVersionRow(str(r[0]), str(r[1]), r[2], r[3]) for r in indexes),
+            tuple(
+                i.IndexVersionRow(str(r[0]), str(r[1]), r[2], r[3])
+                for r in indexes[:_LISTED_VERSIONS]
+            ),
             VERIFIER_VERSIONS,
-            _LIMITATIONS,
+            limitations,
         )

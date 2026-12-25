@@ -147,9 +147,16 @@ def test_multi_document_fact_reads_share_one_budget(pg_conn: Any, seed: Any) -> 
     _fact(pg_conn, create())
     for key in store.objects:
         store.objects[key] = store.objects[key].ljust(MAX_CANONICAL_BYTES // 2 + 1, b" ")
-    with pytest.raises(i.EvidenceReadError, check=lambda e: e.field == "canonical_text_bytes"):
-        service.get_facts(i.FactsRequest("TST", 2), context)
+    # The page ends before the filing that would pass the budget.
+    page = service.get_facts(i.FactsRequest("TST", 2), context)
+    assert len(page.facts) == 1 and page.next_cursor
     assert store.reads == 2
+    # A filing too large for any request still fails.
+    for key in store.objects:
+        store.objects[key] = store.objects[key].ljust(MAX_CANONICAL_BYTES + 1, b" ")
+    request = EvidenceService(pg_conn, {filing.company.entity_id: filing.company}, store, CURSORS)
+    with pytest.raises(i.EvidenceReadError, check=lambda e: e.field == "canonical_text_bytes"):
+        request.get_facts(i.FactsRequest("TST", 2), context)
 
 
 def test_unserved_issuer_cannot_be_resolved_for_any_reference(seed: Any, pg_conn: Any) -> None:
@@ -166,6 +173,11 @@ def test_unserved_issuer_cannot_be_resolved_for_any_reference(seed: Any, pg_conn
         with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "not_found"):
             read()
     assert store.reads == 0
+    # Serving some other company must not serve this one either.
+    other = i.Company(str(uuid.uuid4()), "0000000001", "OTH", "Other")
+    service = EvidenceService(pg_conn, {other.entity_id: other}, store, CURSORS)
+    with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "not_found"):
+        service.get_citation(ref, context)
 
 
 @pytest.mark.parametrize(

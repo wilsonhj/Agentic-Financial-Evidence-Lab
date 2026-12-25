@@ -209,7 +209,7 @@ def test_incomplete_build_rolls_back_without_publishing_a_partial_index(
         build_keyword_index(
             pg_conn, corpus_version_id=evidence_helpers.new_corpus(pg_conn, "draft"), store=store
         )
-    with pytest.raises(LookupError):
+    with pytest.raises(index_build.IndexBuildError, match="unreadable"):
         build_keyword_index(
             pg_conn, corpus_version_id=corpus, store=evidence_helpers.MemoryTexts({})
         )

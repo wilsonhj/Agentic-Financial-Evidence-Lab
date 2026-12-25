@@ -52,9 +52,16 @@ def _document(
     conn: DBConnection, row: tuple[Any, ...], store: CanonicalTextStore
 ) -> dict[str, Any]:
     entity, document, version, form, key = row
-    raw = store.read(key, MAX_CANONICAL_BYTES + 1)
+    try:
+        raw = store.read(key, MAX_CANONICAL_BYTES + 1)
+    except (LookupError, OSError) as error:
+        raise IndexBuildError(
+            f"document version {version}: canonical text is unreadable"
+        ) from error
     if len(raw) > MAX_CANONICAL_BYTES:
-        raise IndexBuildError("canonical object exceeds the public read budget")
+        raise IndexBuildError(
+            f"document version {version}: canonical text exceeds the public read budget"
+        )
     text = raw.decode("utf-8")
     spans = [
         {
@@ -162,6 +169,13 @@ def build_keyword_index(
                 index_version_id=spec.id,
                 chunker_config=spec.chunker_config,
             )
+            # Only unanchored table rows are expected (see _document). Anything else
+            # is corrupt evidence, which must not vanish from a ready index.
+            for rejection in result.rejections:
+                if rejection.code != "UNANCHORED_TABLE_ROW":
+                    raise IndexBuildError(
+                        f"document version {doc[2]}: {rejection.code}: {rejection.reason}"
+                    )
             for draft in result.items:
                 conn.execute(_INSERT_ITEM, _item_params(draft))
             rejected += len(result.rejections)

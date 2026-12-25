@@ -21,6 +21,7 @@ from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.citations import _instant, _integrity_error
 from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.evidence.limits import check_request, check_uuid, invalid_input
+from fel_retrieval.evidence.pages import PAGE_BYTES, Budget, item_bytes
 from fel_retrieval.evidence.visibility import (
     VISIBLE_VERSIONS,
     public_read_session,
@@ -266,33 +267,35 @@ def list_filings(
     by_form = stats[company.entity_id]
     searched = sorted(form for form in by_form if form) if forms is None else forms
     ranges = [entry for form, entry in by_form.items() if forms is None or form in forms]
-    filings = []
+    filings: list[i.FilingMeta] = []
+    budget = Budget(PAGE_BYTES)
     for row in rows[: request.limit]:
         if row[12] != 1:
             reason = "a document has more than one parsed version in the pinned corpus"
             raise _integrity_error(reason, f"document {row[8]}")
         ref = _filing_ref(row)
-        filings.append(
-            i.FilingMeta(
-                entity_id=str(row[0]),
-                accession=ref.accession,
-                form=ref.form,
-                filing_date=ref.filing_date,
-                accepted_at=ref.accepted_at,
-                public_at=ref.public_at,
-                public_at_basis=ref.public_at_basis,
-                timestamp_precision="second",
-                period_end=row[7],
-                document_id=str(row[8]),
-                document_version_id=str(row[9]),
-                source_url=str(row[10]),
-                content_hash=str(row[11]),
-                amends=None,  # the corpus stores no amendment link to resolve
-            )
+        filing = i.FilingMeta(
+            entity_id=str(row[0]),
+            accession=ref.accession,
+            form=ref.form,
+            filing_date=ref.filing_date,
+            accepted_at=ref.accepted_at,
+            public_at=ref.public_at,
+            public_at_basis=ref.public_at_basis,
+            timestamp_precision="second",
+            period_end=row[7],
+            document_id=str(row[8]),
+            document_version_id=str(row[9]),
+            source_url=str(row[10]),
+            content_hash=str(row[11]),
+            amends=None,  # the corpus stores no amendment link to resolve
         )
+        if not budget.take(item_bytes(filing)):
+            break
+        filings.append(filing)
     next_cursor = None
-    if len(rows) > request.limit:
-        last_row = rows[request.limit - 1]
+    if len(rows) > len(filings):
+        last_row = rows[len(filings) - 1]
         next_position = [last_row[5].astimezone(UTC).isoformat(), str(last_row[8])]
         next_cursor = cursors.encode(context, binding, next_position)
     return i.ListFilingsResult(

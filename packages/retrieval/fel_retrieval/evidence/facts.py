@@ -9,7 +9,9 @@ from typing import Any, Final
 
 from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.citations import (
+    _LOG,
     CanonicalReads,
+    ReadBudgetExceeded,
     _citation,
     _integrity_error,
     _remaining,
@@ -24,12 +26,14 @@ from fel_retrieval.evidence.filings import (
     _publication_position,
     match_companies,
 )
-from fel_retrieval.evidence.limits import check_request
+from fel_retrieval.evidence.limits import check_request, invalid_input
+from fel_retrieval.evidence.pages import PAGE_BYTES, Budget, item_bytes
 from fel_retrieval.evidence.visibility import (
     VISIBLE_VERSIONS,
     public_read_session,
     visibility_params,
 )
+from fel_retrieval.hashing import content_sha256
 from fel_retrieval.index_build import DBConnection
 from fel_retrieval.verification_report import EvidenceFact, SpanEvidence
 
@@ -48,21 +52,26 @@ _PAGE: Final = " ".join(
         VISIBLE_VERSIONS,
         "JOIN financial_facts f ON f.document_version_id = dv.id AND f.entity_id = d.entity_id",
         "JOIN source_spans ss ON ss.id = f.source_span_id AND ss.document_version_id = dv.id",
-        "WHERE d.entity_id = %(entity)s)",
-        "SELECT",
-        _TUPLE,
-        ", f.id, f.concept, f.label, f.dimensions, f.reported_or_derived,",
-        "f.source_span_id, v.public_at, dup.id,",
-        "ARRAY(SELECT a.id FROM visible a WHERE a.restates = f.id ORDER BY a.id)",
+        "WHERE d.entity_id = %(entity)s),",
+        # Limit before resolving links. PostgreSQL's reusable generic plan badly
+        # underestimates ``visible``; linking every row to it is quadratic.
+        "page AS (SELECT f.id, v.public_at",
         "FROM visible v JOIN financial_facts f ON f.id = v.id",
-        "LEFT JOIN visible dup ON dup.id = f.duplicate_of",
         "WHERE (%(concept)s::text IS NULL OR f.concept = %(concept)s)",
         "AND (%(period)s::text IS NULL OR %(period)s =",
         _PERIOD_KEY,
         ")",
         "AND (%(after)s::uuid IS NULL OR (v.public_at, v.id) <",
         "(%(public)s::timestamptz, %(after)s::uuid))",
-        "ORDER BY v.public_at DESC, v.id DESC LIMIT %(take)s",
+        "ORDER BY v.public_at DESC, v.id DESC LIMIT %(take)s)",
+        "SELECT",
+        _TUPLE,
+        ", f.id, f.concept, f.label, f.dimensions, f.reported_or_derived,",
+        "f.source_span_id, page.public_at,",
+        "(SELECT dup.id FROM visible dup WHERE dup.id = f.duplicate_of),",
+        "ARRAY(SELECT a.id FROM visible a WHERE a.restates = f.id ORDER BY a.id)",
+        "FROM page JOIN financial_facts f ON f.id = page.id",
+        "ORDER BY page.public_at DESC, page.id DESC",
     ]
 )
 _FOR_SPAN: Final = " ".join(
@@ -75,17 +84,17 @@ _FOR_SPAN: Final = " ".join(
 )
 
 
-def _served(row: tuple[Any, ...]) -> tuple[i.FactPeriod, EvidenceFact]:
+def _served(row: tuple[Any, ...], reference: str) -> tuple[i.FactPeriod, EvidenceFact]:
     try:
         period = i.FactPeriod(*row[3:7])
         value, scale = i.serve_fact_scale(row[0], row[2])
     except (ValueError, DecimalException):
-        raise _integrity_error("invalid stored period or scale", "financial fact") from None
+        raise _integrity_error("invalid stored period or scale", reference) from None
     # Enforce the verifier input schema on the *served* tuple. A rescale
     # can add digits, and rounding to fit would change the evidence.
     unit = row[1]
     if len(Decimal(value).as_tuple().digits) > 34 or not unit.strip() or len(unit) > 64:
-        raise _integrity_error("numeric tuple cannot be verified exactly", "financial fact")
+        raise _integrity_error("numeric tuple cannot be verified exactly", reference)
     return period, EvidenceFact(value, unit, i.period_key(period), scale)
 
 
@@ -128,30 +137,37 @@ def get_facts(
         rows = page[: request.limit]
         spans = _span_rows(conn, visible, [str(row[12]) for row in rows], [company.entity_id])
 
-    facts = []
+    facts: list[i.Fact] = []
+    budget = Budget(PAGE_BYTES)
     for row in rows:
-        period, served = _served(row)
-        citation = _citation(spans[str(row[12])], company, reads)
-        facts.append(
-            i.Fact(
-                fact_id=str(row[7]),
-                concept=row[8],
-                label=row[9],
-                value=served.value,
-                unit=served.unit,
-                scale=served.scale,
-                period=period,
-                period_key=served.period,
-                dimensions=row[10],
-                reported_or_derived=row[11],
-                citation=citation,
-                duplicate_of=None if row[14] is None else str(row[14]),
-                restated_by=tuple(str(id_) for id_ in row[15]),
-            )
+        period, served = _served(row, f"fact {row[7]}")
+        try:
+            citation = _citation(spans[str(row[12])], company, reads)
+        except ReadBudgetExceeded:
+            if not facts:
+                raise
+            break
+        fact = i.Fact(
+            fact_id=str(row[7]),
+            concept=row[8],
+            label=row[9],
+            value=served.value,
+            unit=served.unit,
+            scale=served.scale,
+            period=period,
+            period_key=served.period,
+            dimensions=row[10],
+            reported_or_derived=row[11],
+            citation=citation,
+            duplicate_of=None if row[14] is None else str(row[14]),
+            restated_by=tuple(str(id_) for id_ in row[15]),
         )
+        if not budget.take(item_bytes(fact)):
+            break
+        facts.append(fact)
     next_cursor = None
-    if len(page) > request.limit:
-        position = [rows[-1][13].astimezone(UTC).isoformat(), facts[-1].fact_id]
+    if len(page) > len(facts):
+        position = [rows[len(facts) - 1][13].astimezone(UTC).isoformat(), facts[-1].fact_id]
         next_cursor = cursors.encode(context, scope, position)
     by_form = stats[company.entity_id]
     note = _coverage_note(
@@ -181,7 +197,24 @@ def resolve_span(
             return None
         row = rows[0]
         facts = conn.execute(_FOR_SPAN, (row[0], row[5], row[9])).fetchall()
-    if len(rows) != 1 or len(facts) > 1:
-        raise _integrity_error("ambiguous span or numeric tuple", f"span {row[0]}")
-    fact = None if not facts else _served(facts[0])[1]
-    return SpanEvidence(str(row[0]), str(row[5]), reads.span(row), row[3], fact)
+    if len(rows) != 1:
+        raise _integrity_error("ambiguous span", f"span {row[0]}")
+    if len(facts) > 1:
+        # Ordinary XBRL: one printed number tagged for two dates or concepts.
+        # The verifier compares a claim with one tuple, and picking one here
+        # could contradict a true claim or certify a number without a check.
+        raise invalid_input(
+            "citations",
+            f"cites span {row[0]}, whose number backs several facts and is unverifiable",
+        )
+    fact = None if not facts else _served(facts[0], f"span {row[0]}")[1]
+    try:
+        text = reads.span(row)
+    except ReadBudgetExceeded:
+        raise invalid_input(
+            "citations", "need more filing text than one request may read; cite fewer filings"
+        ) from None
+    if content_sha256(text) != row[3]:
+        # The verifier reports hash_mismatch to the caller. Tell the operator too.
+        _LOG.error("evidence integrity failure: verify_claim hash mismatch (span %s)", row[0])
+    return SpanEvidence(str(row[0]), str(row[5]), text, row[3], fact)

@@ -86,6 +86,21 @@ def _integrity_error(reason: str, reference: str) -> i.EvidenceReadError:
     )
 
 
+class ReadBudgetExceeded(i.EvidenceReadError):
+    """One more filing would pass the request's canonical-text budget (§7.4).
+
+    A page ends before that filing. Only a request that cannot be split fails.
+    """
+
+    def __init__(self) -> None:
+        error = invalid_input(
+            "canonical_text_bytes", f"must be at most {MAX_CANONICAL_BYTES} bytes"
+        )
+        super().__init__(
+            error.code, error.message, retryable=False, recovery=error.recovery, field=error.field
+        )
+
+
 def _instant(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -200,10 +215,7 @@ class CanonicalReads:
                 retry_after_seconds=_RETRY_AFTER_SECONDS,
             ) from error
         if len(raw) > self._available:
-            raise invalid_input(
-                "canonical_text_bytes",
-                f"must be at most {MAX_CANONICAL_BYTES} bytes",
-            )
+            raise ReadBudgetExceeded()
         self._available -= len(raw)
         try:
             canonical = raw.decode("utf-8")
@@ -277,7 +289,8 @@ def _span_rows(
     params = dict(visible, spans=ids, entities=entities)
     rows = {str(r[0]): r for r in conn.execute(query, params).fetchall()}
     if rows.keys() != set(ids):
-        raise _integrity_error("inconsistent span provenance", "evidence page")
+        missing = ", ".join(sorted(set(ids) - rows.keys())[:5])
+        raise _integrity_error("inconsistent span provenance", f"spans {missing}")
     return rows
 
 

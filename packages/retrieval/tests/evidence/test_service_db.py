@@ -48,7 +48,7 @@ def test_read_heading_selects_first_ordinal_and_freezes_section(
 ) -> None:
     heading = ("Part II", "Item 7")
     other = str(uuid.uuid4())
-    tail = "q" * 5000
+    tail = "q" * 15_000
     store.objects[filing.text_key] += tail.encode()
     end = 403 + len(tail)
     pg_conn.execute(
@@ -210,7 +210,7 @@ def test_coincident_span_starts_paginate_without_dropping_text_or_citations(
     from fel_retrieval.hashing import content_sha256
 
     expected = set(filing.span_ids)
-    for end in range(1, 10):
+    for end in range(1, 60):
         span = str(uuid.uuid4())
         expected.add(span)
         pg_conn.execute(
@@ -226,7 +226,6 @@ def test_coincident_span_starts_paginate_without_dropping_text_or_citations(
         page = service.read_filing(
             i.ReadFilingRequest(document_id=filing.document_id, cursor=cursor), context
         )
-        assert len(page.spans) <= 3
         seen.extend(c.span_id for c in page.spans)
         assert page.chunk.start_char == len(text)
         text += page.chunk.text
