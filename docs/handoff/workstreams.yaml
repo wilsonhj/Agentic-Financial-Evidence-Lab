@@ -1831,6 +1831,7 @@ packages:
       - packages/retrieval/fel_retrieval/item_builder.py
       - packages/retrieval/tests/test_table*.py
       - packages/retrieval/TABLE_ROWS.md
+      - workers/README.md # Coordinator: link the package note.
   - id: FIX-NUMERIC-SIGN-PARSING
     issue: 410
     tasks: [] # Finding C3: parse_numeric drops the sign of non-dollar and U+2212 negatives.

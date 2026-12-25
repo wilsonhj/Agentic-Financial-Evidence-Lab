@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -52,10 +53,26 @@ def _path(value: Any) -> tuple[str, ...]:
     return (str(value),)
 
 
+def _row_span_id(table_id: str, index: int) -> str | None:
+    """Mirror the filing parser's version-scoped body-row identity."""
+    try:
+        return str(uuid.uuid5(uuid.UUID(table_id), f"row|{index}"))
+    except ValueError:
+        return None
+
+
 def passage_candidates(corpus: Mapping[str, Any]) -> list[PassageCandidate]:
-    """One passage candidate per hash-verifiable source span."""
+    """Don't offer dedicated row spans a second time as prose."""
+    row_ids = {
+        _row_span_id(str(table["id"]), index)
+        for table in corpus.get("tables", [])
+        for index, row in enumerate(table.get("rows", []))
+        if isinstance(row, (list, tuple))
+    }
     out: list[PassageCandidate] = []
     for span in corpus.get("source_spans", []):
+        if str(span["id"]) in row_ids:
+            continue
         out.append(
             PassageCandidate(
                 source_span_id=str(span["id"]),
@@ -93,8 +110,32 @@ def fact_candidates(corpus: Mapping[str, Any]) -> list[FactCandidate]:
     return out
 
 
+def _matches_row(
+    corpus: Mapping[str, Any], table: Mapping[str, Any], row: Any, span: Mapping[str, Any]
+) -> bool:
+    if str(span.get("section_id")) != str(table["section_id"]):
+        return False
+    for record in (table, span):
+        for field in ("document_id", "document_version_id"):
+            if field in record and str(record[field]) != str(corpus[field]):
+                return False
+    if not all(isinstance(span.get(field), int) for field in ("start_char", "end_char")):
+        return False
+    text = span.get("text")
+    if not isinstance(text, str) or not text.strip() or not span.get("text_hash"):
+        return False
+    # Only compare direct cells after looking up the ID. The item builder
+    # verifies the original text and hash, including any block newlines.
+    if isinstance(row, (list, tuple)):
+        return all(isinstance(cell, str) for cell in row) and " ".join(row).split() == text.split()
+    return True
+
+
 def table_row_candidates(corpus: Mapping[str, Any]) -> list[TableRowCandidate]:
-    spans = {str(s["id"]): s for s in corpus.get("source_spans", [])}
+    spans: dict[str, Mapping[str, Any] | None] = {}
+    for source in corpus.get("source_spans", []):
+        key = str(source["id"])
+        spans[key] = None if key in spans else source
     out: list[TableRowCandidate] = []
     for table in corpus.get("tables", []):
         table_id = str(table["id"])
@@ -102,14 +143,17 @@ def table_row_candidates(corpus: Mapping[str, Any]) -> list[TableRowCandidate]:
         heading = _path(table.get("heading_path"))
         rows = table.get("rows", [])
         for index, row in enumerate(rows):
-            span_id = row.get("source_span_id")
+            explicit_id = row.get("source_span_id") if isinstance(row, Mapping) else None
+            span_id = (
+                _row_span_id(table_id, index) if isinstance(row, (list, tuple)) else explicit_id
+            )
             span = spans.get(str(span_id)) if span_id is not None else None
-            if span is None:
+            if span is None or not _matches_row(corpus, table, row, span):
                 out.append(
                     TableRowCandidate(
                         table_id=table_id,
                         table_row_index=index,
-                        source_span_id=str(span_id) if span_id is not None else None,
+                        source_span_id=str(explicit_id) if explicit_id is not None else None,
                         section_id=section_id,
                         start_char=None,
                         end_char=None,

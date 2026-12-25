@@ -164,7 +164,7 @@ def test_ingest_persists_full_corpus_shape(corpus_conn: psycopg.Connection) -> N
     assert counts["documents"] == 1
     assert counts["document_versions"] == 1
     assert counts["sections"] == outcome.sections == 6
-    assert counts["source_spans"] == outcome.spans == 13
+    assert counts["source_spans"] == outcome.spans == 15
     assert counts["tables_meta"] == outcome.tables == 1
     assert counts["financial_facts"] == outcome.facts == 6
     assert counts["ingestion_runs"] == 1

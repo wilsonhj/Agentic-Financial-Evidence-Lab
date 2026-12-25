@@ -1,0 +1,28 @@
+# Table row anchors
+
+Starting with `fel-parser/1.2.0`, filing ingestion keeps `tables_meta.rows`
+as arrays of cell strings and writes row anchors to `source_spans`. The span
+ID is UUIDv5 with the document-version-scoped table UUID as namespace and
+`row|<index>` as name. The zero-based index counts stored body rows, including
+empty rows, not the separate header. Equal rows therefore have distinct IDs.
+
+The parser captures character offsets at the row tags, trims outer whitespace
+and hashes the exact canonical slice. It skips empty rows, rows outside the
+table's section and slices that contain text not in the direct cells (for
+example, a nested table's contents). Inner rows are independent. Paragraphs
+and inline facts covering exactly the same range share the span.
+
+Pass the stored arrays through unchanged. As for passages, supply each span's
+`text` from its stored offsets into the selected version's canonical text.
+Retrieval looks up the row ID directly, checks section and supplied document
+metadata, and compares cell text ignoring layout whitespace. It rechecks
+offsets and the hash against **unmodified** canonical text. There is no text
+search fallback. Row spans are not indexed again as passages.
+
+## Rollout
+
+Follow [the worker re-ingestion steps](../../workers/README.md#re-ingest-after-a-version-bump)
+and build a new index on the new corpus version. Old arrays without row
+anchors produce `UNANCHORED_TABLE_ROW` diagnostics. Rebuilding an old corpus
+cannot add missing evidence or reopen a failed immutable index. No database
+migration or in-place updates are needed.
