@@ -17,6 +17,11 @@ jobs:
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
+    # gitleaks-action lists a PR's commits through the API. In a private repository
+    # that call needs pull-requests: read, or the scan stops with a 403.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
