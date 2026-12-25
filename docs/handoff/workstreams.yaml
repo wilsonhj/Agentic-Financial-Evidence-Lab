@@ -1840,6 +1840,7 @@ packages:
       - packages/retrieval/tests/test_index*.py
       - packages/providers/tests/test_openai_embeddings*.py
       - packages/retrieval/EMBEDDING_BATCHES.md
+      - packages/providers/OPENAI_EMBEDDINGS.md # Coordinator: link the package note.
   - id: FIX-XBRL-DIVIDE-UNITS
     issue: 411
     tasks: [] # Finding C4: xbrli:divide units collapse to the last measure.

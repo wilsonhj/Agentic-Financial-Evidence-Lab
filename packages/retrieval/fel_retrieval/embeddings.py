@@ -7,7 +7,8 @@ is a pure function of content, so identical items always embed identically.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Protocol
 
 from fel_retrieval.index_version import DIMENSIONS
@@ -22,6 +23,47 @@ class EmbeddingProvider(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+def _plan_batches(texts: Iterable[str]) -> list[list[str]]:
+    """Preflight the entire document before the first potentially billable call."""
+    batches: list[list[str]] = []
+    batch: list[str] = []
+    raw = encoded = 0
+    for text in dict.fromkeys(texts):
+        if type(text) is not str or not 0 < (size := len(text.encode("utf-8"))) <= 8192:
+            raise ValueError("embedding input must contain 1 to 8192 UTF-8 bytes")
+        # Allow for escaping, a comma + space, and 128 bytes for the adapter's
+        # fixed JSON envelope (including either supported model name).
+        wire = len(json.dumps(text, ensure_ascii=False).encode("utf-8")) + 2
+        if len(batch) == 64 or raw + size > 128_000 or encoded + wire + 128 > 256_000:
+            batches.append(batch)
+            batch = []
+            raw = encoded = 0
+        batch.append(text)
+        raw += size
+        encoded += wire
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def embed_batches(
+    provider: EmbeddingProvider, texts: Iterable[str], *, dimensions: int
+) -> Iterator[dict[str, list[float]]]:
+    """Yield one validated batch at a time, in order of first occurrence."""
+    if dimensions != DIMENSIONS:
+        raise ValueError(f"dimensions must be {DIMENSIONS} (halfvec(512))")
+    for batch in _plan_batches(texts):
+        vectors = provider.embed(batch)
+        if len(vectors) != len(batch):
+            raise ValueError("provider returned a different vector count than inputs")
+        paired: dict[str, list[float]] = {}
+        for text, vector in zip(batch, vectors, strict=True):
+            if len(vector) != dimensions:
+                raise ValueError(f"embedding has {len(vector)} dims, expected {dimensions}")
+            paired[text] = [float(component) for component in vector]
+        yield paired
+
+
 def embed_drafts(
     provider: EmbeddingProvider,
     drafts: Sequence[RetrievalItemDraft],
@@ -29,19 +71,10 @@ def embed_drafts(
     dimensions: int = DIMENSIONS,
 ) -> list[tuple[RetrievalItemDraft, list[float]]]:
     """Embed each draft's content; fail closed if a vector is not 512d."""
-    if dimensions != DIMENSIONS:
-        raise ValueError(f"dimensions must be {DIMENSIONS} (halfvec(512))")
-    vectors = provider.embed([draft.content for draft in drafts])
-    if len(vectors) != len(drafts):
-        raise ValueError("provider returned a different vector count than drafts")
-    paired: list[tuple[RetrievalItemDraft, list[float]]] = []
-    for draft, vector in zip(drafts, vectors, strict=True):
-        if len(vector) != dimensions:
-            raise ValueError(
-                f"embedding for item {draft.id} has {len(vector)} dims, expected {dimensions}"
-            )
-        paired.append((draft, [float(component) for component in vector]))
-    return paired
+    vectors: dict[str, list[float]] = {}
+    for batch in embed_batches(provider, (d.content for d in drafts), dimensions=dimensions):
+        vectors.update(batch)
+    return [(draft, vectors[draft.content].copy()) for draft in drafts]
 
 
 def format_halfvec(vector: Sequence[float]) -> str:

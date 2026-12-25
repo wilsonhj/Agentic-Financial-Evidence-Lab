@@ -37,6 +37,16 @@ class OpenAIEmbeddingError(RuntimeError):
         self.code = code
         self.usage = usage
 
+    @property
+    def is_transient(self) -> bool:
+        """Allow an explicit resume after reconciliation, never an automatic retry."""
+        status = self.usage.status_code if self.usage else None
+        return self.code in {"transport_error", "deadline_exceeded"} or (
+            self.code == "http_error"
+            and status is not None
+            and (status in (408, 429) or 500 <= status < 600)
+        )
+
 
 def _pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}

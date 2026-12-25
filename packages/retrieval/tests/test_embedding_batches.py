@@ -1,0 +1,277 @@
+"""Indexing through the explicit-key adapter, with HTTP stubbed below its limits."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import httpx
+import pytest
+
+from fel_providers.openai_embeddings import (
+    EmbeddingUsage,
+    OpenAIEmbeddingError,
+    OpenAIEmbeddingProvider,
+)
+from fel_retrieval import (
+    IndexBuildError,
+    build_and_publish,
+    build_index,
+    build_items,
+    content_sha256,
+    embed_drafts,
+    make_index_version_spec,
+    publish_index_version,
+)
+from fel_retrieval.models import RetrievalItemDraft
+
+MODEL = "text-embedding-3-small"
+
+
+class Endpoint:
+    """Track billable inputs; identify each returned vector by its input position."""
+
+    def __init__(self, *, fail_at: int = 0, status: int = 429) -> None:
+        self.calls: list[list[str]] = []
+        self.usage: list[EmbeddingUsage] = []
+        self.fail_at = fail_at
+        self.status = status
+        self.provider = OpenAIEmbeddingProvider(
+            api_key="offline",
+            model=MODEL,
+            price_per_million_tokens=Decimal(1),
+            usage_sink=self.usage.append,
+            transport=httpx.MockTransport(self.handle),
+        )
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        texts = json.loads(request.content)["input"]
+        self.calls.append(texts)
+        if len(self.calls) == self.fail_at:
+            if not self.status:
+                raise httpx.ReadTimeout("interrupted")
+            return httpx.Response(self.status)
+        offset = sum(map(len, self.calls[:-1]))
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": MODEL,
+                "data": [
+                    {"object": "embedding", "index": i, "embedding": [offset + i + 1] + [0] * 511}
+                    for i in reversed(range(len(texts)))
+                ],
+                "usage": {"prompt_tokens": len(texts), "total_tokens": len(texts)},
+            },
+        )
+
+
+def _drafts(texts: list[str]) -> list[RetrievalItemDraft]:
+    return [
+        RetrievalItemDraft(
+            str(i),
+            "idx",
+            "passage",
+            "e",
+            "doc",
+            "dv",
+            "sec",
+            str(i),
+            text,
+            content_sha256(text),
+            (),
+            0,
+            len(text),
+            1,
+            f"span:{i}",
+        )
+        for i, text in enumerate(texts)
+    ]
+
+
+def test_large_document_preserves_order_and_deduplicates_across_batches() -> None:
+    endpoint = Endpoint()
+    texts = [f"Item {i}" for i in range(3073)]
+    drafts = _drafts([*texts, texts[0], texts[64]])
+    pairs = embed_drafts(endpoint.provider, drafts)
+    assert [item for item, _ in pairs] == drafts
+    assert [vector[0] for _, vector in pairs] == [*range(1, 3074), 1, 65]
+    assert endpoint.calls == [texts[i : i + 64] for i in range(0, 3073, 64)]
+    assert len(endpoint.usage) == 49
+
+
+def test_utf8_and_json_byte_limits() -> None:
+    endpoint = Endpoint()
+    # 15 * 8192 + 5120 = 128000 UTF-8 bytes, then one extra byte.
+    full = [chr(0x100 + i) * 4096 for i in range(15)] + ["a" * 5120]
+    embed_drafts(endpoint.provider, _drafts([*full, "x"]))
+    assert endpoint.calls == [full, ["x"]]
+    # Six such strings fit the raw byte limit, but not the serialized request.
+    escaped = [str(i) + "\x01" * 8191 for i in range(6)]
+    embed_drafts(endpoint.provider, _drafts(escaped))
+    assert endpoint.calls[2:] == [escaped[:5], escaped[5:]]
+
+
+@pytest.mark.parametrize("invalid", ["", "é" * 4096 + "x"], ids=["empty", "oversized"])
+def test_invalid_late_input_prevents_any_call(invalid: str) -> None:
+    endpoint = Endpoint()
+    with pytest.raises(ValueError):
+        embed_drafts(endpoint.provider, _drafts([*(str(i) for i in range(65)), invalid]))
+    assert not endpoint.calls
+    assert not endpoint.usage
+
+
+def _add_passages(conn: Any, corpus: dict[str, Any], count: int = 64) -> None:
+    spans = corpus["source_spans"]
+    for i in range(count):
+        text = f"Additional passage {i}"
+        start = len(corpus["canonical_text"]) + 1
+        corpus["canonical_text"] += "\n" + text
+        span = dict(
+            spans[0],
+            id=str(uuid.uuid4()),
+            text=text,
+            text_hash=content_sha256(text),
+            start_char=start,
+            end_char=start + len(text),
+        )
+        conn.execute(
+            "INSERT INTO source_spans (id, document_version_id, section_id, start_char, "
+            "end_char, text_hash) VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                span["id"],
+                corpus["document_version_id"],
+                span["section_id"],
+                start,
+                span["end_char"],
+                span["text_hash"],
+            ),
+        )
+        spans.append(span)
+
+
+def test_large_document_publishes_every_item(pg_conn: Any, seed_document: Any) -> None:
+    doc = seed_document()
+    with pg_conn.transaction():
+        _add_passages(pg_conn, doc.corpus, count=2048)
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    endpoint = Endpoint()
+    ready = build_and_publish(
+        pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider, activate=False
+    )
+    assert ready.status == "ready"
+    assert ready.item_count == ready.embedding_count == 2056
+    assert [len(call) for call in endpoint.calls] == [64] * 32 + [6]
+    assert len(endpoint.usage) == 33
+    assert pg_conn.execute(
+        "SELECT count(*), count(DISTINCT content_sha256) FROM retrieval_embeddings "
+        "WHERE index_version_id = %s",
+        (spec.id,),
+    ).fetchone() == (2056, 2054)
+
+
+@pytest.mark.parametrize(("status", "autocommit"), [(429, True), (503, False), (0, True)])
+def test_resume_after_transient_error(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any, status: int, autocommit: bool
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    _add_passages(pg_conn, doc.corpus)
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    first = Endpoint(fail_at=2, status=status)
+    with (
+        pytest.raises(OpenAIEmbeddingError) as caught,
+        psycopg.connect(retrieval_db_url, autocommit=autocommit) as conn,
+    ):
+        build_and_publish(conn, spec=spec, corpus=doc.corpus, provider=first.provider)
+    assert len(first.calls) == len(first.usage) == 2
+    assert caught.value.usage == first.usage[-1]
+    assert [len(call) for call in first.calls] == [64, 6]
+    assert pg_conn.execute(
+        "SELECT status, is_active, published_at FROM retrieval_index_versions WHERE id = %s",
+        (spec.id,),
+    ).fetchone() == ("building", False, None)
+    assert pg_conn.execute(
+        "SELECT count(DISTINCT content_sha256) FROM retrieval_embeddings "
+        "WHERE index_version_id = %s",
+        (spec.id,),
+    ).fetchone() == (64,)
+    for activate in (True, False):
+        with pytest.raises(IndexBuildError):
+            publish_index_version(pg_conn, spec.id, activate=activate)
+
+    resumed = Endpoint()
+    outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=resumed.provider)
+    assert resumed.calls == [first.calls[-1]]
+    assert outcome.item_count == outcome.embedding_count == 72
+    # The second document has new item ids but entirely familiar content.
+    other = seed_document(corpus_version_id=doc.corpus_version_id)
+    ready = build_and_publish(
+        pg_conn, spec=spec, corpus=other.corpus, provider=resumed.provider, activate=False
+    )
+    assert ready.status == "ready"
+    assert ready.item_count == ready.embedding_count == 80
+    assert build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=resumed.provider).reused
+    assert resumed.calls == [first.calls[-1]]
+
+
+def test_permanent_error_marks_index_failed(pg_conn: Any, seed_document: Any) -> None:
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    endpoint = Endpoint(fail_at=1, status=401)
+    with pytest.raises(OpenAIEmbeddingError, match="http_error"):
+        build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    with pytest.raises(IndexBuildError, match="failed and immutable"):
+        build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    assert len(endpoint.calls) == len(endpoint.usage) == 1
+    assert len(endpoint.calls[0]) == 6
+
+
+def test_new_build_not_publishable_before_staging(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+
+    def during_staging(*args: Any, **kwargs: Any) -> Any:
+        with psycopg.connect(retrieval_db_url, autocommit=True) as publisher:
+            with pytest.raises(IndexBuildError):
+                publish_index_version(publisher, spec.id, activate=False)
+        return build_items(*args, **kwargs)
+
+    monkeypatch.setattr("fel_retrieval.index_build.build_items", during_staging)
+    outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=Endpoint().provider)
+    assert outcome.status == "building"
+    assert outcome.item_count == outcome.embedding_count == 8
+
+
+def test_invalid_item_rolls_back_staging_and_marks_failed(pg_conn: Any, seed_document: Any) -> None:
+    import psycopg
+
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    doc.corpus["source_spans"][-1]["id"] = str(uuid.uuid4())
+    endpoint = Endpoint()
+    with pytest.raises(psycopg.Error):
+        build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    with pytest.raises(IndexBuildError, match="failed and immutable"):
+        build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    assert not endpoint.calls
+    assert pg_conn.execute(
+        "SELECT count(*) FROM retrieval_items WHERE index_version_id = %s", (spec.id,)
+    ).fetchone() == (0,)

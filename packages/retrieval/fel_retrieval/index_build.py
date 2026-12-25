@@ -7,7 +7,8 @@ service/worker role (fel_app is SELECT-only on these shared tables).
 
 Lifecycle honoured from ``db/migrations/0003_retrieval_core.sql``:
 ``draft -> building -> ready`` (published_at set, optionally is_active), with
-``building -> failed`` on a build error.
+``building -> failed`` on a permanent error. Transient provider failures
+leave the version in ``building`` for explicit resumption.
 
 Because the schema couples ``status='ready'`` with a non-null ``published_at``
 and forbids activating an already-``ready`` row, activation happens *at* the
@@ -24,7 +25,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from fel_retrieval.embeddings import EmbeddingProvider, embed_drafts, format_halfvec
+from fel_retrieval.embeddings import EmbeddingProvider, embed_batches, format_halfvec
 from fel_retrieval.index_version import IndexVersionSpec
 from fel_retrieval.item_builder import build_items
 from fel_retrieval.models import BuildResult, RetrievalItemDraft
@@ -91,9 +92,36 @@ _INSERT_EMBEDDING = """
 """
 
 
+# A previous batch or document may already have embedded this text. Copy the
+# pinned halfvec inside Postgres, including to newly staged anchors, and return
+# only completed texts rather than materializing every vector on a resume.
+_REUSE_EMBEDDINGS = """
+    WITH known AS (
+        SELECT DISTINCT ON (e.content_sha256) e.content_sha256, i.content,
+            e.provider, e.model, e.dimensions, e.embedding
+        FROM retrieval_embeddings e
+        JOIN retrieval_items i ON i.id = e.retrieval_item_id
+        WHERE e.index_version_id = %s AND e.content_sha256 = ANY(%s)
+        ORDER BY e.content_sha256, e.retrieval_item_id
+    ), copied AS (
+        INSERT INTO retrieval_embeddings (
+            retrieval_item_id, index_version_id, provider, model, dimensions,
+            embedding, content_sha256
+        )
+        SELECT i.id, i.index_version_id, k.provider, k.model, k.dimensions,
+            k.embedding, i.content_sha256
+        FROM retrieval_items i
+        JOIN known k USING (content_sha256, content)
+        WHERE i.index_version_id = %s AND i.id = ANY(%s::uuid[])
+        ON CONFLICT (retrieval_item_id, provider, model, dimensions) DO NOTHING
+    )
+    SELECT content FROM known
+"""
+
+
 def _current_status(conn: DBConnection, index_version_id: str) -> str | None:
     row = conn.execute(
-        "SELECT status FROM retrieval_index_versions WHERE id = %s",
+        "SELECT status FROM retrieval_index_versions WHERE id = %s FOR UPDATE",
         (index_version_id,),
     ).fetchone()
     return None if row is None else str(row[0])
@@ -140,19 +168,7 @@ def _item_params(draft: RetrievalItemDraft) -> tuple[Any, ...]:
     )
 
 
-def build_index(
-    conn: DBConnection,
-    *,
-    spec: IndexVersionSpec,
-    corpus: Mapping[str, Any],
-    provider: EmbeddingProvider,
-) -> BuildOutcome:
-    """Insert (or resume) the version and stage items + embeddings.
-
-    Identical pinned inputs reuse the same row: a version already ``ready`` or
-    ``superseded`` returns untouched; a ``draft``/``building`` row is resumed
-    idempotently. Leaves the version in ``building`` for a later publish.
-    """
+def _start_build(conn: DBConnection, spec: IndexVersionSpec) -> BuildOutcome | None:
     conn.execute(
         _INSERT_VERSION,
         (
@@ -193,44 +209,97 @@ def build_index(
             (spec.id,),
         )
 
+    return None
+
+
+def _stage_items(
+    conn: DBConnection, spec: IndexVersionSpec, corpus: Mapping[str, Any]
+) -> tuple[BuildResult, dict[str, list[RetrievalItemDraft]]]:
+    result = build_items(corpus, index_version_id=spec.id, chunker_config=spec.chunker_config)
+    pending: dict[str, list[RetrievalItemDraft]] = {}
+    for draft in result.items:
+        conn.execute(_INSERT_ITEM, _item_params(draft))
+        pending.setdefault(draft.content, []).append(draft)
+    completed = conn.execute(
+        _REUSE_EMBEDDINGS,
+        (spec.id, [d.content_sha256 for d in result.items], spec.id, [d.id for d in result.items]),
+    ).fetchall()
+    for (content,) in completed:
+        pending.pop(content, None)
+    return result, pending
+
+
+def _mark_failed(conn: DBConnection, index_version_id: str) -> None:
+    conn.execute(
+        "UPDATE retrieval_index_versions SET status = 'failed' "
+        "WHERE id = %s AND status = 'building'",
+        (index_version_id,),
+    )
+
+
+def build_index(
+    conn: DBConnection,
+    *,
+    spec: IndexVersionSpec,
+    corpus: Mapping[str, Any],
+    provider: EmbeddingProvider,
+) -> BuildOutcome:
+    """Stage one document. Published pins are immutable; building pins resume.
+
+    Use an idle connection for durable checkpoints. An existing transaction
+    remains caller-owned, with each checkpoint nested as a savepoint.
+    """
+    # Don't expose an empty, publishable version while staging. A savepoint
+    # lets even a failed SQL insert leave a durable failed version.
+    staging_error = None
+    with conn.transaction():
+        previous = _start_build(conn, spec)
+        if previous is not None:
+            return previous
+        try:
+            with conn.transaction():
+                result, pending = _stage_items(conn, spec, corpus)
+        except Exception as exc:
+            _mark_failed(conn, spec.id)
+            staging_error = exc
+    if staging_error is not None:
+        raise staging_error
+
     try:
-        result = build_items(
-            corpus,
-            index_version_id=spec.id,
-            chunker_config=spec.chunker_config,
-        )
-        for draft in result.items:
-            conn.execute(_INSERT_ITEM, _item_params(draft))
-        for draft, vector in embed_drafts(provider, result.items, dimensions=spec.dimensions):
-            conn.execute(
-                _INSERT_EMBEDDING,
-                (
-                    draft.id,
-                    spec.id,
-                    spec.embedding_provider,
-                    spec.embedding_model,
-                    spec.dimensions,
-                    format_halfvec(vector),
-                    draft.content_sha256,
-                ),
-            )
-    except Exception:
-        conn.execute(
-            "UPDATE retrieval_index_versions SET status = 'failed' "
-            "WHERE id = %s AND status = 'building'",
-            (spec.id,),
-        )
+        for batch in embed_batches(provider, pending, dimensions=spec.dimensions):
+            with conn.transaction():
+                for text, vector in batch.items():
+                    literal = format_halfvec(vector)
+                    for draft in pending[text]:
+                        conn.execute(
+                            _INSERT_EMBEDDING,
+                            (
+                                draft.id,
+                                spec.id,
+                                spec.embedding_provider,
+                                spec.embedding_model,
+                                spec.dimensions,
+                                literal,
+                                draft.content_sha256,
+                            ),
+                        )
+    except Exception as exc:
+        if getattr(exc, "is_transient", False) is True:
+            raise
+        with conn.transaction():
+            _mark_failed(conn, spec.id)
         raise
 
-    return BuildOutcome(
-        index_version_id=spec.id,
-        status="building",
-        reused=False,
-        item_count=_count_items(conn, spec.id),
-        embedding_count=_count_embeddings(conn, spec.id),
-        rejection_count=len(result.rejections),
-        build_result=result,
-    )
+    with conn.transaction():
+        return BuildOutcome(
+            index_version_id=spec.id,
+            status="building",
+            reused=False,
+            item_count=_count_items(conn, spec.id),
+            embedding_count=_count_embeddings(conn, spec.id),
+            rejection_count=len(result.rejections),
+            build_result=result,
+        )
 
 
 def publish_index_version(
@@ -246,20 +315,23 @@ def publish_index_version(
     violated. Any failure rolls the whole flip back — no partial activation.
     """
     with conn.transaction():
+        # Lock before checking completeness: the item/embedding triggers take
+        # FOR SHARE on this same row. Keyword-only indexes never drive REST.
+        target = conn.execute(
+            "SELECT status, embedding_provider, embedding_model "
+            "FROM retrieval_index_versions WHERE id = %s FOR UPDATE",
+            (index_version_id,),
+        ).fetchone()
+        if target is None or target[0] != "building":
+            raise IndexBuildError(
+                f"index version {index_version_id} is unavailable or not in 'building' status."
+            )
+        if target[1:] == ("none", "none"):
+            if activate:
+                raise IndexBuildError("Publish keyword indexes with activate=False.")
+        elif _count_items(conn, index_version_id) != _count_embeddings(conn, index_version_id):
+            raise IndexBuildError(f"index version {index_version_id} has missing embeddings")
         if activate:
-            # The global active row drives REST embedding-provider resolution.
-            # Lock the new target before superseding the active row. Under READ COMMITTED a
-            # missing row could otherwise appear as a keyword build on the next statement.
-            target = conn.execute(
-                "SELECT status FROM retrieval_index_versions WHERE id = %s "
-                "AND (embedding_provider, embedding_model) <> ('none', 'none') FOR UPDATE",
-                (index_version_id,),
-            ).fetchone()
-            if target is None or target[0] != "building":
-                raise IndexBuildError(
-                    f"index version {index_version_id} is unavailable or not in 'building' status. "
-                    "Publish keyword indexes with activate=False."
-                )
             conn.execute(
                 "UPDATE retrieval_index_versions "
                 "SET is_active = false, status = 'superseded' "

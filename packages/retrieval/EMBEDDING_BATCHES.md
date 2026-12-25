@@ -1,0 +1,27 @@
+# Building and resuming a dense index
+
+`embed_drafts` and `build_index` group exact text in first-seen order. They
+preflight pending texts before making any requests: each must contain 1–8,192
+UTF-8 bytes. A batch has at most 64 texts and 128,000 input bytes, with space
+reserved for JSON escaping and the [adapter's request envelope](../providers/OPENAI_EMBEDDINGS.md).
+Texts are never split or truncated. Distinct source anchors still get their
+own item and embedding rows.
+
+Use a single builder per index version and an idle connection for durable
+checkpoints. Each successful batch is stored in one transaction, with or
+without autocommit. Inside a caller-owned transaction these are savepoints:
+rolling back the outer transaction also discards its checkpoints.
+
+The adapter reports transport failures, deadlines, HTTP 408/429 and 5xx as
+transient. The error propagates without retry; the index stays `building`.
+Reconcile usage (an interrupted request may be billable) and obtain budget
+approval before explicitly rerunning `build_index` with the same document
+and pins. It reuses committed vectors within that version, including across
+documents. A request whose results never committed can be charged again.
+Invalid input, malformed results, usage-sink errors and permanent failures
+leave the version `failed`.
+
+Publish only after all documents complete. Publication rejects dense indexes
+with missing embeddings. Published versions remain immutable. The offline
+tests in `tests/test_embedding_batches.py` use stubbed HTTP; they authorize
+no live calls.
