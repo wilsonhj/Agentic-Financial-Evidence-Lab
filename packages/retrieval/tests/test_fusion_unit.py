@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -143,6 +144,30 @@ def test_distinct_provenance_not_merged() -> None:
     result = fuse(lane_results, fused_top_k=10)
     assert {c.item_id for c in result.candidates} == {"A", "B"}
     assert [d for d in result.decisions if d.stage == "dedupe"] == []
+
+
+def test_one_slot_per_versioned_span_preserves_structured_hit_and_real_ranks() -> None:
+    passage = _cand("cell", LANE_LEXICAL, 1, source_span_id="number")
+    fact = _cand(
+        "numeric", LANE_FACTS, 2, kind="fact", source_span_id="number", financial_fact_id="f"
+    )
+    other = replace(passage, item_id="other", document_version_id="dv-2", lane_rank=3)
+    result = fuse(
+        {
+            LANE_LEXICAL: [passage, replace(fact, lane=LANE_LEXICAL), other],
+            LANE_FACTS: [fact],
+        },
+        fused_top_k=2,
+    )
+    assert [hit.item_id for hit in result.candidates] == ["numeric", "other"]
+    assert result.candidates[0].financial_fact_id == "f"
+    assert [(c.lane, c.lane_rank) for c in result.candidates[0].contributions] == [
+        (LANE_LEXICAL, 2),
+        (LANE_FACTS, 2),
+    ]
+    [merge] = [d for d in result.decisions if d.stage == "dedupe"]
+    assert merge.detail["merged"] == ["cell"]
+    assert merge.detail["survivor"] == "numeric"
 
 
 # --- Reranker hook ---------------------------------------------------------

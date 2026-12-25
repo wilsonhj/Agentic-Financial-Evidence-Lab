@@ -2,8 +2,8 @@
 
 Four lanes retrieve per-lane candidates from the shared, immutable retrieval
 tables (ADR-0006): ``dense`` (halfvec cosine HNSW), ``lexical`` (English FTS
-over ``search_vector``), ``facts`` (FTS restricted to ``kind='fact'`` items,
-mapped to ``financial_fact`` provenance) and ``tables`` (FTS restricted to
+over ``search_vector``), ``facts`` (normalized concept, period, dimensions
+and original cell text) and ``tables`` (FTS restricted to
 ``kind='table_row'`` items, mapped to ``(table_id, table_row_index)``).
 
 Every lane enforces the same fail-closed guards, so no lane can surface
@@ -39,6 +39,7 @@ from datetime import datetime
 from typing import Any
 
 from fel_retrieval.embeddings import format_halfvec
+from fel_retrieval.fact_search import fact_inputs
 from fel_retrieval.index_build import DBConnection
 
 # Contract lane names (openapi CandidateContribution.lane / retrieval_candidates
@@ -233,7 +234,7 @@ def dense_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
 def _fts_lane(
     conn: DBConnection, query: LaneQuery, *, lane: str, kind: str | None
 ) -> list[LaneCandidate]:
-    """Shared English-FTS lane body (lexical/facts/tables).
+    """Shared English-FTS lane body (lexical/tables).
 
     ``kind`` narrows to a single item kind for the structured lanes; ``None``
     (lexical) spans all kinds. Ranks by ``ts_rank_cd`` descending with ``id``
@@ -259,6 +260,12 @@ def _fts_lane(
         ]
     )
     exec_params = [query.query_text, *params, query.top_k]
+    return _ranked_hits(conn, lane, sql, exec_params)
+
+
+def _ranked_hits(
+    conn: DBConnection, lane: str, sql: str, exec_params: list[Any]
+) -> list[LaneCandidate]:
     rows = conn.execute(sql, tuple(exec_params)).fetchall()
     candidates: list[LaneCandidate] = []
     for rank, row in enumerate(rows, start=1):
@@ -275,8 +282,61 @@ def lexical_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
 
 
 def facts_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
-    """FTS lane over ``kind='fact'`` items; hits carry ``financial_fact_id``."""
-    return _fts_lane(conn, query, lane=LANE_FACTS, kind="fact")
+    """Rank distinct matching words in concept/label, then refine by context.
+
+    Build the description only for the pinned, scoped fact rows. Split XBRL
+    CamelCase before stemming. A date or dimension alone must not match
+    every metric; keep literal cell lookup for the original numeric text.
+    """
+    clauses, params = _filter_clauses(query, kind="fact")
+    parsed = fact_inputs(query.query_text)
+    if parsed is None:
+        return []
+    inputs, periods, period_params = parsed
+    sql = " ".join(
+        [
+            """WITH q AS MATERIALIZED (
+                   SELECT plainto_tsquery('english', %s) AS query,
+                          tsvector_to_array(to_tsvector('english', %s)) AS terms,
+                          %s::int AS duration, %s::int[] AS years
+               ) SELECT""",
+            _COLUMNS_SQL,
+            r""", (SELECT count(*) FROM unnest(t.metric) w WHERE w = ANY(q.terms))
+                + (SELECT count(*) FROM unnest(t.members) w WHERE w = ANY(q.terms)) * 0.75
+                + CASE WHEN ff.dimensions = '{}' THEN 0.25 ELSE 0 END
+                + CASE WHEN extract(year FROM coalesce(ff.period_instant, ff.period_end))
+                       = ANY(q.years) THEN 0.5 ELSE 0 END
+                + CASE WHEN abs(ff.period_end - ff.period_start + 1 - q.duration) <= 14
+                       THEN 0.5 ELSE 0 END
+                + CASE WHEN ri.search_vector @@ q.query THEN 1 ELSE 0 END
+                + CASE WHEN t.leading && q.terms THEN 0.15 ELSE 0 END
+                + 0.1 / (1 + cardinality(t.metric)) AS score
+               FROM retrieval_items ri
+               JOIN documents d ON d.id = ri.document_id
+               JOIN financial_facts ff ON ff.id = ri.financial_fact_id
+                   AND ff.entity_id = ri.entity_id
+                   AND ff.document_version_id = ri.document_version_id
+                   AND ff.source_span_id = ri.source_span_id
+               CROSS JOIN q
+               CROSS JOIN LATERAL (
+                   SELECT regexp_replace(regexp_replace(ff.concept, '^.*:', ''),
+                       '([a-z])([A-Z])', '\1 \2', 'g') AS name
+               ) concept
+               CROSS JOIN LATERAL (
+                   SELECT tsvector_to_array(to_tsvector('english',
+                       concat_ws(' ', concept.name, ff.label))) AS metric,
+                       tsvector_to_array(to_tsvector('english',
+                       split_part(concept.name, ' ', 1))) AS leading,
+                       tsvector_to_array(to_tsvector('english', regexp_replace(
+                       ff.dimensions::text, '([a-z])([A-Z])', '\1 \2', 'g'))) AS members
+               ) t
+               WHERE""",
+            " AND ".join([*clauses, *periods]),
+            "AND (t.metric && q.terms OR ri.search_vector @@ q.query)",
+            "ORDER BY score DESC, ri.id ASC LIMIT %s",
+        ]
+    )
+    return _ranked_hits(conn, LANE_FACTS, sql, [*inputs, *params, *period_params, query.top_k])
 
 
 def tables_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:

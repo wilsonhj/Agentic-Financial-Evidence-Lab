@@ -1814,6 +1814,7 @@ packages:
       - packages/retrieval/tests/test_lanes*.py
       - packages/retrieval/tests/test_fusion*.py
       - packages/retrieval/FACT_SEARCH.md
+      - packages/retrieval/README.md # Coordinator: link the package note.
   - id: FIX-REVIEW-CITATION-BLOCKERS
     issue: 409
     tasks: [] # Finding C1: review accept/merge can clear the unverified-citation blocker.
