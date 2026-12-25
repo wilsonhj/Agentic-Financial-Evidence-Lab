@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import Final
 
-from fel_retrieval.evidence import filings
+from fel_retrieval.evidence import facts, filings
 from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.citations import (
     READ_TIMEOUT_SECONDS,
@@ -25,6 +25,7 @@ from fel_retrieval.evidence.visibility import (
     visibility_params,
 )
 from fel_retrieval.index_build import DBConnection
+from fel_retrieval.verification_report import SpanEvidence
 
 _COVERAGE: Final = " ".join(
     [
@@ -105,8 +106,24 @@ class EvidenceService:
             ref,
             context,
             companies=self.companies,
-            texts=self.reads.store,
-            timeout=_remaining(self.reads.deadline),
+            texts=self.reads,
+        )
+
+    def get_facts(self, request: i.FactsRequest, context: i.EvidenceContext) -> i.FactsResult:
+        _remaining(self.reads.deadline)
+        return facts.get_facts(
+            self.conn,
+            request,
+            context,
+            companies=self.companies,
+            cursors=self.cursors,
+            reads=self.reads,
+        )
+
+    def resolve_span(self, ref: i.SpanRef, context: i.EvidenceContext) -> SpanEvidence | None:
+        _remaining(self.reads.deadline)
+        return facts.resolve_span(
+            self.conn, ref, context, companies=self.companies, reads=self.reads
         )
 
     def coverage_note(self, context: i.EvidenceContext) -> i.CoverageNote:

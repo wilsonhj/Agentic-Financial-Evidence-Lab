@@ -264,13 +264,30 @@ def _span_query(ref: i.SpanRef, context: i.EvidenceContext) -> tuple[str, dict[s
     return _SPAN_BY_RANGE, params
 
 
+def _span_rows(
+    conn: DBConnection,
+    visible: dict[str, Any],
+    ids: list[str],
+    entities: list[str],
+) -> dict[str, tuple[Any, ...]]:
+    """Fetch only returned citations under the same snapshot as the fact or search page."""
+    query = _SPAN_SELECT + (
+        " WHERE ss.id = ANY(%(spans)s::uuid[]) AND d.entity_id = ANY(%(entities)s::uuid[])"
+    )
+    params = dict(visible, spans=ids, entities=entities)
+    rows = {str(r[0]): r for r in conn.execute(query, params).fetchall()}
+    if rows.keys() != set(ids):
+        raise _integrity_error("inconsistent span provenance", "evidence page")
+    return rows
+
+
 def get_citation(
     conn: DBConnection,
     ref: i.SpanRef,
     context: i.EvidenceContext,
     *,
     companies: Mapping[str, i.Company],
-    texts: CanonicalTextStore,
+    texts: CanonicalTextStore | CanonicalReads,
     timeout: float = READ_TIMEOUT_SECONDS,
 ) -> i.CitationResult:
     """One verified Citation, or ``not_found`` for a hidden, stale or missing reference.
@@ -278,7 +295,10 @@ def get_citation(
     ``companies`` maps ``entity_id`` to the served cohort; evidence of an
     issuer outside it is not served.
     """
-    deadline = monotonic() + timeout
+    reads = (
+        texts if isinstance(texts, CanonicalReads) else CanonicalReads(texts, monotonic() + timeout)
+    )
+    deadline = reads.deadline
     query, params = _span_query(ref, context)
     _remaining(deadline)
     with public_read_session(conn):
@@ -300,7 +320,7 @@ def get_citation(
     _remaining(deadline)
     if len(rows) > 1:
         raise _integrity_error("more than one stored span answers the reference", f"span {row[0]}")
-    citation = _citation(row, company, CanonicalReads(texts, deadline))
+    citation = _citation(row, company, reads)
     form = citation.form
     window = (
         f"public from {_instant(first)} to {_instant(last)}, "
