@@ -24,14 +24,15 @@ COPY packages/retrieval/ packages/retrieval/
 COPY workers/ workers/
 COPY apps/api/ apps/api/
 
+WORKDIR /
+
 # Install, verify, then drop the sources: the app runs from the installed
 # wheels, so nothing under /srv/fel is needed at runtime.
-RUN bash scripts/runtime/install.sh python \
-    && cd / && rm -rf /srv/fel \
+RUN bash /srv/fel/scripts/runtime/install.sh python \
+    && rm -rf /srv/fel \
     && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin fel
 
 USER 10001
-WORKDIR /
 
 # A non-root process cannot bind port 80, the container runtime's default, so
 # the image listens on PORT. Set PORT=8080 in the Vercel project's environment

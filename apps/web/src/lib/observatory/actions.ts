@@ -19,8 +19,18 @@ const FEEDBACK_LABELS: ReadonlySet<EvidenceFeedback["label"]> = new Set([
 /** Matches runtime-config / OpenAPI UUID constraints for parent_query_id. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+/** Single URL path segment (UUIDs and mock fixture IDs); blocks traversal and open redirects. */
+const SAFE_PATH_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
 /** Contract maxLength for EvidenceFeedback.reason. */
 const REASON_MAX = 2000;
+
+function redirectRunOrRoot(runId: string, query: string): never {
+  if (SAFE_PATH_ID.test(runId)) {
+    redirect(`/observatory/runs/${runId}${query}`);
+  }
+  redirect(`/observatory${query}`);
+}
 
 function str(formData: FormData, key: string): string {
   const value = formData.get(key);
@@ -61,6 +71,9 @@ export async function submitQueryAction(formData: FormData): Promise<void> {
   } catch (error) {
     redirect(`/observatory?error=${observatoryFailureState(error) ?? "unavailable"}`);
   }
+  if (!SAFE_PATH_ID.test(runId)) {
+    redirect("/observatory?error=integrity");
+  }
   redirect(`/observatory/runs/${runId}`);
 }
 
@@ -68,17 +81,18 @@ export async function submitQueryAction(formData: FormData): Promise<void> {
 export async function rerunAction(formData: FormData): Promise<void> {
   const queryId = str(formData, "queryId");
   const runIdHint = str(formData, "runId");
-  if (!queryId) {
-    redirect(`/observatory/runs/${runIdHint}?error=invalid_scope`);
+  if (!SAFE_PATH_ID.test(queryId)) {
+    redirectRunOrRoot(runIdHint, "?error=invalid_scope");
   }
   let runId: string;
   try {
     const accepted = await getObservatorySource().createRerun(queryId, randomUUID());
     runId = accepted.run_id;
   } catch (error) {
-    redirect(
-      `/observatory/runs/${runIdHint}?error=${observatoryFailureState(error) ?? "unavailable"}`,
-    );
+    redirectRunOrRoot(runIdHint, `?error=${observatoryFailureState(error) ?? "unavailable"}`);
+  }
+  if (!SAFE_PATH_ID.test(runId)) {
+    redirect("/observatory?error=integrity");
   }
   redirect(`/observatory/runs/${runId}`);
 }
@@ -86,6 +100,9 @@ export async function rerunAction(formData: FormData): Promise<void> {
 /** Append-only evidence feedback for one candidate of a run. */
 export async function sendFeedbackAction(formData: FormData): Promise<void> {
   const runId = str(formData, "runId");
+  if (!SAFE_PATH_ID.test(runId)) {
+    redirect("/observatory?error=invalid_scope");
+  }
   const itemId = str(formData, "itemId");
   const label = str(formData, "label") as EvidenceFeedback["label"];
   const reason = str(formData, "reason").trim();

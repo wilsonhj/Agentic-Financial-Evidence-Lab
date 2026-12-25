@@ -6,7 +6,7 @@ it.each([undefined, "public", "", "typo", "reader-smoke", "synthetic-http"])(
   "returns safe uncached refusal in mode %s",
   async (mode) => {
     vi.stubEnv("FEL_DEPLOYMENT_MODE", mode);
-    for (const path of ["/reader/id", "/api/extraction/permissions"]) {
+    for (const path of ["/reader/id", "/api/extraction/permissions", "/api/telemetry"]) {
       const response = proxy(new NextRequest(`http://web.test${path}`));
       expect(response.status).toBe(503);
       expect(response.headers.get("cache-control")).toBe("no-store");
@@ -21,6 +21,7 @@ it("allows explicitly offline fixtures and excludes health/static matchers", () 
   expect(proxy(new NextRequest("http://web.test/reader")).headers.get("x-middleware-next")).toBe(
     "1",
   );
+  expect(config.matcher).toContain("/api/telemetry");
   expect(config.matcher).not.toContain("/api/health");
   expect(config.matcher).not.toContain("/_next/:path*");
 });

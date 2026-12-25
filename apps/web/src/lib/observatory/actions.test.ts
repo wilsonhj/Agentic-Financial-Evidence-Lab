@@ -170,4 +170,32 @@ describe("action field bounds and failure redirects", () => {
       ),
     ).toBe("/observatory/runs/run-2?error=integrity");
   });
+
+  it("blocks path traversal and open-redirect payloads in runId, queryId, and upstream run_id", async () => {
+    for (const evil of ["../..//attacker.example", "//evil.test", "run-1?x=1", "../admin", ""]) {
+      expect(await redirectUrl(() => rerunAction(feedbackForm({ queryId: "", runId: evil })))).toBe(
+        "/observatory?error=invalid_scope",
+      );
+      expect(
+        await redirectUrl(() =>
+          sendFeedbackAction(feedbackForm({ runId: evil, itemId: "item-1", label: "relevant" })),
+        ),
+      ).toBe("/observatory?error=invalid_scope");
+    }
+    expect(
+      await redirectUrl(() =>
+        rerunAction(feedbackForm({ queryId: "../evil", runId: "../..//attacker.example" })),
+      ),
+    ).toBe("/observatory?error=invalid_scope");
+    expect(createRerun).not.toHaveBeenCalled();
+    expect(submitFeedback).not.toHaveBeenCalled();
+
+    createRerun.mockResolvedValueOnce({
+      query_id: "q",
+      run_id: "../..//attacker.example",
+    } as QueryAccepted);
+    expect(
+      await redirectUrl(() => rerunAction(feedbackForm({ queryId: "query-1", runId: "run-1" }))),
+    ).toBe("/observatory?error=integrity");
+  });
 });

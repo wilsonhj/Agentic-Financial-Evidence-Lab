@@ -32,5 +32,6 @@ export const config = {
     "/extraction-runs/:path*",
     "/approved-extractions/:path*",
     "/api/extraction/:path*",
+    "/api/telemetry",
   ],
 };

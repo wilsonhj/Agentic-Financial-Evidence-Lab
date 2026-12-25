@@ -10,12 +10,14 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from decimal import Decimal
 from typing import Annotated, Any, cast
 
 import psycopg
 from fastapi import APIRouter, Depends, Header, Query, Response
 from fastapi.responses import StreamingResponse
+from psycopg.rows import tuple_row
 
 from app.auth import TenantContext
 from app.config import settings
@@ -24,7 +26,7 @@ from app.costs import (
     lock_query_budget,
     record_usage,
 )
-from app.db import tenant_connection
+from app.db import pool_for, tenant_connection
 from app.dependencies import get_tenant_context
 from app.errors import api_error
 from app.pagination import Order
@@ -232,19 +234,66 @@ def _execute_pipeline(
     )
 
 
-def _corpus_read_connection() -> psycopg.Connection[Any]:
-    """A tuple-row read connection over the public corpus for lane SQL.
+class _PooledCorpusReadConnection:
+    """Pooled tuple-row read-only connection running as least-privilege ``fel_app``.
 
-    Corpus/retrieval tables carry no org_id and no RLS (0002/0003), so a
-    plain read connection observes exactly what the pinned lanes filter to;
-    all org-scoped work stays on the RLS-bound tenant connection.
+    Acquires a connection from ``pool_for(url)`` on ``__enter__`` so retrieval
+    lanes obey ``FEL_DB_POOL_MAX``, runs inside a ``REPEATABLE READ, READ ONLY``
+    transaction with ``SET LOCAL ROLE fel_app`` and transaction-local
+    ``statement_timeout``, switches ``row_factory`` to ``tuple_row`` for lane
+    SQL, and restores ``row_factory`` and returns the connection on ``__exit__``.
     """
+
+    def __init__(self, url: str, timeout: str) -> None:
+        self._url = url
+        self._timeout = timeout
+        self._stack: ExitStack | None = None
+        self._conn: psycopg.Connection[Any] | None = None
+        self._prev_row_factory: Any = None
+
+    def __enter__(self) -> _PooledCorpusReadConnection:
+        stack = ExitStack()
+        try:
+            conn: psycopg.Connection[Any] = stack.enter_context(pool_for(self._url).connection())
+            self._prev_row_factory = conn.row_factory
+            conn.row_factory = tuple_row
+            stack.callback(setattr, conn, "row_factory", self._prev_row_factory)
+            stack.enter_context(conn.transaction())
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            conn.execute("SET LOCAL ROLE fel_app")
+            conn.execute("SELECT set_config('statement_timeout', %s, true)", (self._timeout,))
+        except BaseException:
+            stack.close()
+            raise
+        self._stack = stack
+        self._conn = conn
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        stack = self._stack
+        self._stack = None
+        self._conn = None
+        if stack is not None:
+            return bool(stack.__exit__(exc_type, exc, tb))
+        return False
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        if self._conn is None:
+            raise RuntimeError("Corpus read connection used outside context manager")
+        return self._conn.execute(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        if self._conn is None:
+            raise AttributeError(name)
+        return getattr(self._conn, name)
+
+
+def _corpus_read_connection() -> Any:
+    """A pooled tuple-row read-only connection over the public corpus for lane SQL."""
     url = settings().database_url
     if url is None:
         raise RuntimeError("FEL_DATABASE_URL is not configured")
-    conn = psycopg.connect(url, autocommit=True)
-    conn.execute("SELECT set_config('statement_timeout', %s, false)", (_STATEMENT_TIMEOUT,))
-    return conn
+    return _PooledCorpusReadConnection(url, _STATEMENT_TIMEOUT)
 
 
 # Messages stored for failures that wrap arbitrary exceptions. A lane or the
