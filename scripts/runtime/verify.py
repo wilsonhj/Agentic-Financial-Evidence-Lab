@@ -16,7 +16,12 @@ def main() -> None:
     unexpected = sorted(development_tools & installed.keys())
     if unexpected:
         raise RuntimeError(f"development tools in production environment: {unexpected}")
-    for module in ("app.main", "fel_workers.__main__", "fel_workers.extraction.handler"):
+    for module in (
+        "fel_mcp.contracts",
+        "app.main",
+        "fel_workers.__main__",
+        "fel_workers.extraction.handler",
+    ):
         importlib.import_module(module)
     print(json.dumps(installed, sort_keys=True))
 

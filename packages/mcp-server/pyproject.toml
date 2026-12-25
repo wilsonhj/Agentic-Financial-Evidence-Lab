@@ -1,0 +1,15 @@
+[project]
+name = "fel-mcp"
+version = "0.0.0"
+description = "Read-only MCP access to public Financial Evidence Lab evidence"
+requires-python = ">=3.11"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["fel_mcp*"]
+
+[tool.setuptools.package-data]
+fel_mcp = ["schemas.json"]
