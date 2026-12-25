@@ -27,6 +27,17 @@ def test_canonical_files_bound_reads_to_store(tmp_path):
     for key in ("link", "../outside", "missing", str(private)):
         with pytest.raises(LookupError):
             files.read(key, 4)
+    root.rename(tmp_path / "unmounted")
+    with pytest.raises(OSError):
+        files.read("span", 3)  # an outage, not one missing object
+
+
+ISSUER = {
+    "entity_id": "04123235-b283-51ee-9040-0ebb8e2176ad",
+    "name": "Issuer",
+    "cik": "0000000001",
+    "ticker": "T",
+}
 
 
 @pytest.fixture
@@ -36,14 +47,13 @@ def backend_env(tmp_path, monkeypatch):
         runtime, "import_module", lambda name: SimpleNamespace(EvidenceService=factory)
     )
     cohort = tmp_path / "cohort.json"
-    cohort.write_text(
-        json.dumps([{"entity_id": "id", "name": "Issuer", "cik": "0000000001", "ticker": "T"}])
-    )
+    cohort.write_text(json.dumps([ISSUER]))
     monkeypatch.setenv("FEL_MCP_COHORT_FILE", str(cohort))
     monkeypatch.setenv("FEL_MCP_CURSOR_KEY", "ab" * 32)
     monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
     monkeypatch.setenv("FEL_MCP_DATABASE_URL", "postgresql://localhost/public")
     monkeypatch.setenv("FEL_MCP_RPM", "12")
+    monkeypatch.setenv("FEL_MCP_PER_IP_RPM", "3")
     monkeypatch.setenv("FEL_MCP_HOSTS", "localhost")
     return factory
 
@@ -53,7 +63,11 @@ def test_dedicated_pool_and_idle_session(backend_env, monkeypatch):
     monkeypatch.setattr(runtime, "ConnectionPool", pool)
     backend = runtime.Backend()
     assert pool.call_args.args == ("postgresql://localhost/public",)
-    assert pool.call_args.kwargs["kwargs"]["autocommit"] is True
+    options = pool.call_args.kwargs["kwargs"]
+    assert options["autocommit"] is True
+    assert "default_transaction_read_only=on" in options["options"]
+    assert "statement_timeout=2000" in options["options"]
+    assert pool.call_args.kwargs["check"] is pool.check_connection
     deadline = monotonic() + 10
     conn = pool.return_value.connection.return_value.__enter__.return_value
     conn.info.transaction_status = psycopg.pq.TransactionStatus.INTRANS
@@ -65,21 +79,78 @@ def test_dedicated_pool_and_idle_session(backend_env, monkeypatch):
         assert service is backend_env.return_value
         assert isinstance(builder, i.VerificationReportBuilder)
     connection, companies, store, cursors = backend_env.call_args.args
-    assert connection is conn and companies["id"].ticker == "T"
+    assert connection is conn and companies[ISSUER["entity_id"]].ticker == "T"
     assert isinstance(cursors, CursorCodec) and isinstance(store, runtime.CanonicalFiles)
     assert backend_env.call_args.kwargs == {"deadline": deadline}
+    # Leave time to answer when the database is down.
+    assert pool.return_value.connection.call_args.kwargs["timeout"] <= 2
 
 
 @pytest.mark.anyio
 async def test_stdio_opens_its_own_runtime(backend_env, monkeypatch):
     seen = []
 
+    pool = MagicMock()
+    monkeypatch.setattr(runtime, "ConnectionPool", pool)
+    monkeypatch.delenv("FEL_MCP_PER_IP_RPM")  # one local client; the global budget is enough
+
     async def run(adapter, *, admission):
+        pool.return_value.__enter__.assert_called_once()
         seen.append(adapter.tools)
 
     monkeypatch.setattr(runtime, "run_stdio", run)
     await runtime.stdio()
     assert len(seen[0]) == 8
+    pool.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_http_app_owns_the_pool_for_its_lifetime(backend_env, monkeypatch):
+    pool = MagicMock()
+    monkeypatch.setattr(runtime, "ConnectionPool", pool)
+    app = runtime.http_app()
+    pool.return_value.__enter__.assert_not_called()
+    async with app.router.lifespan_context(app):
+        pool.return_value.__enter__.assert_called_once()
+        pool.return_value.__exit__.assert_not_called()
+    pool.return_value.__exit__.assert_called_once()
+
+
+def test_http_needs_a_client_budget_below_the_server_budget(backend_env, monkeypatch):
+    create = Mock(wraps=runtime.create_app)
+    monkeypatch.setattr(runtime, "create_app", create)
+    monkeypatch.setenv("FEL_MCP_HOSTS", " a.test, b.test ,")
+    monkeypatch.setenv("FEL_MCP_ORIGINS", "https://a.test, https://b.test")
+    runtime.http_app()
+    options = create.call_args.kwargs
+    assert options["admission"]._peer_rpm == 3
+    assert options["allowed_hosts"] == ["a.test", "b.test"]
+    assert options["allowed_origins"] == ["https://a.test", "https://b.test"]
+    monkeypatch.setenv("FEL_MCP_PER_IP_RPM", "12")
+    with pytest.raises(ValueError, match="FEL_MCP_PER_IP_RPM"):
+        runtime.http_app()
+    monkeypatch.delenv("FEL_MCP_PER_IP_RPM")
+    with pytest.raises(KeyError, match="FEL_MCP_PER_IP_RPM"):
+        runtime.http_app()
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [ISSUER | {"entity_id": "id"}],
+        [ISSUER | {"entity_id": ISSUER["entity_id"].upper()}],  # never equals a database ID
+        [ISSUER | {"cik": 1}],
+        [ISSUER | {"cik": "1"}],
+        [ISSUER | {"name": ""}],
+        [{"entity_id": ISSUER["entity_id"]}],
+        [ISSUER, ISSUER],
+        [ISSUER, ISSUER | {"entity_id": "5757c2fe-4e12-5666-b964-2ee544512fd0"}],
+    ],
+)
+def test_a_bad_cohort_row_stops_startup_and_is_named(backend_env, tmp_path, rows):
+    (tmp_path / "cohort.json").write_text(json.dumps(rows))
+    with pytest.raises(ValueError, match=f"cohort row {len(rows)}"):
+        runtime.Backend()
 
 
 def test_no_empty_cohort_or_weak_signing_key(backend_env, monkeypatch, tmp_path):

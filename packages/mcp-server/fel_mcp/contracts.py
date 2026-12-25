@@ -13,24 +13,32 @@ SCHEMAS: dict[str, dict[str, Any]] = json.loads(
 )
 _BY_ID = {schema["$id"]: schema for schema in SCHEMAS.values()}
 
+_NEXT_PAGE = (
+    "Long results are paged. A next_cursor is valid for the same arguments with the "
+    "effective_as_of (as as_of) and corpus_version_id of the evidence_context."
+)
 _DESCRIPTIONS = {
     "resolve_company": (
         "Resolve company",
         "Find issuers by name, ticker or CIK with visible filing coverage.",
     ),
-    "list_filings": ("List filings", "List a company's visible SEC filings and publication times."),
+    "list_filings": (
+        "List filings",
+        "List a company's visible SEC filings and publication times. " + _NEXT_PAGE,
+    ),
     "search_filings": (
         "Search filings",
         "Rank passages, facts and tables with citations and retrieval scores.",
     ),
     "read_filing": (
         "Read filing",
-        "Read a bounded filing section with its outline and cited spans.",
+        "Read a bounded filing section with its outline and cited spans. " + _NEXT_PAGE,
     ),
     "get_citation": ("Get citation", "Retrieve a visible source span and verify its text hash."),
     "get_financial_facts": (
         "Get financial facts",
-        "List reported financial facts with exact values, periods, units and citations.",
+        "List reported financial facts with exact values, periods, units and citations. "
+        + _NEXT_PAGE,
     ),
     "verify_claim": (
         "Verify claim",

@@ -1,7 +1,9 @@
 """Exercise the actual SDK against all eight frozen input/output pairs."""
 
 import json
+import logging
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -11,7 +13,7 @@ import pytest
 from mcp import Client, types
 from pydantic import TypeAdapter
 
-from fel_mcp.adapter import Adapter
+from fel_mcp.adapter import MAX_OUTPUT_BYTES, Adapter
 from fel_mcp.admission import Admission
 from fel_mcp.transport import create_server
 from fel_retrieval.evidence import interfaces as i
@@ -92,6 +94,8 @@ async def test_every_tool_over_sdk(service):
         ("verify_claim", {"claim": "x" * 2001}),
         ("verify_claim", {"numeric": dict(fixture("verify_claim")["numeric"], value="1" * 35)}),
         ("get_financial_facts", {"period": "2024-02-30"}),
+        ("resolve_company", {"query": "secret \ud800"}),
+        ("verify_claim", {"claim": "secret \udfff"}),
     ],
 )
 def test_invalid_before_open(service, name, updates):
@@ -128,15 +132,74 @@ def test_links_bind_cutoff_and_corpus_and_reuse_guard(service):
         service.open.assert_not_called()
 
 
-def test_request_wide_output_limit(service):
-    from dataclasses import replace
-
-    result = service.get_citation.return_value
-    service.get_citation.return_value = replace(
-        result, citation=replace(result.citation, text="資料" * 3000)
+def _size(reply):
+    # A client shows the model the text or the structured copy, never both.
+    text, *links = reply.content
+    return len(text.text.encode()) + sum(
+        len(link.model_dump_json(by_alias=True, exclude_none=True).encode()) for link in links
     )
-    with pytest.raises(i.EvidenceReadError, match="output"):
+
+
+def test_output_limit_counts_one_copy_of_the_evidence_and_its_links(service, caplog):
+    api, args = adapter(service), fixture("get_citation")
+    result = service.get_citation.return_value
+
+    def text(value):
+        citation = replace(result.citation, text=value)
+        service.get_citation.return_value = replace(result, citation=citation)
+
+    text("")
+    spare = MAX_OUTPUT_BYTES - _size(api.call("get_citation", args, 100))
+    text("x" * spare)
+    reply = api.call("get_citation", args, 100)
+    assert _size(reply) == MAX_OUTPUT_BYTES
+    link = next(b.uri for b in reply.content[1:] if b.uri.startswith("fel://spans/"))
+    api.read(link, 100)
+    text("")
+    with pytest.raises(i.EvidenceReadError):
+        api.read(" " * MAX_OUTPUT_BYTES + link, 100)  # the reply repeats the caller's URI
+    text("x" * (spare + 1))
+    with caplog.at_level(logging.WARNING), pytest.raises(i.EvidenceReadError) as error:
+        api.call("get_citation", args, 100)
+    assert (error.value.code, error.value.field) == ("invalid_input", "span_id")
+    assert "get_citation" in caplog.text and str(MAX_OUTPUT_BYTES + 1) in caplog.text
+    span = {"document_version_id": args["corpus_version_id"], "start_char": 0, "end_char": 9}
+    pins = {key: args[key] for key in ("as_of", "corpus_version_id") if key in args}
+    with pytest.raises(i.EvidenceReadError, match="end_char"):
+        api.call("get_citation", span | pins, 100)
+    text("資料" * MAX_OUTPUT_BYTES)
+    with pytest.raises(i.EvidenceReadError, match="span_id"):
+        api.read(link, 100)
+
+
+@pytest.mark.parametrize(
+    "name,field",
+    [
+        ("search_filings", "top_k"),
+        ("list_filings", "limit"),
+        ("get_financial_facts", "limit"),
+        ("read_filing", "section"),
+        ("verify_claim", "citations"),
+        ("resolve_company", "query"),
+    ],
+)
+def test_an_oversized_result_names_the_argument_to_reduce(service, monkeypatch, name, field):
+    monkeypatch.setattr("fel_mcp.adapter.MAX_OUTPUT_BYTES", 10)
+    with pytest.raises(i.EvidenceReadError) as error:
+        adapter(service).call(name, fixture(name), 100)
+    assert error.value.field == field
+    assert error.value.recovery != "Correct the named field and send the request again."
+
+
+def test_output_that_breaks_the_contract_is_logged_without_its_text(service, caplog):
+    result = service.get_citation.return_value
+    citation = replace(result.citation, text_hash="private text")
+    service.get_citation.return_value = replace(result, citation=citation)
+    with caplog.at_level(logging.ERROR), pytest.raises(i.EvidenceReadError) as error:
         adapter(service).call("get_citation", fixture("get_citation"), 100)
+    assert error.value.code == "integrity_error"
+    assert "get_citation" in caplog.text and "text_hash" in caplog.text
+    assert "private text" not in caplog.text
 
 
 def test_invalid_request_names_constraint_not_private_input(service):

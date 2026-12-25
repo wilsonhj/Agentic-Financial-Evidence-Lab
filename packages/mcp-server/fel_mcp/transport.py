@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from time import monotonic
 from typing import Any, Protocol
 
@@ -18,6 +21,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from fel_mcp.admission import Admission
 from fel_retrieval.evidence.interfaces import EvidenceReadError
+
+_LOG = logging.getLogger(__name__)
 
 
 class _Adapter(Protocol):
@@ -49,6 +54,30 @@ def _error(exc: EvidenceReadError) -> dict[str, Any]:
     elif exc.code == "deadline_exceeded":
         detail["retry_after_seconds"] = 1
     return {"error": detail}
+
+
+@contextmanager
+def _logged(name: str) -> Iterator[dict[str, Any]]:
+    """One line per call: name, status, latency and pins (§8). Never the arguments."""
+    began = monotonic()
+    status = "cancelled"
+    pins: dict[str, Any] = {}
+    try:
+        yield pins
+        status = "ok"
+    except EvidenceReadError as exc:
+        status = exc.code
+        raise
+    finally:
+        _LOG.info(
+            "mcp %s %s in %d ms, as_of=%s corpus=%s index=%s",
+            name,
+            status,
+            (monotonic() - began) * 1000,
+            pins.get("effective_as_of"),
+            pins.get("corpus_version_id"),
+            pins.get("index_version_id"),
+        )
 
 
 def _peer(ctx: ServerRequestContext) -> tuple[str, float | None]:
@@ -85,11 +114,14 @@ def create_server(adapter: _Adapter, *, admission: Admission) -> Server:
             raise MCPError(types.INVALID_PARAMS, "Unknown tool.")
         ip, started_at = _peer(ctx)
         try:
-            return await admission.run(
-                ip,
-                lambda deadline: adapter.call(params.name, params.arguments or {}, deadline),
-                started_at=started_at,
-            )
+            with _logged(params.name) as pins:
+                result = await admission.run(
+                    ip,
+                    lambda deadline: adapter.call(params.name, params.arguments or {}, deadline),
+                    started_at=started_at,
+                )
+                pins.update((result.structured_content or {}).get("evidence_context", {}))
+            return result
         except EvidenceReadError as exc:
             body = _error(exc)
             return types.CallToolResult(
@@ -103,9 +135,14 @@ def create_server(adapter: _Adapter, *, admission: Admission) -> Server:
     ) -> types.ReadResourceResult:
         ip, started_at = _peer(ctx)
         try:
-            return await admission.run(
-                ip, lambda deadline: adapter.read(params.uri, deadline), started_at=started_at
-            )
+            with _logged("resources/read") as pins:
+                result = await admission.run(
+                    ip, lambda deadline: adapter.read(params.uri, deadline), started_at=started_at
+                )
+                body = result.contents[0]
+                if isinstance(body, types.TextResourceContents):
+                    pins.update(json.loads(body.text).get("evidence_context", {}))
+            return result
         except EvidenceReadError as exc:
             # ReadResourceResult has no isError flag. Preserve the envelope in error.data.
             codes = {"invalid_input": types.INVALID_PARAMS, "not_found": -32002}
@@ -154,6 +191,11 @@ class _RequestGuard:
                 origins and not _allowed(origins[0], self.security.allowed_origins)
             ):
                 return await Response(status_code=403)(scope, receive, send)
+            # A stateless server has no messages to push. An idle GET stream would hold a
+            # connection outside every §7.4 budget.
+            if scope["method"] != "POST":
+                refusal = Response(status_code=405, headers={"Allow": "POST"})
+                return await refusal(scope, receive, send)
 
         # SDK 2.3's legacy envelope errors include Pydantic's input_value. Scrub only
         # these pre-dispatch JSON responses, leaving protocol codes and IDs intact.

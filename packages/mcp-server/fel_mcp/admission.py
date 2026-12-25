@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections import Counter
 from collections.abc import Callable
@@ -14,7 +15,10 @@ import anyio
 
 from fel_retrieval.evidence.interfaces import EvidenceReadError
 
+_LOG = logging.getLogger(__name__)
 _T = TypeVar("_T")
+# Threads beyond the in-flight ceiling, so an excess call still gets a quick refusal.
+_SPARE_THREADS = 8
 
 
 @dataclass
@@ -66,6 +70,8 @@ class Admission:
         self._peer_rpm = per_ip_rpm or rpm
         self._peers: dict[str, _Bucket] = {}
         self._sweep = self._global.updated
+        # Own threads: a stalled read must not use up those of the host API's own routes.
+        self._threads = anyio.CapacityLimiter(max_in_flight + _SPARE_THREADS)
 
     def _acquire(self, ip: str) -> None:
         with self._lock:
@@ -110,6 +116,14 @@ class Admission:
                 if monotonic() >= deadline:
                     raise _expired()
                 return work(deadline)
+            except EvidenceReadError:
+                raise
+            except Exception as error:
+                # Log here, so a failure after the caller gave up is still seen. Log the
+                # type only: a driver message may hold SQL, request values or credentials.
+                state = getattr(error, "sqlstate", None)
+                _LOG.error("mcp read failed: %s (sqlstate %s)", type(error).__name__, state)
+                raise
             finally:
                 with self._lock:
                     self._active[ip] -= 1
@@ -118,7 +132,9 @@ class Admission:
 
         try:
             with anyio.fail_after(deadline - monotonic()):
-                result = await anyio.to_thread.run_sync(execute, abandon_on_cancel=True)
+                result = await anyio.to_thread.run_sync(
+                    execute, abandon_on_cancel=True, limiter=self._threads
+                )
             if monotonic() >= deadline:
                 raise _expired()
             return result

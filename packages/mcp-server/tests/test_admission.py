@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from time import monotonic
 
+import anyio
 import pytest
 
 from fel_mcp import admission
@@ -89,3 +91,50 @@ async def test_cannot_disable_the_budget_or_raise_contract_limits() -> None:
         Admission(rpm=1, per_ip=5)
     with pytest.raises(ValueError):
         Admission(rpm=1, max_in_flight=17)
+
+
+async def test_unexpected_failures_are_logged_by_type_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class DriverError(Exception):
+        sqlstate = "57P01"
+
+    def fail(_: float) -> None:
+        raise DriverError("password=private")
+
+    with caplog.at_level(logging.ERROR), pytest.raises(EvidenceReadError) as error:
+        await Admission(rpm=1).run("a", fail)
+    assert error.value.code == "unavailable"
+    assert "DriverError" in caplog.text and "57P01" in caplog.text
+    assert "private" not in caplog.text
+
+
+async def test_blocked_reads_leave_the_shared_thread_pool_free() -> None:
+    gate = Admission(rpm=100, max_in_flight=16)
+    release = threading.Event()
+    shared = anyio.to_thread.current_default_thread_limiter()
+    try:
+        async with anyio.create_task_group() as group:
+            for n in range(16):
+                group.start_soon(gate.run, str(n // 4), lambda _: release.wait(5))
+            with anyio.fail_after(4):
+                while sum(gate._active.values()) < 16:
+                    await anyio.sleep(0.01)
+            assert shared.borrowed_tokens == 0
+            with pytest.raises(EvidenceReadError) as error:
+                await gate.run("other", lambda _: pytest.fail("replica is busy"))
+            assert error.value.code == "overloaded"
+            release.set()
+    finally:
+        release.set()
+
+
+async def test_idle_peers_are_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr(admission, "monotonic", lambda: now)
+    gate = Admission(rpm=100, per_ip_rpm=1)
+    for n in range(20):
+        await gate.run(str(n), lambda _: None)
+    now = 61.0
+    await gate.run("new", lambda _: None)
+    assert set(gate._peers) == {"new"}

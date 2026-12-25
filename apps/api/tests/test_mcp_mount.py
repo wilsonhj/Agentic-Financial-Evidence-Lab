@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -31,6 +33,7 @@ def test_mcp_mount_is_explicit(monkeypatch, flag):
     backend = MagicMock()
     monkeypatch.setattr(runtime, "Backend", lambda: backend)
     monkeypatch.setenv("FEL_MCP_RPM", "30")
+    monkeypatch.setenv("FEL_MCP_PER_IP_RPM", "10")
     monkeypatch.setenv("FEL_MCP_HOSTS", "testserver")
     app = _load_app()
     assert "/mcp" not in app.openapi()["paths"]
@@ -59,3 +62,47 @@ def test_mcp_mount_is_explicit(monkeypatch, flag):
         else:
             assert response.status_code == 404
         backend.session.assert_not_called()
+
+
+@pytest.mark.skipif(not os.environ.get("TEST_DATABASE_URL"), reason="needs PostgreSQL")
+def test_a_mounted_call_reaches_the_database(monkeypatch, tmp_path):
+    pytest.importorskip("fel_retrieval.evidence.service")  # the reader from #395
+    cohort = [
+        {
+            "entity_id": "04123235-b283-51ee-9040-0ebb8e2176ad",
+            "cik": "0000000001",
+            "ticker": "T",
+            "name": "Issuer",
+        }
+    ]
+    (tmp_path / "cohort.json").write_text(json.dumps(cohort))
+    for name, value in {
+        "FEL_MCP_ENABLED": "1",
+        "FEL_MCP_DATABASE_URL": os.environ["TEST_DATABASE_URL"],
+        "FEL_MCP_COHORT_FILE": str(tmp_path / "cohort.json"),
+        "FEL_MCP_CURSOR_KEY": "ab" * 32,
+        "FEL_STORAGE_DIR": str(tmp_path),
+        "FEL_MCP_RPM": "30",
+        "FEL_MCP_PER_IP_RPM": "10",
+        "FEL_MCP_HOSTS": "testserver",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("FEL_DATABASE_URL", raising=False)
+    # Only a query against the real pool can say that this pin does not exist.
+    arguments = {"corpus_version_id": "00000000-0000-4000-8000-000000000000"}
+    with TestClient(_load_app()) as client:
+        response = client.post(
+            "/mcp",
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-11-25",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "get_corpus_status", "arguments": arguments},
+            },
+        )
+    error = response.json()["result"]["structuredContent"]["error"]
+    assert (error["code"], error["field"]) == ("pin_unavailable", "corpus_version_id")

@@ -28,6 +28,7 @@ from fel_retrieval.evidence.limits import invalid_input
 pytestmark = pytest.mark.anyio
 URL = "https://host.test/mcp"
 URIS = ("fel://filings/A", "fel://spans/B")
+PINS = {"effective_as_of": "2024-03-07T00:00:00Z", "corpus_version_id": "corpus-pin"}
 
 
 class Stub:
@@ -275,3 +276,49 @@ async def test_resource_in_progress_sheds_tool_call_before_lookup() -> None:
             assert stub.calls == 1
         finally:
             release.set()
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE", "PUT"])
+async def test_only_post_is_served(method: str) -> None:
+    # A stateless server never pushes messages. An open GET stream would hold a
+    # connection for as long as the client likes, outside every budget.
+    app = _app(Stub(), Admission(rpm=1))
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app)) as http,
+    ):
+        with anyio.fail_after(2):
+            response = await http.request(method, URL, headers={"Accept": "text/event-stream"})
+        assert response.status_code == 405 and response.headers["allow"] == "POST"
+        refused = await http.request(method, URL, headers={"Host": "evil.test"})
+        assert refused.status_code == 421
+
+
+async def test_each_call_is_logged_without_its_arguments(caplog: pytest.LogCaptureFixture) -> None:
+    class Pinned(Stub):
+        def call(
+            self, name: str, arguments: dict[str, Any], deadline: float
+        ) -> types.CallToolResult:
+            self._check(deadline)
+            return types.CallToolResult(content=[], structured_content={"evidence_context": PINS})
+
+        def read(self, uri: str, deadline: float) -> types.ReadResourceResult:
+            self._check(deadline)
+            text = json.dumps({"evidence_context": PINS})
+            return types.ReadResourceResult(
+                contents=[types.TextResourceContents(uri=uri, text=text)]
+            )
+
+    stub = Pinned()
+    caplog.set_level(logging.INFO, logger="fel_mcp")
+    async with Client(create_server(stub, admission=Admission(rpm=60))) as client:
+        await client.call_tool("get_citation", {"query": "private prompt"})
+        await client.read_resource(URIS[0])
+        stub.error = EvidenceReadError.not_found()
+        await client.call_tool("get_citation", {"query": "private prompt"})
+    lines = [r.getMessage() for r in caplog.records if r.name == "fel_mcp.transport"]
+    assert len(lines) == 3
+    assert "get_citation ok" in lines[0] and "corpus-pin" in lines[0]
+    assert "resources/read ok" in lines[1] and "corpus-pin" in lines[1]
+    assert "get_citation not_found" in lines[2]
+    assert "private prompt" not in caplog.text and URIS[0] not in caplog.text
