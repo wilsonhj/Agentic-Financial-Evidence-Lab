@@ -70,7 +70,7 @@ def test_read_heading_selects_first_ordinal_and_freezes_section(
     assert first.document.document_version_id == filing.document_version_id
     assert first.evidence_context == replace(
         context,
-        filters=replace(context.filters, section=section),
+        filters=replace(context.filters, document_id=filing.document_id, section=section),
         parser_version="p/1",
         document_version_id=filing.document_version_id,
     )
@@ -80,6 +80,14 @@ def test_read_heading_selects_first_ordinal_and_freezes_section(
     assert second == service.read_filing(
         replace(request, cursor=first.next_cursor, section=section), context
     )
+    # Tool input by document ID and a resource lookup by accession address
+    # the same page, including its frozen filters and signed position.
+    by_id = i.ReadFilingRequest(document_id=filing.document_id, section=section)
+    id_context = replace(
+        context, filters=i.ContextFilters(document_id=filing.document_id, section=section)
+    )
+    assert first == service.read_filing(by_id, id_context)
+    assert second == service.read_filing(replace(by_id, cursor=first.next_cursor), id_context)
     assert second.evidence_context == first.evidence_context
     assert second.chunk.start_char == first.chunk.end_char
     assert second.outline is None
@@ -167,3 +175,92 @@ def test_coverage_tracks_publication_but_inventory_is_live(
     retained = {row.id for row in live.retained_corpus_versions}
     assert draft not in retained and filing.corpus_version_id in retained
     assert service.corpus_coverage(context) == coverage
+
+
+def test_deadline_between_queries_prevents_further_database_work(
+    fake_conn: Any, evidence_helpers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fel_retrieval.evidence import citations
+
+    now = 1.0
+    conn = fake_conn()
+    execute = conn.execute
+
+    def charge(query: str, params: Any = None) -> Any:
+        nonlocal now
+        if "FROM corpus_versions" in query:
+            now = 3.0
+        return execute(query, params)
+
+    monkeypatch.setattr(conn, "execute", charge)
+    monkeypatch.setattr(citations, "monotonic", lambda: now)
+    reader = EvidenceService(conn, {}, evidence_helpers.MemoryTexts({}), CURSORS, deadline=2.0)
+    with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "deadline_exceeded"):
+        reader.live_status(NOW)
+    assert not any("FROM retrieval_index_versions" in q for q in conn.sql)
+
+
+def test_coincident_span_starts_paginate_without_dropping_text_or_citations(
+    pg_conn: Any,
+    filing: Any,
+    service: EvidenceService,
+    context: i.EvidenceContext,
+    evidence_helpers: Any,
+) -> None:
+    from fel_retrieval.hashing import content_sha256
+
+    expected = set(filing.span_ids)
+    for end in range(1, 10):
+        span = str(uuid.uuid4())
+        expected.add(span)
+        pg_conn.execute(
+            "INSERT INTO source_spans (id, document_version_id, section_id, start_char,"
+            " end_char, text_hash) SELECT %s, document_version_id, id, 0, %s, %s FROM sections "
+            "WHERE document_version_id = %s",
+            (span, end, content_sha256("x" * end), filing.document_version_id),
+        )
+    seen = []
+    text = ""
+    cursor = None
+    for _ in range(len(expected)):
+        page = service.read_filing(
+            i.ReadFilingRequest(document_id=filing.document_id, cursor=cursor), context
+        )
+        assert len(page.spans) <= 3
+        seen.extend(c.span_id for c in page.spans)
+        assert page.chunk.start_char == len(text)
+        text += page.chunk.text
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert text == evidence_helpers.CANONICAL_TEXT
+    assert len(seen) == len(set(seen)) and set(seen) == expected
+
+
+def test_default_read_skips_the_parsers_empty_leading_section(
+    pg_conn: Any,
+    filing: Any,
+    service: EvidenceService,
+    context: i.EvidenceContext,
+    evidence_helpers: Any,
+) -> None:
+    pg_conn.execute(
+        "UPDATE sections SET ord = 1 WHERE document_version_id = %s",
+        (filing.document_version_id,),
+    )
+    root = str(uuid.uuid4())
+    pg_conn.execute(
+        "INSERT INTO sections (id, document_version_id, heading, heading_path, ord, "
+        "start_char, end_char) VALUES (%s, %s, '(document)', %s, 0, 0, 0)",
+        (root, filing.document_version_id, ["(document)"]),
+    )
+    request = i.ReadFilingRequest(accession=filing.accession)
+    page = service.read_filing(request, context)
+    assert page.outline is not None and page.outline[0].section_id == root
+    assert page.chunk.text == evidence_helpers.CANONICAL_TEXT
+    assert len(page.spans) == 3
+    for explicit in (root, ("(document)",)):
+        assert (
+            service.read_filing(replace(request, section=explicit), context).section.section_id
+            == root
+        )

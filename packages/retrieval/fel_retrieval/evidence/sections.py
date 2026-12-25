@@ -27,7 +27,7 @@ from fel_retrieval.evidence.visibility import (
 from fel_retrieval.index_build import DBConnection
 
 _CHARS: Final = 2_000
-_SPANS: Final = 8
+_SPANS: Final = 3  # leave space for the outline, links and the MCP text copy
 _DOCUMENT: Final = " ".join(
     [
         "SELECT",
@@ -43,7 +43,9 @@ _SECTION: Final = """
     WHERE document_version_id = %(version)s
       AND (%(section)s::uuid IS NULL OR id = %(section)s)
       AND (%(path)s::text[] IS NULL OR heading_path = %(path)s)
-    ORDER BY ord LIMIT 1
+    -- A parsed document may have an empty root before the first heading.
+    -- Only a default read skips it. Explicit paths keep their lowest ordinal.
+    ORDER BY (%(path)s::text[] IS NULL AND end_char = start_char), ord LIMIT 1
 """
 # Each span belongs to the page containing its start, even if a nested
 # inline fact or a paragraph extends across the boundary. Never clip a hash.
@@ -110,7 +112,7 @@ def read_filing(
             context,
             document_version_id=str(version),
             parser_version=parser,
-            filters=replace(context.filters, section=section.section_id),
+            filters=replace(context.filters, document_id=str(document), section=section.section_id),
         )
         scope = {"tool": "read_filing"}
         outline = None

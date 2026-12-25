@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC
-from decimal import DecimalException
+from decimal import Decimal, DecimalException
 from typing import Any, Final
 
 from fel_retrieval.evidence import interfaces as i
@@ -36,6 +36,10 @@ from fel_retrieval.verification_report import EvidenceFact, SpanEvidence
 _TUPLE: Final = (
     "f.value, f.unit, f.scale, f.period_type, f.period_instant, f.period_start, f.period_end"
 )
+_PERIOD_KEY: Final = (
+    "CASE WHEN f.period_type = 'instant' THEN to_char(f.period_instant, 'YYYY-MM-DD') "
+    "ELSE to_char(f.period_start, 'YYYY-MM-DD') || '/' || to_char(f.period_end, 'YYYY-MM-DD') END"
+)
 # Page filters restrict the facts returned, never their lineage. Both ends of
 # a link must be in the same issuer's visible, pinned, filing-native fact set.
 _PAGE: Final = " ".join(
@@ -53,9 +57,9 @@ _PAGE: Final = " ".join(
         "FROM visible v JOIN financial_facts f ON f.id = v.id",
         "LEFT JOIN visible dup ON dup.id = f.duplicate_of",
         "WHERE (%(concept)s::text IS NULL OR f.concept = %(concept)s)",
-        "AND (%(period)s::text IS NULL OR %(period)s = CASE WHEN f.period_type = 'instant'",
-        "THEN to_char(f.period_instant, 'YYYY-MM-DD') ELSE",
-        "to_char(f.period_start, 'YYYY-MM-DD') || '/' || to_char(f.period_end, 'YYYY-MM-DD') END)",
+        "AND (%(period)s::text IS NULL OR %(period)s =",
+        _PERIOD_KEY,
+        ")",
         "AND (%(after)s::uuid IS NULL OR (v.public_at, v.id) <",
         "(%(public)s::timestamptz, %(after)s::uuid))",
         "ORDER BY v.public_at DESC, v.id DESC LIMIT %(take)s",
@@ -77,7 +81,12 @@ def _served(row: tuple[Any, ...]) -> tuple[i.FactPeriod, EvidenceFact]:
         value, scale = i.serve_fact_scale(row[0], row[2])
     except (ValueError, DecimalException):
         raise _integrity_error("invalid stored period or scale", "financial fact") from None
-    return period, EvidenceFact(value, row[1], i.period_key(period), scale)
+    # Enforce the verifier input schema on the *served* tuple. A rescale
+    # can add digits, and rounding to fit would change the evidence.
+    unit = row[1]
+    if len(Decimal(value).as_tuple().digits) > 34 or not unit.strip() or len(unit) > 64:
+        raise _integrity_error("numeric tuple cannot be verified exactly", "financial fact")
+    return period, EvidenceFact(value, unit, i.period_key(period), scale)
 
 
 def get_facts(

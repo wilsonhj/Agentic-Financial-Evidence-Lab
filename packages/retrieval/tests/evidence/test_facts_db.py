@@ -150,3 +150,48 @@ def test_multi_document_fact_reads_share_one_budget(pg_conn: Any, seed: Any) -> 
     with pytest.raises(i.EvidenceReadError, check=lambda e: e.field == "canonical_text_bytes"):
         service.get_facts(i.FactsRequest("TST", 2), context)
     assert store.reads == 2
+
+
+def test_unserved_issuer_cannot_be_resolved_for_any_reference(seed: Any, pg_conn: Any) -> None:
+    _, context, store, filing, _ = seed
+    service = EvidenceService(pg_conn, {}, store, CURSORS)
+    ref = i.SpanIdRef(filing.span_ids[0])
+    assert service.resolve_span(ref, context) is None
+    assert service.corpus_coverage(context).coverage.issuers == ()
+    for read in (
+        lambda: service.get_citation(ref, context),
+        lambda: service.read_filing(i.ReadFilingRequest(accession=filing.accession), context),
+        lambda: service.get_facts(i.FactsRequest(filing.company.entity_id, 1), context),
+    ):
+        with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "not_found"):
+            read()
+    assert store.reads == 0
+
+
+@pytest.mark.parametrize(
+    ("value", "scale", "unit"),
+    [("1" * 35, 0, "USD"), ("1" * 34, 2, "USD"), ("1", 3, " "), ("1", 6, "x" * 65)],
+)
+def test_no_served_tuple_can_exceed_the_numeric_verifier_input_contract(
+    seed: Any, pg_conn: Any, value: str, scale: int, unit: str
+) -> None:
+    service, context, _, filing, _ = seed
+    fact_id = _fact(pg_conn, filing)
+    pg_conn.execute(
+        "UPDATE financial_facts SET value = %s, scale = %s, unit = %s WHERE id = %s",
+        (value, scale, unit, fact_id),
+    )
+    with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "integrity_error"):
+        service.get_facts(i.FactsRequest("TST", 1), context)
+
+
+def test_numeric_boundary_is_served_exactly(seed: Any, pg_conn: Any) -> None:
+    service, context, _, filing, _ = seed
+    fact_id = _fact(pg_conn, filing)
+    value = "-0." + "0" * 4 + "1" * 34
+    pg_conn.execute(
+        "UPDATE financial_facts SET value = %s, scale = 0, unit = %s WHERE id = %s",
+        (value, "x" * 64, fact_id),
+    )
+    (fact,) = service.get_facts(i.FactsRequest("TST", 1), context).facts
+    assert fact.value == value and fact.unit == "x" * 64

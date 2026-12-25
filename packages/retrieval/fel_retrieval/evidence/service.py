@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from time import monotonic
-from typing import Final
+from typing import Any, Final
 
 from fel_retrieval.evidence import facts, filings
 from fel_retrieval.evidence import interfaces as i
@@ -25,7 +26,7 @@ from fel_retrieval.evidence.visibility import (
     public_read_session,
     visibility_params,
 )
-from fel_retrieval.index_build import DBConnection
+from fel_retrieval.index_build import DBConnection, _Cursor
 from fel_retrieval.verification_report import SpanEvidence
 
 _COVERAGE: Final = " ".join(
@@ -48,7 +49,29 @@ _LIMITATIONS: Final = (
         "intraday_dissemination_delay_assumed_zero",
         "Intraday dissemination is assumed to occur at acceptance.",
     ),
+    i.Limitation(
+        "unanchored_table_rows_excluded",
+        "The table lane excludes rows without a verified source span, including raw cell arrays.",
+    ),
 )
+
+
+class _DeadlineConnection:
+    """Do not start another statement once the request's cumulative budget is spent."""
+
+    def __init__(self, conn: DBConnection, deadline: float) -> None:
+        self._conn = conn
+        self._deadline = deadline
+
+    def transaction(self) -> AbstractContextManager[Any]:
+        _remaining(self._deadline)
+        return self._conn.transaction()
+
+    def execute(self, query: str, params: Any = None) -> _Cursor:
+        _remaining(self._deadline)
+        result = self._conn.execute(query, params)
+        _remaining(self._deadline)
+        return result
 
 
 class EvidenceService:
@@ -63,39 +86,34 @@ class EvidenceService:
         *,
         deadline: float | None = None,
     ) -> None:
-        self.conn = conn
         self.companies = companies
         self.cursors = cursors
-        self.reads = CanonicalReads(
-            store, monotonic() + READ_TIMEOUT_SECONDS if deadline is None else deadline
-        )
+        if deadline is None:
+            deadline = monotonic() + READ_TIMEOUT_SECONDS
+        self.conn = _DeadlineConnection(conn, deadline)
+        self.reads = CanonicalReads(store, deadline)
 
     def resolve_context(self, request: i.ContextRequest) -> i.EvidenceContext:
-        _remaining(self.reads.deadline)
         return resolve_context(self.conn, request)
 
     def resolve_company(
         self, request: i.ResolveCompanyRequest, context: i.EvidenceContext
     ) -> i.ResolveCompanyResult:
-        _remaining(self.reads.deadline)
         return filings.resolve_company(self.conn, request, context, companies=self.companies)
 
     def list_filings(
         self, request: i.ListFilingsRequest, context: i.EvidenceContext
     ) -> i.ListFilingsResult:
-        _remaining(self.reads.deadline)
         return filings.list_filings(
             self.conn, request, context, companies=self.companies, cursors=self.cursors
         )
 
     def search(self, request: i.SearchRequest, context: i.EvidenceContext) -> i.SearchResult:
-        _remaining(self.reads.deadline)
         return search(self.conn, request, context, companies=self.companies, reads=self.reads)
 
     def read_filing(
         self, request: i.ReadFilingRequest, context: i.EvidenceContext
     ) -> i.ReadFilingResult:
-        _remaining(self.reads.deadline)
         return read_filing(
             self.conn,
             request,
@@ -115,7 +133,6 @@ class EvidenceService:
         )
 
     def get_facts(self, request: i.FactsRequest, context: i.EvidenceContext) -> i.FactsResult:
-        _remaining(self.reads.deadline)
         return facts.get_facts(
             self.conn,
             request,
@@ -126,7 +143,6 @@ class EvidenceService:
         )
 
     def resolve_span(self, ref: i.SpanRef, context: i.EvidenceContext) -> SpanEvidence | None:
-        _remaining(self.reads.deadline)
         return facts.resolve_span(
             self.conn, ref, context, companies=self.companies, reads=self.reads
         )
@@ -135,7 +151,6 @@ class EvidenceService:
         return self.corpus_coverage(context).coverage_note
 
     def corpus_coverage(self, context: i.EvidenceContext) -> i.CorpusCoverageResult:
-        _remaining(self.reads.deadline)
         params = dict(visibility_params(context), entities=list(self.companies))
         with public_read_session(self.conn):
             rows = self.conn.execute(_COVERAGE, params).fetchall()
@@ -154,7 +169,6 @@ class EvidenceService:
         return i.CorpusCoverageResult(context, note, coverage)
 
     def live_status(self, observed_at: datetime) -> i.LiveStatus:
-        _remaining(self.reads.deadline)
         with public_read_session(self.conn):
             corpora = self.conn.execute(
                 "SELECT id, status, published_at, is_active FROM corpus_versions "

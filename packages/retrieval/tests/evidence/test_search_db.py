@@ -28,7 +28,8 @@ def indexed(pg_conn: Any, evidence_helpers: Any, seed_document: Any) -> Any:
 
     def document(public: datetime | None) -> Any:
         seeded = seed_document(corpus_version_id=corpus, published_at=PUBLIC)
-        accession = f"0000000395-26-{uuid.uuid4().int % 10**6:06d}"
+        serial = uuid.uuid4().int
+        accession = f"{serial % 10**10:010d}-26-{(serial >> 40) % 10**6:06d}"
         pg_conn.execute(
             "UPDATE documents SET accession = %s, form = '10-K', accepted_at = %s, "
             "public_at = %s, public_at_basis = %s, timestamp_precision = %s WHERE id = %s",
@@ -46,7 +47,6 @@ def indexed(pg_conn: Any, evidence_helpers: Any, seed_document: Any) -> Any:
             "WHERE id = %s",
             (seeded.fact_id,),
         )
-        seeded.corpus["financial_facts"][0]["period"] = PERIOD
         store.objects["text/sha256/" + seeded.document_id] = seeded.corpus[
             "canonical_text"
         ].encode()
@@ -56,6 +56,9 @@ def indexed(pg_conn: Any, evidence_helpers: Any, seed_document: Any) -> Any:
     future = document(LATER)
     outside = document(PUBLIC)
     unknown = document(None)
+    # Keep the listed document's legacy FY2025 label. Even an explicitly
+    # wrong denormalized date on the later filing cannot override XBRL.
+    future.corpus["financial_facts"][0]["period"] = "2025-12-31"
     # A worker can also have built a dense-capable REST index. Its fallback
     # predicate admits an unknown publication at the filing date.
     spec = make_index_version_spec(
@@ -167,5 +170,48 @@ def test_dense_pin_still_filters_before_ranking_and_never_reads_hidden_text(inde
     assert store.reads == 1
     assert len(service.search(query, replace(context, effective_as_of=LATER)).results) == 8
     assert store.reads == 2
+    later = replace(context, effective_as_of=LATER)
+    assert not service.search(replace(query, periods=("2025-12-31",)), later).results
+    assert len(service.search(replace(query, periods=(PERIOD,)), later).results) == 2
     with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "pin_unavailable"):
         service.search(query, replace(context, index_version_id=str(uuid.uuid4())))
+
+
+def test_ingested_cell_arrays_cannot_be_guessed_into_table_citations(
+    indexed: Any, pg_conn: Any
+) -> None:
+    service, store, listed, _ = indexed
+    # The ingestion worker currently stores cell arrays without a source_span_id,
+    # even when their text resembles a paragraph or an inline fact.
+    pg_conn.execute(
+        "UPDATE tables_meta SET rows = %s::jsonb WHERE id = %s",
+        ('[["Cost of sales", "$40 million"]]', listed.table_id),
+    )
+    corpus = listed.corpus_version_id
+    built = build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+    assert built.item_count == 23 and built.rejection_count == 3
+    context = service.resolve_context(
+        i.ContextRequest(LATER, PUBLIC, corpus_version_id=corpus, require_index=True)
+    )
+    hits = service.search(i.SearchRequest("sales", 10), context).results
+    assert [hit.kind for hit in hits] == ["passage"]
+    limitations = {item.code for item in service.live_status(LATER).known_limitations}
+    assert "unanchored_table_rows_excluded" in limitations
+
+
+def test_incomplete_build_rolls_back_without_publishing_a_partial_index(
+    indexed: Any, pg_conn: Any, evidence_helpers: Any
+) -> None:
+    service, store, listed, dense = indexed
+    corpus = listed.corpus_version_id
+    request = i.ContextRequest(LATER, PUBLIC, corpus_version_id=corpus, require_index=True)
+    with pytest.raises(index_build.IndexBuildError, match="published corpus"):
+        build_keyword_index(
+            pg_conn, corpus_version_id=evidence_helpers.new_corpus(pg_conn, "draft"), store=store
+        )
+    with pytest.raises(LookupError):
+        build_keyword_index(
+            pg_conn, corpus_version_id=corpus, store=evidence_helpers.MemoryTexts({})
+        )
+    assert service.resolve_context(request).index_version_id == dense
+    assert not build_keyword_index(pg_conn, corpus_version_id=corpus, store=store).reused
