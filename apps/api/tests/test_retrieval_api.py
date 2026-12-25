@@ -284,6 +284,26 @@ def test_create_read_trace_happy_path(
     }
 
 
+def test_context_deduplicates_spans_without_dropping_ranked_candidates(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    created = _create(client, org, seeded["workspace_id"])
+    trace = client.get(f"/v1/retrieval-runs/{created['run_id']}", headers=_headers(*org)).json()
+    candidates = trace["candidates"]
+    fact = next(c for c in candidates if c["kind"] == "fact")
+    assert fact["accepted"]
+    passage = next(
+        c
+        for c in candidates
+        if c["source_span_id"] == fact["source_span_id"] and c["kind"] == "passage"
+    )
+    assert not passage["accepted"]
+    assert passage["rejection_code"] == "duplicate_source_span"
+    accepted = [c for c in candidates if c["accepted"]]
+    assert len(accepted) == len({c["source_span_id"] for c in accepted})
+    assert len(accepted) == trace["budget_usage"]["context_items"]
+
+
 def test_claims_generated_and_persisted(
     client: TestClient, org: tuple[str, str], seeded: dict[str, str]
 ) -> None:

@@ -108,9 +108,17 @@ def _persist_candidates(
     accepted: set[str],
     lane_timings: dict[str, int],
 ) -> None:
+    accepted_spans = {
+        (c.document_version_id, c.source_span_id) for c in candidates if c.item_id in accepted
+    }
     for candidate in candidates:
         is_accepted = candidate.item_id in accepted
         rejection = None if is_accepted else "beyond_context_budget"
+        if (
+            not is_accepted
+            and (candidate.document_version_id, candidate.source_span_id) in accepted_spans
+        ):
+            rejection = "duplicate_source_span"
         for contribution in candidate.contributions:
             conn.execute(
                 "INSERT INTO retrieval_candidates ("

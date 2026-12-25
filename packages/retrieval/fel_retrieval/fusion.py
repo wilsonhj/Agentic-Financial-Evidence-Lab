@@ -12,8 +12,9 @@ single, deterministically ordered candidate set with an ordered decision trace
 2. **Evidence dedupe** (pre-fusion, ADR-0006 §3). Candidates that resolve to the
    same underlying evidence (same fact / table-row / source-span identity) are
    collapsed to a single survivor before scoring, recording a ``stage='dedupe'``
-   decision naming the merged and surviving item ids. For a shared span keep
-   the structured evidence, then prefer best rank and ascending item id.
+   decision naming the merged and surviving item ids. Survivor rule is
+   deterministic: best (lowest) rank across lane appearances, ties broken by
+   ascending item id.
 3. **RRF k=60.** Each surviving item scores ``Σ_lanes 1/(60 + lane_rank)``.
    Fused order is RRF descending with an ascending-item-id stable tie-break, and
    every per-lane contribution (lane, rank, raw score, RRF term) stays attached
@@ -172,6 +173,17 @@ class FusionResult:
     candidates: tuple[FusedCandidate, ...]
     decisions: tuple[RetrievalDecision, ...]
 
+    def context_ids(self, limit: int) -> list[str]:
+        """Keep each span's first rank but prefer its most structured representation."""
+        priority = {"fact": 0, "table_row": 1, "passage": 2}
+        selected: dict[tuple[str, str], FusedCandidate] = {}
+        for candidate in self.candidates:
+            key = (candidate.document_version_id, candidate.source_span_id)
+            previous = selected.get(key)
+            if previous is None or priority[candidate.kind] < priority[previous.kind]:
+                selected[key] = candidate
+        return [c.item_id for c in selected.values()][:limit]
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "candidates": [c.to_dict() for c in self.candidates],
@@ -240,10 +252,6 @@ def execute_lanes(
 
 
 # --- Dedupe ----------------------------------------------------------------
-def _span_key(candidate: LaneCandidate) -> tuple[str, ...]:
-    return ("span", candidate.document_version_id, candidate.source_span_id)
-
-
 def _provenance_key(candidate: LaneCandidate) -> tuple[str, ...]:
     """Identity of the underlying evidence, independent of item id / lane.
 
@@ -256,7 +264,7 @@ def _provenance_key(candidate: LaneCandidate) -> tuple[str, ...]:
         return ("fact", candidate.financial_fact_id)
     if candidate.table_id is not None:
         return ("table", candidate.table_id, str(candidate.table_row_index))
-    return _span_key(candidate)
+    return ("span", candidate.document_version_id, candidate.source_span_id)
 
 
 def _best_rank(appearances: Sequence[LaneCandidate]) -> int:
@@ -266,29 +274,24 @@ def _best_rank(appearances: Sequence[LaneCandidate]) -> int:
 
 def _dedupe(
     by_item: Mapping[str, list[LaneCandidate]],
-    key_for: Callable[[LaneCandidate], tuple[str, ...]],
 ) -> tuple[dict[str, list[LaneCandidate]], list[RetrievalDecision]]:
     """Collapse items sharing provenance to one survivor; record dedupe decisions.
 
     ``by_item`` maps item id -> its lane appearances (already grouped). Returns
     the surviving subset (same shape) and one ``stage='dedupe'`` decision per
-    group that actually collapsed (>1 item id). Keep only the winner's actual
-    lane contributions; attributing another item's rank would falsify the trace.
+    group that actually collapsed (>1 item id). Survivor = best rank, ties broken
+    by ascending item id.
     """
     groups: dict[tuple[str, ...], list[str]] = {}
     for item_id, appearances in by_item.items():
-        groups.setdefault(key_for(appearances[0]), []).append(item_id)
-
-    def priority(item_id: str) -> tuple[int, int, str]:
-        appearances = by_item[item_id]
-        kind = appearances[0].kind
-        return ({"fact": 0, "table_row": 1}.get(kind, 2), _best_rank(appearances), item_id)
+        groups.setdefault(_provenance_key(appearances[0]), []).append(item_id)
 
     survivors: dict[str, list[LaneCandidate]] = {}
     decisions: list[RetrievalDecision] = []
     for key in sorted(groups):
         item_ids = groups[key]
-        winner = min(item_ids, key=priority)
+        # Deterministic survivor: lowest best-rank, then lowest item id.
+        winner = min(item_ids, key=lambda iid: (_best_rank(by_item[iid]), iid))
         survivors[winner] = by_item[winner]
         if len(item_ids) > 1:
             merged = sorted(iid for iid in item_ids if iid != winner)
@@ -420,11 +423,10 @@ def fuse(
     active_reranker: Reranker = reranker if reranker is not None else NoopReranker()
 
     by_item = _group_by_item(lane_results)
-    canonical, dedupe_decisions = _dedupe(by_item, _provenance_key)
-    survivors, span_decisions = _dedupe(canonical, _span_key)
+    survivors, dedupe_decisions = _dedupe(by_item)
     fused = _fuse_survivors(survivors)
 
-    decisions: list[RetrievalDecision] = [*dedupe_decisions, *span_decisions]
+    decisions: list[RetrievalDecision] = list(dedupe_decisions)
     decisions.append(
         RetrievalDecision(
             stage="fusion",

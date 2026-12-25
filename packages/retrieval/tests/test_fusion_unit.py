@@ -157,17 +157,19 @@ def test_one_slot_per_versioned_span_preserves_structured_hit_and_real_ranks() -
             LANE_LEXICAL: [passage, replace(fact, lane=LANE_LEXICAL), other],
             LANE_FACTS: [fact],
         },
-        fused_top_k=2,
+        fused_top_k=3,
     )
-    assert [hit.item_id for hit in result.candidates] == ["numeric", "other"]
+    assert [hit.item_id for hit in result.candidates] == ["numeric", "cell", "other"]
+    assert result.context_ids(2) == ["numeric", "other"]
     assert result.candidates[0].financial_fact_id == "f"
     assert [(c.lane, c.lane_rank) for c in result.candidates[0].contributions] == [
         (LANE_LEXICAL, 2),
         (LANE_FACTS, 2),
     ]
-    [merge] = [d for d in result.decisions if d.stage == "dedupe"]
-    assert merge.detail["merged"] == ["cell"]
-    assert merge.detail["survivor"] == "numeric"
+    # Even if the passage wins the rank, retain the numeric tuple for generation.
+    lower_fact = fuse({LANE_LEXICAL: [passage], LANE_FACTS: [fact]}, fused_top_k=2)
+    assert lower_fact.candidates[0].item_id == "cell"
+    assert lower_fact.context_ids(1) == ["numeric"]
 
 
 # --- Reranker hook ---------------------------------------------------------

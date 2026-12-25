@@ -184,7 +184,7 @@ def _execute_pipeline(
     t0 = time.monotonic()
     fusion = deps.fuse(lane_results, fused_top_k=budgets["fused_top_k"])
     context_items = budgets["context_items"]
-    accepted = [c.item_id for c in fusion.candidates[:context_items]]
+    accepted = fusion.context_ids(context_items)
     accepted_set = set(accepted)
     stamp = datetime.now(UTC).isoformat()
 

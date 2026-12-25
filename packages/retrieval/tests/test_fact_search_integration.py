@@ -167,7 +167,10 @@ def test_numeric_question_retrieves_original_cell(
     result = fuse({"facts": hits, "lexical": lexical_lane(pg_conn, query)}, fused_top_k=10)
     best = result.candidates[0]
     assert best.financial_fact_id == ids[cell]
-    assert len({c.source_span_id for c in result.candidates}) == len(result.candidates)
+    selected = result.context_ids(10)
+    assert len({c.source_span_id for c in result.candidates if c.item_id in selected}) == len(
+        selected
+    )
     assert pg_conn.execute(
         "SELECT ri.content, ri.content_sha256, s.text_hash FROM retrieval_items ri "
         "JOIN source_spans s ON s.id = ri.source_span_id WHERE ri.id = %s AND s.id = %s",

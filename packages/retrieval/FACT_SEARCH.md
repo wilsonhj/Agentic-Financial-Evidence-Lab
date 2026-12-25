@@ -24,8 +24,9 @@ the first 4,000 input characters and up to 64 distinct English words of 2–100
 letters; the separate literal fallback is limited to 512 characters. Derived
 text is computed at query time, so cost depends on the scoped fact count.
 
-Fusion keeps one item per versioned span, preferring a fact over a table row
-and a table row over a passage. Only the surviving item's actual lane ranks
-contribute to its score; merge decisions identify discarded items. The
-original cell, span, offsets and hash remain the citation source. Equal
-values at different spans are not presumed to be the same evidence.
+The ranked trace retains fact, table and passage hits with their actual lane
+ranks. Answer context takes each versioned span once, in first-hit order,
+preferring a fact over a table row and a table row over a passage. Other hits
+for selected spans are marked `duplicate_source_span`. The original cell,
+span, offsets and hash remain the citation source. Equal values at different
+spans are not presumed to be the same evidence.
