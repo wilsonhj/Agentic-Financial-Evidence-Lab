@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,7 @@ import pytest
 import app.retrieval as retrieval
 from fel_providers.interfaces import StructuredGenerationRequest, StructuredModelResult
 from fel_providers.mocks import MockStructuredLLMProvider
+from fel_retrieval import LaneCandidate
 from fel_retrieval.generation import ContextItem
 
 
@@ -74,14 +76,18 @@ def test_generation_rejections_preserve_usage_and_finish_abstained(
     monkeypatch.setattr(retrieval, "_RunWriter", lambda *a, **kw: writer)
     monkeypatch.setattr(retrieval, "_resolve_generation_provider", lambda *a: Provider())
     monkeypatch.setattr(retrieval, "_lane_query", lambda *a, **kw: None)
-    monkeypatch.setattr(retrieval, "execute_lanes", lambda *a: {})
-    monkeypatch.setattr(
-        retrieval,
-        "fuse",
-        lambda *a, **kw: SimpleNamespace(
-            candidates=[SimpleNamespace(item_id=item.item_id)], decisions=[]
-        ),
+    candidate = LaneCandidate(
+        item_id=item.item_id,
+        lane="lexical",
+        lane_rank=1,
+        raw_score="1",
+        kind=item.kind,
+        source_span_id=item.source_span_id,
+        document_version_id=item.document_version_id,
+        document_id="doc-1",
+        published_at=datetime(2025, 1, 1, tzinfo=UTC),
     )
+    monkeypatch.setattr(retrieval, "execute_lanes", lambda *a: {"lexical": [candidate]})
     monkeypatch.setattr(retrieval, "_persist_candidates", lambda *a, **kw: None)
     monkeypatch.setattr(retrieval, "_load_context_items", lambda *a: [item])
     monkeypatch.setattr(retrieval, "_context_tokens", lambda *a: 3)
@@ -104,7 +110,7 @@ def test_generation_rejections_preserve_usage_and_finish_abstained(
         plan={
             "effective_as_of": "2026-01-01T00:00:00+00:00",
             "budgets": {"fused_top_k": 1, "context_items": 1},
-            "lanes": [],
+            "lanes": ["lexical"],
             "variants": ["What happened to revenue?"],
             "intent": "lookup",
         },

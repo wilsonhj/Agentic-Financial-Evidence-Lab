@@ -1816,6 +1816,7 @@ packages:
       - apps/api/app/retrieval_pipeline.py # Select one candidate per span after ranking.
       - apps/api/app/retrieval_run_store.py # Distinguish duplicate and budget rejections.
       - apps/api/tests/test_retrieval_api.py # Check the persisted selection and trace.
+      - apps/api/tests/test_retrieval_generation_runtime.py # Exercise selection with real fusion.
       - packages/retrieval/FACT_SEARCH.md
       - packages/retrieval/README.md # Coordinator: link the package note.
   - id: FIX-REVIEW-CITATION-BLOCKERS
