@@ -77,10 +77,11 @@ dimensions; and last the item id.
 
 These are ranking heuristics, not proof that a value answers the question.
 There is no synonym expansion beyond EPS (also “net income per share” and “net loss
-per share”), R&D, SG&A, “net sales” (revenue), “United States” and some standard tags. Each tag is matched under
-several names by the same rule, and the best match counts: its own words; for four
-kinds of tag the plain name (revenue, cost of revenue, deferred revenue, and the
-metric without “at carrying value”); and for revenue and deferred revenue the name
+per share”), R&D, SG&A, “net sales” and “net revenue” (revenue), “United States” and some standard tags. Each tag is matched under
+several names by the same rule, and the best match counts: its own words; for five
+kinds of tag the plain name (revenue, cost of revenue, deferred revenue, consolidated
+net income or loss for `ProfitLoss`, just below `NetIncomeLoss`, and the metric without
+“at carrying value”); and for revenue and deferred revenue the name
 with “from contracts with customers”. The own words of an “at carrying value” tag
 count only when the question has all of them, because people say “carrying value”
 of any metric. Otherwise
@@ -107,10 +108,11 @@ fact only as a bare number. On equal fused scores a fact precedes text. A table 
 with the same text, so for a short question rows could fill every place:
 therefore each row in the context follows at least as many facts, while the
 facts lane has any left. There is one exception, for a metric that the issuer
-does not tag but prints: when the best fact is only a partial match, one row that has
-every word of the question goes first. A match is partial when it covers less than a
-quarter of the tag's words, or at most half of them while the question has another word
-that some tag of the issuer has. The same choice is made before `fused_top_k` cuts the
+prints but does not tag: when the best fact is only a partial match, one row that has
+every word of the question and ends in a number goes first. A fact is a full match when
+its tag begins with a word of the question and has them all, counting the words of its
+segment; if the question says “total”, the tag must also have no other words, since
+long-term debt is only a part of total debt. The same choice is made before `fused_top_k` cuts the
 list, so a small `top_k` keeps the best facts too. With `top_k=1` a passage that
 two lanes rank first can still take the only place. The trace keeps the fused
 ranks. The original cell,

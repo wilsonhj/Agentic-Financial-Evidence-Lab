@@ -60,7 +60,10 @@ def _id() -> str:
 # Rows whose words are not the words of their tag.
 _PRINTED = {
     **{"us-gaap:ProfitLoss": "Net income ", "us-gaap:SalesRevenueNet": "Net sales "},
-    "ex:AmountsOwed": "Total liabilities ",
+    **{"ex:AmountsOwed": "Total liabilities ", "ex:Borrowings": "Total debt "},
+    "ex:Capital": "Common stock; Class A and Class B shares outstanding ",
+    **{"ex:BottomLine": "Net income ", "ex:Patents": "Intangible assets, net "},
+    "us-gaap:AmortizationOfIntangibleAssets": "Amortization expense ",
 }
 
 
@@ -787,9 +790,15 @@ _SALES = [
     (name, f"us-gaap:{name}", "2024-01-01", "2024-12-31", {})
     for name in ("SalesRevenueNet", "SalesRevenueGoodsNet", "SalesRevenueServicesNet")
 ]
-# No word of these tags is in the question, so only their printed rows answer it.
 _PROFIT = ("row", "us-gaap:ProfitLoss", "2024-01-01", "2024-12-31", {})
+# No word of these tags is in the question, so only their printed rows answer it.
+_BOTTOM_LINE = ("row", "ex:BottomLine", "2024-01-01", "2024-12-31", {})
 _OWED = ("row", "ex:AmountsOwed", None, _YEAR_END, {})
+_BORROWED = ("row", "ex:Borrowings", None, _YEAR_END, {})
+_STATEMENT = [
+    (name, f"us-gaap:{name}", "2024-01-01", "2024-12-31", {})
+    for name in ("Revenues", "OperatingExpenses", "OperatingIncomeLoss", "IncomeTaxExpenseBenefit")
+]
 _PER_SHARE = [
     (name, f"us-gaap:{name}", "2024-01-01", "2024-12-31", {})
     for name in ("EarningsPerShareBasic", "NetIncomeLoss", "IncomeTaxExpenseBenefit")
@@ -932,6 +941,52 @@ _NORTH_AMERICA = [
             ["row"],
         ),
         # A tag that says only a part of the question does not go before a row that says it all.
+        ([*_STATEMENT, _PROFIT], "What was net income?", ["row"]),
+        ([*_STATEMENT, _BOTTOM_LINE], "What was net income?", ["row"]),
+        (
+            [_BORROWED, *_balances("LongTermDebt", _YEAR_END), *_balances("Assets", _YEAR_END)],
+            "What was total debt?",
+            ["row"],
+        ),
+        (
+            [_OWED, *_balances("LiabilitiesCurrent", _YEAR_END)],
+            "What were total liabilities?",
+            ["row"],
+        ),
+        (
+            [
+                ("row", "ex:Patents", None, _YEAR_END, {}),
+                ("cost", "us-gaap:AmortizationOfIntangibleAssets", "2024-01-01", _YEAR_END, {}),
+            ],
+            "What were intangible assets?",
+            ["row"],
+        ),
+        # A tag that says the whole question goes before its row, also with its segment.
+        (
+            [
+                (
+                    "class B",
+                    "us-gaap:CommonStockSharesOutstanding",
+                    None,
+                    _YEAR_END,
+                    {"us-gaap:StatementClassOfStockAxis": "us-gaap:CommonClassBMember"},
+                ),
+                ("row", "ex:Capital", None, _YEAR_END, {}),
+            ],
+            "Class B shares outstanding",
+            ["class B"],
+        ),
+        (
+            [*_balances("Assets", _YEAR_END), *_balances("AssetsCurrent", _YEAR_END)],
+            "What were total assets?",
+            [f"Assets {_YEAR_END}"],
+        ),
+        (_STATEMENT, "What were total operating expenses?", ["OperatingExpenses"]),
+        (
+            [_PER_SHARE[1], _PROFIT],
+            "What was net income?",
+            ["NetIncomeLoss"],
+        ),
         (
             [_PROFIT, _PER_SHARE[2], *_balances("InventoryNet", _YEAR_END)],
             "What was net income?",

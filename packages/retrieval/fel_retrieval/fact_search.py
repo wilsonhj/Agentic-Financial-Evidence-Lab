@@ -21,7 +21,7 @@ _SHORT_FORMS = (  # no word of these could match an XBRL name
     (re.compile(r"\bEPS\b|\bnet (?:income|loss) per share\b", re.I), "earnings per share"),
     (re.compile(r"\bR ?& ?D\b", re.IGNORECASE), "research and development"),
     (re.compile(r"\bSG ?& ?A\b", re.IGNORECASE), "selling general and administrative"),
-    (re.compile(r"\bnet sales\b", re.IGNORECASE), "revenue"),
+    (re.compile(r"\bnet (?:sales|revenues?)\b", re.IGNORECASE), "revenue"),
     # Strip the country prefix on accounting standards and currency units
     # before normalizing geography. Bare US can also match a member directly.
     (
@@ -305,6 +305,7 @@ for _tag, _plain in (
     ("^CostOfGoodsAndServicesSold$", "CostOfRevenue"),
     ("^ContractWithCustomerLiability", "DeferredRevenue"),
     ("AtCarryingValue$", ""),
+    ("^ProfitLoss$", "NetIncomeLossConsolidated"),  # one more word than NetIncomeLoss
 ):
     _PLAIN = f"regexp_replace({_PLAIN}, '{_tag}', '{_plain}')"
 _FULL = f"regexp_replace({_PLAIN}, '^(Deferred)?Revenue(?![a-z])', '\\&FromContractWithCustomer')"
@@ -375,8 +376,12 @@ WITH input AS (
     GROUP BY 1 HAVING count(*) >= 3
 ), named AS MATERIALIZED (
     SELECT n.concept, n.label, n.dimensions, bool_or(m.words && q.metric) AS admitted,
-           max(m.hits::numeric / GREATEST(cardinality(m.words), 1)) AS share,
-           string_agg(concat_ws(' ', array_to_string(m.words, ' '), segment.words), ' ') AS words,
+           -- A full match begins with a word of the question and says them all, counting
+           -- the words of its segment: the amortization of intangible assets is something
+           -- else. A total has no other words: long-term debt is a part of total debt.
+           NOT bool_or(m.first <@ (q.terms || string_to_array(segment.words, ' '))
+               AND m.others <@ string_to_array(concat_ws(' ', 'total', segment.words), ' ')
+               AND ('total' <> ALL (q.terms) OR m.words <@ q.terms)) AS partial,
            max(m.hits + m.hits::numeric / GREATEST(cardinality(m.words), 1)
                + CASE WHEN m.first && q.terms THEN 0.15 ELSE 0 END + segment.fit) AS fit
     FROM (SELECT DISTINCT concept, label, dimensions FROM scope) n
@@ -420,11 +425,6 @@ WITH input AS (
         WHERE axis.name NOT IN ('accn', 'form', 'fy', 'fp', 'frame')
     ) segment
     GROUP BY n.concept, n.label, n.dimensions
-), known AS MATERIALIZED (
-    -- The question's words that some tag of the issuer has. Few tags say "total".
-    SELECT ARRAY(SELECT unnest(array_remove(q.terms, 'total')) INTERSECT
-                 SELECT unnest(string_to_array(string_agg(n.words, ' '), ' '))) AS words
-    FROM q, named n GROUP BY q.terms
 ), fiscal AS MATERIALIZED (
     -- The month in which most of an issuer's reported full years end. Moving an
     -- end date back 15 days puts 52/53-week year ends in the usual month.
@@ -438,13 +438,8 @@ WITH input AS (
                 AND extract(isodow FROM period_start) IN (7, 1))::int) > 0.05 AS retail
     FROM scope WHERE length BETWEEN 77 AND 380 GROUP BY entity_id
 ), matched AS MATERIALIZED (
-    SELECT s.*, n.fit,
-           -- Mostly other words: "advertising expense" is a partial match for interest
-           -- expense. "Revenue" is a full one for net revenue, or for a name and revenue.
-           NOT s.literal AND (n.share < 0.25 OR n.share <= 0.5
-               AND NOT string_to_array(n.words, ' ') @> known.words) AS partial
+    SELECT s.*, n.fit, n.partial AND NOT s.literal AS partial
     FROM scope s
-    CROSS JOIN known
     JOIN named n ON n.concept = s.concept AND n.dimensions = s.dimensions
         AND n.label IS NOT DISTINCT FROM s.label
     WHERE n.admitted OR s.literal

@@ -89,7 +89,7 @@ class LaneCandidate:
     financial_fact_id: str | None = None
     table_id: str | None = None
     table_row_index: int | None = None
-    # A fact that says only some of the question's words.
+    # A fact that says only some of the question, or text that does not end in a number.
     partial: bool = False
 
 
@@ -252,6 +252,7 @@ def _fts_lane(
             "WITH q AS (SELECT websearch_to_tsquery('english', %s) AS query)",
             "SELECT",
             _COLUMNS_SQL,
+            ", ri.content !~ '[0-9][^[:alpha:]]*$' AS partial",
             ", ts_rank_cd(ri.search_vector, q.query) AS score",
             "FROM retrieval_items ri",
             "JOIN documents d ON d.id = ri.document_id",

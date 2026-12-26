@@ -260,6 +260,9 @@ def test_a_table_row_never_precedes_as_many_facts() -> None:
     for budget in (1, 9):
         partial = fuse(lanes, fused_top_k=budget).context_ids(9)
         assert partial == ["row1", "text", "fact1", "row2", "fact2", "row3", "row4"][:budget]
+    # Text that does not end in a number, such as a heading, does not.
+    headings = [replace(row, partial=True) for row in rows(LANE_TABLES)]
+    assert fuse({**lanes, LANE_TABLES: headings}, fused_top_k=9).context_ids(1) == ["fact1"]
 
 
 # --- Reranker hook ---------------------------------------------------------

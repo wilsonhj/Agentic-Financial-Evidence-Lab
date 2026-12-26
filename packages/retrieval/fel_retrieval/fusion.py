@@ -191,8 +191,8 @@ class FusionResult:
         A table row matches the lexical and the tables lane with the same text, so
         for a short question a hundred rows can outscore every fact. No row is
         placed before as many facts of the facts lane, while there are any left. The
-        exception is a row that says every word of the question when even the best
-        fact is a partial match: it goes first.
+        exception is a row that says every word of the question and ends in a number,
+        when even the best fact says only a part: it goes first.
         """
         priority = {"fact": 0, "table_row": 1, "passage": 2}
         selected: dict[tuple[str, ...], FusedCandidate] = {}
@@ -212,8 +212,8 @@ class FusionResult:
         context: list[str] = []
         taken = rows = 0
         if ranked and ranked[0].partial:
-            said = (c for c in chosen if any(x.lane == LANE_TABLES for x in c.contributions))
-            if row := next(said, None):
+            tables = [c for c in chosen if any(x.lane == LANE_TABLES for x in c.contributions)]
+            if row := next((c for c in tables if not c.partial), None):
                 chosen.remove(row)
                 chosen.insert(0, row)
                 rows = -1
