@@ -51,7 +51,7 @@ _H1 = "2024-01-01/2024-06-30"
         ("Revenue from Oct. 1 to March 31, 2024", ["2023-10-01/2024-03-31"], [183], []),
         (
             "Revenue from January 1 to June 30, 2024 and 2023",
-            *([_H1, "2023-01-01/2023-06-30"], [182], []),
+            *([_H1, "2023-01-01/2023-06-30"], [181, 182], []),
         ),
         (
             "Compare revenue from January 1, 2024 to June 30, 2024 "
@@ -93,7 +93,40 @@ def test_weeks_name_a_length_and_never_a_metric(question: str, days: list[int]) 
     assert inputs.terms.split()[0] == "revenue" and "week" not in inputs.terms
 
 
+@pytest.mark.parametrize(
+    "question,periods,days",
+    [
+        # A month's last day closes one period; it does not open the next.
+        (
+            "How did quarterly revenue change from March 31, 2020 to December 31, 2020?",
+            *(["2020-03-31", "2020-12-31"], [91]),
+        ),
+        ("Goodwill between March 31 and June 30, 2020", ["2020-03-31", "2020-06-30"], [92]),
+        ("Revenue from 2022-12-31 to 2024-12-31", ["2022-12-31", "2024-12-31"], [365]),
+        # So does any date in a question about a change ...
+        (
+            "How much did annual revenue grow from January 1, 2023 to December 30, 2023?",
+            *(["2023-01-01", "2023-12-30"], [365]),
+        ),
+        ("Revenue decline from March 28 to June 27, 2020", ["2020-03-28", "2020-06-27"], [92]),
+        # ... unless the range is what is compared.
+        (
+            "Compare revenue from January 1 to June 30, 2024 with 2022",
+            *([_H1, "2022-01-01/2022-06-30"], [181, 182]),
+        ),
+        ("Revenue from January 1 to June 30, 2024 versus Q1 2023", [_H1], [182]),
+        ("Comparable revenue from January 1 to June 30, 2024", [_H1], [182]),
+    ],
+)
+def test_a_change_between_two_dates_is_not_one_period(
+    question: str, periods: list[str], days: list[int]
+) -> None:
+    inputs = fact_inputs(question)
+    assert inputs is not None and (inputs.periods, inputs.days) == (periods, days)
+
+
 _PIECES = [
+    *("March 31 to ", "change ", "revenue from contracts with customers "),
     *(" ", "\t\n", "'", "’", "-", "–", ",", "0", "2", "20", "2024", "2024 ", "a", "and ", ", and"),
     *("and", " and", "fy", "FY ", "FY 2023 ", "FY '", "fiscal ", "fiscal year ", "q1", "Q1 "),
     *(

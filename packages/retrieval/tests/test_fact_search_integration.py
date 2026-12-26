@@ -577,6 +577,22 @@ def test_a_calendar_year_does_not_reach_into_january(pg_conn: Any) -> None:
     assert ask("Revenue in fiscal 2024")[0] == "revenue 2024"
 
 
+def test_a_year_end_balance_of_another_year_gets_no_annual_bonus(pg_conn: Any) -> None:
+    ends = ("2023-12-31", "2024-09-30", "2025-01-10", "2025-12-31")
+    facts = [
+        *((end, "us-gaap:Goodwill", None, end, {}) for end in ends),
+        ("year", _REVENUE, "2024-01-01", "2024-12-31", {}),
+    ]
+    ask = _search(pg_conn, {"2026-02-15": facts})
+    for question in ("Goodwill in calendar year 2024", "Goodwill in 2024", "Goodwill, FY 2024"):
+        found = ask(question)
+        # Without the word "calendar", January 10 can still end a 52-week 2024.
+        expected = "2024-09-30" if "calendar" in question else "2025-01-10"
+        assert found[0] == expected, question
+        assert found.index("2024-09-30") < found.index("2025-12-31"), question
+    assert ask("Goodwill in calendar years 2024 and 2025")[0] == "2025-12-31"
+
+
 def test_a_plain_name_is_added_to_a_tag_and_hides_none_of_its_words(pg_conn: Any) -> None:
     year = ("2024-01-01", "2024-12-31", {})
     balance = (None, "2024-12-31", {})
@@ -704,3 +720,110 @@ def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any, top_k: int) 
         assert found[0] == first
         assert _answer(pg_conn, query, top_k)[0] == cell
     assert "restated" not in found
+
+
+def _balances(concept: str, *ends: str, dimensions: Any = None) -> list[tuple[Any, ...]]:
+    return [(f"{concept} {end}", f"us-gaap:{concept}", None, end, dimensions or {}) for end in ends]
+
+
+def _quarters(*years: int) -> list[tuple[Any, ...]]:
+    """Each quarter, the first half and the full year: "Q1 2024", "H1 2024", "FY 2024"."""
+    spans = {
+        **{"Q1": ("01-01", "03-31"), "Q2": ("04-01", "06-30"), "Q3": ("07-01", "09-30")},
+        **{"Q4": ("10-01", "12-31"), "H1": ("01-01", "06-30"), "FY": ("01-01", "12-31")},
+    }
+    return [
+        (f"{name} {year}", _REVENUE, f"{year}-{start}", f"{year}-{end}", {})
+        for year in years
+        for name, (start, end) in spans.items()
+    ]
+
+
+_YEAR_END = "2024-12-31"
+_CONTRACTS = [
+    *_balances("ContractWithCustomerAssetNetCurrent", _YEAR_END),
+    *_balances("ContractWithCustomerLiabilityCurrent", _YEAR_END),
+    *_quarters(2024),
+]
+_LIABILITY = [f"ContractWithCustomerLiabilityCurrent {_YEAR_END}"]
+_CARRIED = [
+    *_balances("CashAndCashEquivalentsAtCarryingValue", _YEAR_END),
+    *_balances("Goodwill", _YEAR_END),
+    *_balances("InventoryNet", _YEAR_END),
+]
+_NORTH_AMERICA = [
+    *_balances("Goodwill", _YEAR_END),
+    ("segment", "us-gaap:Goodwill", None, _YEAR_END, _SEGMENT),
+    *((f"old {i}", "us-gaap:Goodwill", None, f"20{i:02}-12-31", _SEGMENT) for i in range(20)),
+]
+
+
+@_BUDGETS
+@pytest.mark.parametrize(
+    "facts,question,first",
+    [
+        (_NORTH_AMERICA, "North America goodwill", ["segment"]),
+        *(
+            (_quarters(2023, 2024), question, first)
+            for question, first in (
+                ("Revenue from January 1, 2024 to June 30, 2024", ["H1 2024"]),
+                ("Revenue between 2024-01-01 and 2024-06-30", ["H1 2024"]),
+                ("Revenue between January 1 and June 30, 2024", ["H1 2024"]),
+                (
+                    "Compare revenue from January 1, 2024 to June 30, 2024 "
+                    "with July 1, 2024 to September 30, 2024",
+                    ["Q3 2024", "H1 2024"],
+                ),
+                (
+                    "Compare revenue from 2024-01-01 to 2024-06-30 vs 2024-07-01 to 2024-09-30",
+                    ["Q3 2024", "H1 2024"],
+                ),
+                ("Compare Q1 2024 vs Q3 2023 revenue", ["Q1 2024", "Q3 2023"]),
+                ("Compare Q1 2023 vs Q3 2024 revenue", ["Q3 2024", "Q1 2023"]),
+                ("Compare Q1-2024 vs Q3-2023 revenue", ["Q1 2024", "Q3 2023"]),
+            )
+        ),
+        (
+            _quarters(2020, 2021, 2022, 2023, 2024),
+            "How did quarterly revenue change from March 31, 2020 to June 30, 2020?",
+            ["Q2 2020", "Q1 2020"],
+        ),
+        *(
+            (_CONTRACTS, question, _LIABILITY)
+            for question in (
+                "What were current contract liabilities at December 31, 2024?",
+                "ContractWithCustomerLiabilityCurrent",
+                "Contract liabilities in 2024",
+                "What was deferred revenue from contracts with customers at December 31, 2024?",
+            )
+        ),
+        (
+            _CARRIED,
+            "What was the carrying value of goodwill at December 31, 2024?",
+            [f"Goodwill {_YEAR_END}"],
+        ),
+        (
+            _CARRIED,
+            "What was the carrying value of inventory at December 31, 2024?",
+            [f"InventoryNet {_YEAR_END}"],
+        ),
+        (
+            _balances("Goodwill", _YEAR_END, "2025-01-10"),
+            "Goodwill in calendar year 2024",
+            [f"Goodwill {_YEAR_END}"],
+        ),
+        (
+            [*_balances("Goodwill", "2024-09-30", "2025-01-10"), *_quarters(2024)],
+            "Goodwill in calendar year 2024",
+            ["Goodwill 2024-09-30"],
+        ),
+    ],
+)
+def test_every_question_a_review_found_wrong_stays_right(
+    pg_conn: Any, facts: list[Any], question: str, first: list[str], top_k: int
+) -> None:
+    base, names = _publish(pg_conn, {"2025-02-15": facts}, table_rows=True)
+    query = replace(base, query_text=question)
+    ranked = [names[str(h.financial_fact_id)] for h in facts_lane(pg_conn, query)]
+    assert ranked[: len(first)] == first
+    assert names[_answer(pg_conn, query, top_k)[0]] == first[0]
