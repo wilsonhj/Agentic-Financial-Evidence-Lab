@@ -7,8 +7,11 @@ reserved for JSON escaping and the [adapter's request envelope](../providers/OPE
 Texts are never split or truncated. Distinct source anchors still get their
 own item and embedding rows.
 
-Use a single builder per index version and an idle connection for durable
-checkpoints. Each successful batch is stored in one transaction, with or
+Only one builder may run per index version. `build_index` holds a session-level
+advisory lock across its provider calls; a second builder gets an
+`IndexBuildError` before it makes any request. Connect directly or through a
+session-mode pooler, since transaction pooling breaks session locks. Use an idle
+connection for durable checkpoints. Each successful batch is stored in one transaction, with or
 without autocommit. Inside a caller-owned transaction these are savepoints:
 rolling back the outer transaction also discards its checkpoints.
 
@@ -18,8 +21,10 @@ Reconcile usage (an interrupted request may be billable) and obtain budget
 approval before explicitly rerunning `build_index` with the same document
 and pins. It reuses committed vectors within that version, including across
 documents. A request whose results never committed can be charged again.
-Malformed results, usage-sink errors and permanent failures leave the version
-`failed`.
+Retryable database errors (such as deadlocks, statement or lock timeouts, and
+lost connections) also leave the version `building`. A batch whose checkpoint
+did not commit is charged again on the rerun. Malformed results, usage-sink
+errors, invalid data and permanent provider failures leave the version `failed`.
 
 An empty or oversized text raises `EmbeddingInputError` with its content hash
 before any request is made for that document. The version stays `building`, so

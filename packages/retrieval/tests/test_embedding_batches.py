@@ -24,6 +24,7 @@ from fel_retrieval import (
     build_items,
     content_sha256,
     embed_drafts,
+    format_halfvec,
     make_index_version_spec,
     publish_index_version,
 )
@@ -339,6 +340,98 @@ def test_oversized_passage_keeps_paid_work_and_blocks_publication(
     assert endpoint.calls == paid
     with pytest.raises(IndexBuildError, match="missing embeddings"):
         publish_index_version(pg_conn, spec.id, activate=False)
+
+
+def test_second_builder_is_refused_without_a_request(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    _add_passages(pg_conn, doc.corpus)
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    second = Endpoint()
+
+    class Contended(Endpoint):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            with (
+                psycopg.connect(retrieval_db_url, autocommit=True) as conn,
+                pytest.raises(IndexBuildError, match="another builder"),
+            ):
+                build_index(conn, spec=spec, corpus=doc.corpus, provider=second.provider)
+            return super().handle(request)
+
+    # Without autocommit the lock must not swallow the durable checkpoints.
+    first = Contended(fail_at=2)
+    with psycopg.connect(retrieval_db_url) as conn:
+        with pytest.raises(OpenAIEmbeddingError, match="http_error"):
+            build_index(conn, spec=spec, corpus=doc.corpus, provider=first.provider)
+        assert not second.calls
+        # The lock is released with the first connection still open.
+        outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=second.provider)
+    assert outcome.item_count == outcome.embedding_count == 72
+    assert second.calls == [first.calls[1]]
+
+
+@pytest.mark.parametrize("error", ["QueryCanceled", "DeadlockDetected"])
+@pytest.mark.parametrize("stage", ["checkpoint", "staging"])
+def test_retryable_database_error_keeps_paid_work(
+    pg_conn: Any, seed_document: Any, monkeypatch: pytest.MonkeyPatch, stage: str, error: str
+) -> None:
+    from psycopg import errors
+
+    doc = seed_document()
+    _add_passages(pg_conn, doc.corpus)
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    endpoint = Endpoint()
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        if stage == "staging" or len(endpoint.calls) == 2:
+            raise getattr(errors, error)()
+        return format_halfvec(*args, **kwargs)
+
+    corpus = doc.corpus
+    if stage == "staging":
+        build_index(pg_conn, spec=spec, corpus=corpus, provider=endpoint.provider)
+        corpus = seed_document(corpus_version_id=doc.corpus_version_id).corpus
+    target = "build_items" if stage == "staging" else "format_halfvec"
+    with monkeypatch.context() as patch:
+        patch.setattr(f"fel_retrieval.index_build.{target}", interrupted)
+        with pytest.raises(getattr(errors, error)):
+            build_index(pg_conn, spec=spec, corpus=corpus, provider=endpoint.provider)
+    assert [len(call) for call in endpoint.calls] == [64, 6]
+
+    resumed = Endpoint()
+    ready = build_and_publish(
+        pg_conn, spec=spec, corpus=corpus, provider=resumed.provider, activate=False
+    )
+    assert ready.status == "ready" and ready.item_count == ready.embedding_count
+    assert resumed.calls == ([] if stage == "staging" else [endpoint.calls[1]])
+
+
+def test_resume_rejects_stored_pins_that_differ(pg_conn: Any, seed_document: Any) -> None:
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    # A checkpoint from a builder that never verified its ID against its pins.
+    pg_conn.execute(
+        "INSERT INTO retrieval_index_versions (id, corpus_version_id, status, chunker_version, "
+        "config_hash, embedding_provider, embedding_model) "
+        "VALUES (%s, %s, 'draft', %s, %s, 'openai', %s)",
+        (spec.id, spec.corpus_version_id, spec.chunker_version, spec.config_hash, LARGE_MODEL),
+    )
+    endpoint = Endpoint()
+    with pytest.raises(IndexBuildError, match="stored pins"):
+        build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    assert not endpoint.calls
+    assert pg_conn.execute(
+        "SELECT status FROM retrieval_index_versions WHERE id = %s", (spec.id,)
+    ).fetchone() == ("draft",)
 
 
 def test_new_build_not_publishable_before_staging(

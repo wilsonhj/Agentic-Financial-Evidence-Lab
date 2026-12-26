@@ -7,8 +7,9 @@ service/worker role (fel_app is SELECT-only on these shared tables).
 
 Lifecycle honoured from ``db/migrations/0003_retrieval_core.sql``:
 ``draft -> building -> ready`` (published_at set, optionally is_active), with
-``building -> failed`` on a permanent error. Transient provider failures and
-texts rejected before any provider call leave the version in ``building``.
+``building -> failed`` on a permanent error. Transient provider failures,
+retryable database errors and texts rejected before any provider call leave the
+version in ``building``.
 
 Because the schema couples ``status='ready'`` with a non-null ``published_at``
 and forbids activating an already-``ready`` row, activation happens *at* the
@@ -20,8 +21,8 @@ partial single-active unique index never sees two active rows.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from contextlib import AbstractContextManager
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -49,6 +50,10 @@ class DBConnection(Protocol):
 
 
 _TERMINAL_PUBLISHED = ("ready", "superseded")
+
+# SQLSTATE classes for connection, rollback (deadlock), resource, lock and
+# cancellation errors. A rerun can succeed, unlike with invalid data.
+_RETRYABLE_SQLSTATE_CLASSES = frozenset({"08", "40", "53", "55", "57"})
 
 
 class IndexBuildError(RuntimeError):
@@ -124,10 +129,21 @@ _REUSE_EMBEDDINGS = """
 """
 
 
-def _current_status(conn: DBConnection, index_version_id: str) -> str | None:
+def _current_status(conn: DBConnection, spec: IndexVersionSpec) -> str | None:
+    """Lock the version and return its status, or None if its stored pins differ."""
     row = conn.execute(
-        "SELECT status FROM retrieval_index_versions WHERE id = %s FOR UPDATE",
-        (index_version_id,),
+        "SELECT status FROM retrieval_index_versions WHERE id = %s "
+        "AND corpus_version_id = %s AND config_hash = %s AND embedding_provider = %s "
+        "AND embedding_model = %s AND dimensions = %s AND distance = %s FOR UPDATE",
+        (
+            spec.id,
+            spec.corpus_version_id,
+            spec.config_hash,
+            spec.embedding_provider,
+            spec.embedding_model,
+            spec.dimensions,
+            spec.distance,
+        ),
     ).fetchone()
     return None if row is None else str(row[0])
 
@@ -188,9 +204,9 @@ def _start_build(conn: DBConnection, spec: IndexVersionSpec) -> BuildOutcome | N
             spec.distance,
         ),
     )
-    status = _current_status(conn, spec.id)
-    if status is None:  # pragma: no cover - insert-or-conflict guarantees a row
-        raise IndexBuildError(f"index version {spec.id} vanished after insert")
+    status = _current_status(conn, spec)
+    if status is None:
+        raise IndexBuildError(f"index version {spec.id} does not match its stored pins")
 
     if status in _TERMINAL_PUBLISHED:
         return BuildOutcome(
@@ -242,6 +258,37 @@ def _mark_failed(conn: DBConnection, index_version_id: str) -> None:
     )
 
 
+def _is_resumable(exc: Exception) -> bool:
+    """Whether a rerun could finish the version, so its paid vectors must be kept."""
+    return (
+        isinstance(exc, EmbeddingInputError)
+        or getattr(exc, "is_transient", False) is True
+        or str(getattr(exc, "sqlstate", None))[:2] in _RETRYABLE_SQLSTATE_CLASSES
+    )
+
+
+@contextmanager
+def _sole_builder(conn: DBConnection, index_version_id: str) -> Iterator[None]:
+    """Hold a session lock across provider calls, so no batch is paid for twice.
+
+    Each statement gets its own transaction: left open on a connection without
+    autocommit, one would turn the durable checkpoints into savepoints.
+    """
+    with conn.transaction():
+        row = conn.execute(
+            "SELECT pg_try_advisory_lock(487, hashtext(%s))", (index_version_id,)
+        ).fetchone()
+    if row is None or row[0] is not True:
+        raise IndexBuildError(f"index version {index_version_id} has another builder running")
+    try:
+        yield
+    finally:
+        # Losing the connection already released the lock.
+        if not getattr(conn, "closed", False):
+            with conn.transaction():
+                conn.execute("SELECT pg_advisory_unlock(487, hashtext(%s))", (index_version_id,))
+
+
 def _check_embedding_pins(provider: EmbeddingProvider, spec: IndexVersionSpec) -> None:
     if spec.id != index_version_id(
         corpus_version_id=spec.corpus_version_id,
@@ -275,9 +322,20 @@ def build_index(
     """Stage one document. Published pins are immutable; building pins resume.
 
     Use an idle connection for durable checkpoints. An existing transaction
-    remains caller-owned, with each checkpoint nested as a savepoint.
+    remains caller-owned, with each checkpoint nested as a savepoint. A second
+    builder of the same version is refused while the first one runs.
     """
     _check_embedding_pins(provider, spec)
+    with _sole_builder(conn, spec.id):
+        return _build_document(conn, spec, corpus, provider)
+
+
+def _build_document(
+    conn: DBConnection,
+    spec: IndexVersionSpec,
+    corpus: Mapping[str, Any],
+    provider: EmbeddingProvider,
+) -> BuildOutcome:
     # Don't expose an empty, publishable version while staging. A savepoint
     # lets even a failed SQL insert leave a durable failed version.
     staging_error = None
@@ -289,6 +347,8 @@ def build_index(
             with conn.transaction():
                 result, pending = _stage_items(conn, spec, corpus)
         except Exception as exc:
+            if _is_resumable(exc):
+                raise
             _mark_failed(conn, spec.id)
             staging_error = exc
     if staging_error is not None:
@@ -312,12 +372,10 @@ def build_index(
                                 draft.content_sha256,
                             ),
                         )
-    except EmbeddingInputError:
-        # Nothing was sent for this document. Failing the version would discard
-        # vectors already paid for; its staged items keep it unpublishable.
-        raise
     except Exception as exc:
-        if getattr(exc, "is_transient", False) is True:
+        # Failing the version would discard vectors already paid for. Items left
+        # staged without embeddings keep it unpublishable.
+        if _is_resumable(exc):
             raise
         with conn.transaction():
             _mark_failed(conn, spec.id)
