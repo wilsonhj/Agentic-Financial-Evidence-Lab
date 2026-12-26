@@ -1812,6 +1812,34 @@ packages:
       - evals/tests/test_extraction_cross_stack.py
       - apps/api/benchmarks/extraction_load_fixture.py
       - apps/api/tests/test_extraction_load_report.py # November 15: verify the bulk source's distinct hash and unchanged values/usage.
+  - id: TABLE-ROW-SPANS
+    issue: 485
+    tasks: [] # Preserve cell arrays and resolve verified row spans; old unanchored rows fail closed.
+    depends_on: []
+    team: data
+    branch: agent/table-row-spans-485
+    status: review # Owner-requested retrieval repair. Registration and code require lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml # Coordinator: this registration only.
+      - workers/src/fel_workers/ingestion/parser.py
+      - workers/src/fel_workers/ingestion/pipeline.py
+      - workers/tests/test_*table*.py
+      - workers/tests/test_ingestion_pipeline.py
+      - workers/tests/test_parser*.py
+      - workers/tests/fixtures/**
+      - packages/retrieval/fel_retrieval/chunker.py
+      - packages/retrieval/fel_retrieval/config.py
+      - packages/retrieval/fel_retrieval/evidence/keyword.py
+      - packages/retrieval/fel_retrieval/item_builder.py
+      - packages/retrieval/fel_retrieval/index_build.py # Apply the dense row byte limit before staging.
+      - packages/retrieval/fel_retrieval/embeddings.py # Share the existing per-input limit.
+      - packages/retrieval/fel_retrieval/evidence/service.py # Limitation wording only.
+      - packages/retrieval/tests/evidence/test_search_db.py # Stale comment only.
+      - packages/retrieval/tests/evidence/test_table_rows_db.py
+      - evals/reports/retrieval-gate/2026-09-01-synthetic-seed.json # New chunker ID; scores unchanged.
+      - packages/retrieval/tests/test_table*.py
+      - packages/retrieval/TABLE_ROWS.md
+      - workers/README.md # Coordinator: link the package note.
   - id: FIX-NUMERIC-SIGN-PARSING
     issue: 410
     tasks: [] # Finding C3: parse_numeric drops the sign of non-dollar and U+2212 negatives.
@@ -1824,6 +1852,25 @@ packages:
       - workers/tests/extraction/test_normalize.py
       - workers/tests/extraction/test_normalize_magnitude.py
       - workers/tests/extraction/test_normalize_sign.py
+  - id: INDEX-EMBED-BATCHING
+    issue: 487
+    tasks: [] # Bound, deduplicate and resume embedding batches using the existing index lifecycle.
+    depends_on: []
+    team: retrieval
+    branch: agent/index-embed-batching-487
+    status: review # Owner-requested retrieval repair. Registration and code require lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml # Coordinator: this registration only.
+      - packages/retrieval/fel_retrieval/embeddings.py
+      - packages/retrieval/fel_retrieval/index_build.py
+      - packages/retrieval/fel_retrieval/evidence/keyword.py # Name ineligible documents for the publish check.
+      - packages/providers/fel_providers/openai_embeddings.py
+      - packages/retrieval/tests/test_embed*.py
+      - packages/retrieval/tests/test_index*.py
+      - packages/retrieval/tests/evidence/test_search_db.py
+      - packages/providers/tests/test_openai_embeddings*.py
+      - packages/retrieval/EMBEDDING_BATCHES.md
+      - packages/providers/OPENAI_EMBEDDINGS.md # Coordinator: link the package note.
   - id: FIX-XBRL-DIVIDE-UNITS
     issue: 411
     tasks: [] # Finding C4: xbrli:divide units collapse to the last measure.

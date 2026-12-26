@@ -8,7 +8,7 @@ No public tool calls this function or holds the privileges needed to run it.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -31,7 +31,7 @@ from fel_retrieval.item_builder import build_items
 
 _DOCUMENTS: Final = " ".join(
     [
-        "SELECT d.entity_id, d.id, dv.id, d.form, dv.canonical_text_key FROM",
+        "SELECT d.entity_id, d.id, dv.id, d.form, dv.canonical_text_key, dv.parser_version FROM",
         VISIBLE_VERSIONS,
         "ORDER BY dv.id",
     ]
@@ -51,7 +51,7 @@ _FACTS: Final = """
 def _document(
     conn: DBConnection, row: tuple[Any, ...], store: CanonicalTextStore
 ) -> dict[str, Any]:
-    entity, document, version, form, key = row
+    entity, document, version, form, key, parser_version = row
     try:
         raw = store.read(key, MAX_CANONICAL_BYTES + 1)
     except (LookupError, OSError) as error:
@@ -96,13 +96,20 @@ def _document(
         }
         for fact in fact_rows
     ]
-    # Raw cell arrays have no verified anchor. Preserve their row positions
-    # and let build_items record UNANCHORED_TABLE_ROW instead of guessing.
+    sections = [
+        {"id": str(section), "start_char": start, "end_char": end}
+        for section, start, end in conn.execute(
+            "SELECT id, start_char, end_char FROM sections WHERE document_version_id = %s",
+            (version,),
+        ).fetchall()
+    ]
+    # The chunker verifies cell arrays by table ID and stored body-row position.
+    # Preserve legacy mappings too; unanchored rows are rejected by build_items.
     tables = [
         {
             "id": str(table),
             "section_id": str(section),
-            "rows": [item if isinstance(item, dict) else {} for item in rows],
+            "rows": rows,
         }
         for table, section, rows in conn.execute(
             "SELECT id, section_id, rows FROM tables_meta "
@@ -114,8 +121,10 @@ def _document(
         "entity_id": str(entity),
         "document_id": str(document),
         "document_version_id": str(version),
+        "parser_version": parser_version,
         "form": form,
         "canonical_text": text,
+        "sections": sections,
         "source_spans": spans,
         "financial_facts": facts,
         "tables": tables,
@@ -128,8 +137,13 @@ def build_keyword_index(
     corpus_version_id: str,
     store: CanonicalTextStore,
     chunker_config: Mapping[str, Any] | None = None,
+    without_items: Collection[str] = (),
 ) -> BuildOutcome:
-    """Publish all eligible documents atomically, leaving the active REST index alone."""
+    """Publish all eligible documents atomically, leaving the active REST index alone.
+
+    An eligible document that yields no items stops the build unless its version
+    id is in ``without_items``.
+    """
     spec = make_index_version_spec(
         corpus_version_id=corpus_version_id,
         embedding_provider="none",
@@ -176,7 +190,8 @@ def build_keyword_index(
             )
         rejected = 0
         params = {"corpus": corpus_version_id, "as_of": datetime.max.replace(tzinfo=UTC)}
-        for doc in conn.execute(_DOCUMENTS, params).fetchall():
+        documents = conn.execute(_DOCUMENTS, params).fetchall()
+        for doc in documents:
             result = build_items(
                 _document(conn, doc, store),
                 index_version_id=spec.id,
@@ -192,5 +207,14 @@ def build_keyword_index(
             for draft in result.items:
                 conn.execute(_INSERT_ITEM, _item_params(draft))
             rejected += len(result.rejections)
-        publish_index_version(conn, spec.id, activate=False)
+        # Ineligible documents are left out on purpose: public reads never show them.
+        members = conn.execute(
+            "SELECT document_version_id FROM corpus_version_documents "
+            "WHERE corpus_version_id = %s",
+            (corpus_version_id,),
+        ).fetchall()
+        ineligible = {str(id_) for (id_,) in members} - {str(doc[2]) for doc in documents}
+        publish_index_version(
+            conn, spec.id, activate=False, without_items=ineligible.union(without_items)
+        )
         return BuildOutcome(spec.id, "ready", False, _count_items(conn, spec.id), 0, rejected, None)

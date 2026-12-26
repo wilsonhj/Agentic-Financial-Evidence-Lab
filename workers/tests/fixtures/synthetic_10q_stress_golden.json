@@ -1,6 +1,6 @@
 {
   "_note": "Golden expectations for the SYNTHETIC stress fixture synthetic_10q_stress.html; regenerate ONLY on an intentional parser/normalizer version bump via workers/tests/fixtures/regen_parser_goldens.py (workflow in that module's docstring).",
-  "parser_version": "fel-parser/1.1.0",
+  "parser_version": "fel-parser/1.2.0",
   "normalizer_version": "fel-xbrl/1.1.0",
   "golden_entity_id": "00000000-0000-4000-8000-0000000000e1",
   "golden_version_id": "00000000-0000-4000-8000-0000000000d1",
@@ -9,7 +9,7 @@
   "text_hash": "sha256:55a43fc773e2f1a38a92753b319e5b525eb53acd651b2486df563a9c9d6b4f6c",
   "sections": [
     {
-      "id": "ff76b758-ac36-5b30-a631-e9b62564ff0a",
+      "id": "c22270f6-2f4e-5b88-8c6f-7b875eb262f5",
       "parent_id": null,
       "heading": "(document)",
       "heading_path": [
@@ -20,8 +20,8 @@
       "end_char": 61
     },
     {
-      "id": "84898df3-7b52-5b02-b610-6d26e0a0890e",
-      "parent_id": "ff76b758-ac36-5b30-a631-e9b62564ff0a",
+      "id": "eb8c7132-45f0-5185-98f3-bbfb88cdd3d6",
+      "parent_id": "c22270f6-2f4e-5b88-8c6f-7b875eb262f5",
       "heading": "Synthetic Stress Corporation",
       "heading_path": [
         "(document)",
@@ -32,8 +32,8 @@
       "end_char": 229
     },
     {
-      "id": "3be0b04a-aae2-5a28-8795-c0d550452539",
-      "parent_id": "84898df3-7b52-5b02-b610-6d26e0a0890e",
+      "id": "518a6f9d-70a7-5ad9-ab5b-85cbdcdb1c2c",
+      "parent_id": "eb8c7132-45f0-5185-98f3-bbfb88cdd3d6",
       "heading": "Part I. Financial Information",
       "heading_path": [
         "(document)",
@@ -45,8 +45,8 @@
       "end_char": 259
     },
     {
-      "id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
-      "parent_id": "3be0b04a-aae2-5a28-8795-c0d550452539",
+      "id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
+      "parent_id": "518a6f9d-70a7-5ad9-ab5b-85cbdcdb1c2c",
       "heading": "Item 1. Financial Statements",
       "heading_path": [
         "(document)",
@@ -59,8 +59,8 @@
       "end_char": 520
     },
     {
-      "id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
-      "parent_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
+      "parent_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "heading": "Segment and geographic detail",
       "heading_path": [
         "(document)",
@@ -74,8 +74,8 @@
       "end_char": 1266
     },
     {
-      "id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
-      "parent_id": "3be0b04a-aae2-5a28-8795-c0d550452539",
+      "id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
+      "parent_id": "518a6f9d-70a7-5ad9-ab5b-85cbdcdb1c2c",
       "heading": "Item 2. Management’s Discussion and Analysis",
       "heading_path": [
         "(document)",
@@ -88,8 +88,8 @@
       "end_char": 1699
     },
     {
-      "id": "1fed683f-817b-5362-8eaa-cf917a494c83",
-      "parent_id": "84898df3-7b52-5b02-b610-6d26e0a0890e",
+      "id": "4927a995-5927-5446-9e04-da015b0bec77",
+      "parent_id": "eb8c7132-45f0-5185-98f3-bbfb88cdd3d6",
       "heading": "Part II. Other Information",
       "heading_path": [
         "(document)",
@@ -103,190 +103,218 @@
   ],
   "spans": [
     {
-      "id": "afebbff6-978c-5eb2-a074-44adbb9ba5e1",
-      "section_id": "84898df3-7b52-5b02-b610-6d26e0a0890e",
+      "id": "ac443664-7dd3-575d-abe9-97cd099741cc",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
+      "start_char": 1106,
+      "end_char": 1134,
+      "text_hash": "sha256:de17b586789f14075653a7054b9e521a013fdd3a377c3457a9fbafa99aadb2c9"
+    },
+    {
+      "id": "ef81b0c3-5b83-5df7-9db9-c771b56f54c8",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
+      "start_char": 1234,
+      "end_char": 1265,
+      "text_hash": "sha256:2af47257258d1aafb05ed4214ab25f3f6d8d2228beb64930b472b254e58730d9"
+    },
+    {
+      "id": "a331ab1a-ad02-5ccd-87ab-091fc610e80c",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
+      "start_char": 1181,
+      "end_char": 1203,
+      "text_hash": "sha256:cd66474d0bce012c6e9d6a264a70118850d4955c172408907ac6c022c5b7d7f4"
+    },
+    {
+      "id": "87af5a7e-02ef-536f-9c4b-9728fd80c460",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
+      "start_char": 1204,
+      "end_char": 1229,
+      "text_hash": "sha256:4f03cd08893cd18dcb394db3b2300c9944f0079f917a5e969e1e7b51cd83c0b0"
+    },
+    {
+      "id": "09950873-8fc2-5144-a32c-07dea4f1f1a1",
+      "section_id": "eb8c7132-45f0-5185-98f3-bbfb88cdd3d6",
       "start_char": 90,
       "end_char": 228,
       "text_hash": "sha256:5d1e4314967441ffad721b88c325c29fbd0bc7b590ca577140b72e2361f9cff6"
     },
     {
-      "id": "ec658d2e-0cf4-5046-9258-44136c026e9a",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "id": "42bef723-bc1f-517e-a7f4-850f995d44a4",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 288,
       "end_char": 365,
       "text_hash": "sha256:35c458b981ffa692149e5338024f867fb0caf2a3032ccb5437ad5b700126ac9f"
     },
     {
-      "id": "e81a8b0f-c3b5-5dfb-ba4d-950642514727",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "id": "7c44400c-0740-51e7-9e5e-f9a2ec6d4642",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 366,
       "end_char": 438,
       "text_hash": "sha256:a9674ddc4b0a0bb436d933221aa7951c87a47b0307ca1b8b34ef93c904f76e41"
     },
     {
-      "id": "8a51b0a2-41e3-5681-bf98-c7eb6281f114",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "id": "b95451b0-cc0a-5968-8103-0a6256d57a7a",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 439,
       "end_char": 519,
       "text_hash": "sha256:a4697783926efe4aa0d47ab67ecaf27bc8a671686162bf2bb7e509487bb1b8a3"
     },
     {
-      "id": "9f76d8e8-972b-5429-9e43-2fafbf9d3f98",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "20f95209-e5ac-5796-87f5-3a55912dcc29",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 550,
       "end_char": 633,
       "text_hash": "sha256:5468e12317cb71e202b5568cfb39d2628dfd2474a9b8c8967c71bb34ae2f43f7"
     },
     {
-      "id": "a088ecd1-3cbb-5e31-bdd7-fdc68a046435",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "9a241629-fb9d-5814-bd8f-6465ce065cb1",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 634,
       "end_char": 692,
       "text_hash": "sha256:723708b4fe17eecdb5758225263e25939d8eecaa35595962855ea8387c64e480"
     },
     {
-      "id": "31127747-a9a7-5183-beab-e6c9d250fa15",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "58b6a1b9-1e39-57e2-8ef8-2970f2a89b8f",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 693,
       "end_char": 772,
       "text_hash": "sha256:4c173de3486ab5daee6e49c30f44718b1bbebb47b347b19f3910ab759f3176b6"
     },
     {
-      "id": "537db692-2e8a-5fc4-9a7e-fcba0dfb6626",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "2df98e4f-34d1-5c8b-92b1-eafac8a6255b",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 773,
       "end_char": 855,
       "text_hash": "sha256:4073d4d5285419f8e4da5030aa22b277d51a5218a2a8c76adc0b4a74e9f49605"
     },
     {
-      "id": "49241c7d-27e4-52fe-9d55-41bfd3d51e24",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "720562ff-7f43-5bfe-8d10-1292a0fa255e",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 856,
       "end_char": 938,
       "text_hash": "sha256:0e80cb925630d5365d79f7315220a7c9d5e5676ade7dd3abb069a45c28a62662"
     },
     {
-      "id": "d5ca72c1-3501-5368-8562-f0bbdc4dec66",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "d212b362-087f-5e75-ad84-e53ce3ec6a96",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 939,
       "end_char": 1039,
       "text_hash": "sha256:200b630821f25d4e9ba5da11c17bd64c268b2814845ffa1df8fe1ab97dc55c27"
     },
     {
-      "id": "b32c0b5e-a7e1-521b-b79c-32cd5499115f",
-      "section_id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
+      "id": "0b7a0e46-a145-5c15-8e39-9a7163e3ed13",
+      "section_id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
       "start_char": 1311,
       "end_char": 1366,
       "text_hash": "sha256:2d13a63de3495e5439ca52eb17f2112bd7615c7a3f7935af72608630f01b9040"
     },
     {
-      "id": "0d2d6d75-a521-5e2c-8771-8c88395d9665",
-      "section_id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
+      "id": "c26e294b-aeed-54de-8ee1-6439c9ce813c",
+      "section_id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
       "start_char": 1367,
       "end_char": 1605,
       "text_hash": "sha256:fef9d0e45ef93a9ea0061260de785dce828557b4733af2b11bdc9d2d8b50f041"
     },
     {
-      "id": "6365d35b-c1a6-593e-9c9f-d285c299993e",
-      "section_id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
+      "id": "3fb2f59a-3a12-5557-9c34-9d7b1d57a7e7",
+      "section_id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
       "start_char": 1606,
       "end_char": 1698,
       "text_hash": "sha256:79c0a88b9319f698671dc3b7583ee906be7383fc88effb0f4bac33f3fc470bfc"
     },
     {
-      "id": "1085d26f-78ae-5413-bead-78666010b28c",
-      "section_id": "1fed683f-817b-5362-8eaa-cf917a494c83",
+      "id": "45a1838a-37d6-51da-8785-df820205f14b",
+      "section_id": "4927a995-5927-5446-9e04-da015b0bec77",
       "start_char": 1726,
       "end_char": 1790,
       "text_hash": "sha256:63222ff295477c4116a50b12fdfb12b5a1709c77164e299f873620d0ae450c3f"
     },
     {
-      "id": "caeb4883-2a1d-5949-b53f-9bf442409c06",
-      "section_id": "1fed683f-817b-5362-8eaa-cf917a494c83",
+      "id": "adefbe26-d7d8-5364-8f2d-36522b3adec9",
+      "section_id": "4927a995-5927-5446-9e04-da015b0bec77",
       "start_char": 1791,
       "end_char": 1839,
       "text_hash": "sha256:5acc209f48652b5bd9b45e9ab10f6981926ab7efa556bb79fb17895ea9c24c3d"
     },
     {
-      "id": "2df75e79-9e81-5215-bee4-6c2771f83826",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "id": "7ea7ae32-0a1a-5771-aacd-70ab0903b769",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 318,
       "end_char": 325,
       "text_hash": "sha256:e94e324637f336743695ce666fa388f7be979cbe75366e2b782e6e397cb2a356"
     },
     {
-      "id": "6308c813-9c8f-5c0b-9018-21a085e76bbb",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "id": "ca48fbdb-2843-5451-9a52-1e2f52009654",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 393,
       "end_char": 400,
       "text_hash": "sha256:c0fd232737d3d64d337ba68faeec7604d7b60ad9f0458fdb6fe1d5b29530f81d"
     },
     {
-      "id": "af3bdfa9-c037-5624-8ab7-c0026f4f9038",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "id": "e83756d5-9858-5b76-98a8-53f692ade17b",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 469,
       "end_char": 472,
       "text_hash": "sha256:983bd614bb5afece5ab3b6023f71147cd7b6bc2314f9d27af7422541c6558389"
     },
     {
-      "id": "ce228ad9-e7f0-58fe-962c-ea6a3604e761",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "4fd72c09-dda2-5adf-862a-f1f32511d8b8",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 613,
       "end_char": 623,
       "text_hash": "sha256:929bfa3382c31a967c10a4f7fdafcfb78d13c6dbb845895c5c7932a71e0cc04d"
     },
     {
-      "id": "18f0d340-9a22-5fc1-8f55-772d490fefd9",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "5097762c-a100-50b2-9f24-aeb4354b12fd",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 676,
       "end_char": 682,
       "text_hash": "sha256:b6b3558797a4cba310661736ede13da6a2d3be6123e50e4520b702ca1ad7a87c"
     },
     {
-      "id": "45e73e73-b386-541e-957f-f0920002b711",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "159431bd-1f38-5941-bc5c-c5608f8260e9",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 725,
       "end_char": 726,
       "text_hash": "sha256:d4f85d36757c12f0c6dab57721287f327efbfc46ea8c0f820301067f8627fc0f"
     },
     {
-      "id": "45385da9-734b-5bb3-8db9-ad8af78aced8",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "8abbc095-d19e-51b5-9658-467231a148eb",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 806,
       "end_char": 807,
       "text_hash": "sha256:bda050585a00f0f6cb502350559d75532ae3b244c9498b996e7c5df2d98dfc8d"
     },
     {
-      "id": "4da52e8d-00ba-51d4-8658-2d785db0f167",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "9b8426ac-cfbe-5122-8569-5ac7b232d87d",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 890,
       "end_char": 894,
       "text_hash": "sha256:004a9e0878ff83e6b91f50d50dad439d2065c6cbb0d20f1f328b2fd75e085d6a"
     },
     {
-      "id": "a8ae8c16-3f36-5748-bdc9-028b64faede2",
-      "section_id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
+      "id": "48cbad4b-b459-5ef7-9b25-3c7e18883fac",
+      "section_id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
       "start_char": 1331,
       "end_char": 1336,
       "text_hash": "sha256:74df1a8f5d8ebfc937c12b9ac7a8911566db27d1a574322f2682c482f824cc95"
     },
     {
-      "id": "ca529af0-f75b-5a61-9daa-381a164ec5b2",
-      "section_id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
+      "id": "28b69406-c443-5e53-912d-584ae9975e15",
+      "section_id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
       "start_char": 1643,
       "end_char": 1650,
       "text_hash": "sha256:e94e324637f336743695ce666fa388f7be979cbe75366e2b782e6e397cb2a356"
     },
     {
-      "id": "899c02cc-e9dc-52a4-9c55-1fa6ea50273c",
-      "section_id": "1fed683f-817b-5362-8eaa-cf917a494c83",
+      "id": "7925ff55-4141-51cd-b687-b9d9dd1dcfa8",
+      "section_id": "4927a995-5927-5446-9e04-da015b0bec77",
       "start_char": 1773,
       "end_char": 1780,
       "text_hash": "sha256:c406d2c219087128469c23ed541129e7101cc81d35b6e4e7a7570fb8fa51b135"
     },
     {
-      "id": "1354d3f6-f21c-5854-afd3-5a9375238105",
-      "section_id": "1fed683f-817b-5362-8eaa-cf917a494c83",
+      "id": "21f03ff1-12cb-5c37-8fb0-d9507efa8dd8",
+      "section_id": "4927a995-5927-5446-9e04-da015b0bec77",
       "start_char": 1818,
       "end_char": 1822,
       "text_hash": "sha256:1e181f0934d441445f03ff51c972ef44275b830c10a80401e53b27bf5baf327a"
@@ -294,8 +322,8 @@
   ],
   "tables": [
     {
-      "id": "e433718d-753e-572a-8b39-f33e8c5523fb",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "335d7fa8-f21d-52d1-a4b6-b7af8afef3fc",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "order": 0,
       "caption": "Condensed consolidated results (synthetic)",
       "headers": [
@@ -322,8 +350,8 @@
       ]
     },
     {
-      "id": "fc2fd09f-a015-57a9-a03f-bff24a7b6169",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "id": "4d56b547-54a4-5dd3-9384-c1616d45c485",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "order": 1,
       "caption": "Inner detail (synthetic)",
       "headers": [
@@ -390,8 +418,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "1,234.5",
-      "span_id": "2df75e79-9e81-5215-bee4-6c2771f83826",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "span_id": "7ea7ae32-0a1a-5771-aacd-70ab0903b769",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 318,
       "end_char": 325
     },
@@ -404,8 +432,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "(2,500)",
-      "span_id": "6308c813-9c8f-5c0b-9018-21a085e76bbb",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "span_id": "ca48fbdb-2843-5451-9a52-1e2f52009654",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 393,
       "end_char": 400
     },
@@ -418,8 +446,8 @@
       "sign": "-",
       "format": null,
       "raw_text": "300",
-      "span_id": "af3bdfa9-c037-5624-8ab7-c0026f4f9038",
-      "section_id": "eff933ff-566a-525e-b5a7-78a5e82a873b",
+      "span_id": "e83756d5-9858-5b76-98a8-53f692ade17b",
+      "section_id": "eb5db6bb-8801-5e8f-af5c-2ac06a748e52",
       "start_char": 469,
       "end_char": 472
     },
@@ -432,8 +460,8 @@
       "sign": null,
       "format": "ixt:num-comma-decimal",
       "raw_text": "987.654,32",
-      "span_id": "ce228ad9-e7f0-58fe-962c-ea6a3604e761",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "span_id": "4fd72c09-dda2-5adf-862a-f1f32511d8b8",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 613,
       "end_char": 623
     },
@@ -446,8 +474,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "45,600",
-      "span_id": "18f0d340-9a22-5fc1-8f55-772d490fefd9",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "span_id": "5097762c-a100-50b2-9f24-aeb4354b12fd",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 676,
       "end_char": 682
     },
@@ -460,8 +488,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "–",
-      "span_id": "45e73e73-b386-541e-957f-f0920002b711",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "span_id": "159431bd-1f38-5941-bc5c-c5608f8260e9",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 725,
       "end_char": 726
     },
@@ -474,8 +502,8 @@
       "sign": null,
       "format": "ixt:fixed-zero",
       "raw_text": "—",
-      "span_id": "45385da9-734b-5bb3-8db9-ad8af78aced8",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "span_id": "8abbc095-d19e-51b5-9658-467231a148eb",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 806,
       "end_char": 807
     },
@@ -488,8 +516,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "1.25",
-      "span_id": "4da52e8d-00ba-51d4-8658-2d785db0f167",
-      "section_id": "d78d4725-af62-58dc-bc0d-3cbe88f7062a",
+      "span_id": "9b8426ac-cfbe-5122-8569-5ac7b232d87d",
+      "section_id": "ff817ea7-a970-55ff-8fde-5d67c8d89258",
       "start_char": 890,
       "end_char": 894
     },
@@ -502,8 +530,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "9,850",
-      "span_id": "a8ae8c16-3f36-5748-bdc9-028b64faede2",
-      "section_id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
+      "span_id": "48cbad4b-b459-5ef7-9b25-3c7e18883fac",
+      "section_id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
       "start_char": 1331,
       "end_char": 1336
     },
@@ -516,8 +544,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "1,234.5",
-      "span_id": "ca529af0-f75b-5a61-9daa-381a164ec5b2",
-      "section_id": "c3709282-7460-5dd7-83e7-cd92f055fe48",
+      "span_id": "28b69406-c443-5e53-912d-584ae9975e15",
+      "section_id": "91aad2ba-d11d-5ba2-972a-5270f5e6a5e7",
       "start_char": 1643,
       "end_char": 1650
     },
@@ -530,8 +558,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "250,000",
-      "span_id": "899c02cc-e9dc-52a4-9c55-1fa6ea50273c",
-      "section_id": "1fed683f-817b-5362-8eaa-cf917a494c83",
+      "span_id": "7925ff55-4141-51cd-b687-b9d9dd1dcfa8",
+      "section_id": "4927a995-5927-5446-9e04-da015b0bec77",
       "start_char": 1773,
       "end_char": 1780
     },
@@ -544,8 +572,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "0.85",
-      "span_id": "1354d3f6-f21c-5854-afd3-5a9375238105",
-      "section_id": "1fed683f-817b-5362-8eaa-cf917a494c83",
+      "span_id": "21f03ff1-12cb-5c37-8fb0-d9507efa8dd8",
+      "section_id": "4927a995-5927-5446-9e04-da015b0bec77",
       "start_char": 1818,
       "end_char": 1822
     }
@@ -562,7 +590,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "2df75e79-9e81-5215-bee4-6c2771f83826",
+      "source_span_id": "7ea7ae32-0a1a-5771-aacd-70ab0903b769",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax|USD|duration:2027-01-01:2027-03-31|",
@@ -580,7 +608,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "6308c813-9c8f-5c0b-9018-21a085e76bbb",
+      "source_span_id": "ca48fbdb-2843-5451-9a52-1e2f52009654",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:RestructuringCharges|USD|duration:2027-01-01:2027-03-31|",
@@ -598,7 +626,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "af3bdfa9-c037-5624-8ab7-c0026f4f9038",
+      "source_span_id": "e83756d5-9858-5b76-98a8-53f692ade17b",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:OperatingIncomeLoss|USD|duration:2027-01-01:2027-03-31|",
@@ -618,7 +646,7 @@
       "dimensions": {
         "srt:StatementGeographicalAxis": "syn:EuropeMember"
       },
-      "source_span_id": "ce228ad9-e7f0-58fe-962c-ea6a3604e761",
+      "source_span_id": "4fd72c09-dda2-5adf-862a-f1f32511d8b8",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax|EUR|duration:2027-01-01:2027-03-31|srt:StatementGeographicalAxis=syn:EuropeMember",
@@ -639,7 +667,7 @@
         "srt:StatementGeographicalAxis": "syn:EuropeMember",
         "srt:ProductOrServiceAxis": "syn:CloudSubscriptionMember"
       },
-      "source_span_id": "18f0d340-9a22-5fc1-8f55-772d490fefd9",
+      "source_span_id": "5097762c-a100-50b2-9f24-aeb4354b12fd",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax|USD|duration:2027-01-01:2027-03-31|srt:ProductOrServiceAxis=syn:CloudSubscriptionMember;srt:StatementGeographicalAxis=syn:EuropeMember",
@@ -657,7 +685,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "45e73e73-b386-541e-957f-f0920002b711",
+      "source_span_id": "159431bd-1f38-5941-bc5c-c5608f8260e9",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:ImpairmentOfIntangibleAssetsExcludingGoodwill|USD|duration:2027-01-01:2027-03-31|",
@@ -675,7 +703,7 @@
       "period_start": null,
       "period_end": null,
       "dimensions": {},
-      "source_span_id": "45385da9-734b-5bb3-8db9-ad8af78aced8",
+      "source_span_id": "8abbc095-d19e-51b5-9658-467231a148eb",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:LossContingencyAccrualAtCarryingValue|USD|instant:2027-03-31|",
@@ -693,7 +721,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "4da52e8d-00ba-51d4-8658-2d785db0f167",
+      "source_span_id": "9b8426ac-cfbe-5122-8569-5ac7b232d87d",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:EarningsPerShareDiluted|USD/shares|duration:2027-01-01:2027-03-31|",
@@ -711,7 +739,7 @@
       "period_start": null,
       "period_end": null,
       "dimensions": {},
-      "source_span_id": "a8ae8c16-3f36-5748-bdc9-028b64faede2",
+      "source_span_id": "48cbad4b-b459-5ef7-9b25-3c7e18883fac",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:Assets|USD|instant:2027-03-31|",
@@ -729,7 +757,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "ca529af0-f75b-5a61-9daa-381a164ec5b2",
+      "source_span_id": "28b69406-c443-5e53-912d-584ae9975e15",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax|USD|duration:2027-01-01:2027-03-31|",
@@ -747,7 +775,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "899c02cc-e9dc-52a4-9c55-1fa6ea50273c",
+      "source_span_id": "7925ff55-4141-51cd-b687-b9d9dd1dcfa8",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "us-gaap:WeightedAverageNumberOfSharesOutstandingBasic|shares|duration:2027-01-01:2027-03-31|",
@@ -765,7 +793,7 @@
       "period_start": "2027-01-01",
       "period_end": "2027-03-31",
       "dimensions": {},
-      "source_span_id": "1354d3f6-f21c-5854-afd3-5a9375238105",
+      "source_span_id": "21f03ff1-12cb-5c37-8fb0-d9507efa8dd8",
       "reported_or_derived": "reported",
       "confidence": 1.0,
       "fact_key": "syn:GrossMarginRatio|pure|duration:2027-01-01:2027-03-31|",
