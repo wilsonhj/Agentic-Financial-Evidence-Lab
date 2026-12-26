@@ -88,7 +88,7 @@ describe("review interaction state", () => {
         result.proposal_versions = { [initialFixture().proposals[1]!.id]: 2 };
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(result)));
       const v = view(() =>
-        ReviewQueue({ proposals: [p], permissions: initialFixture().permissions }),
+        ReviewQueue({ readOnly: false, proposals: [p], permissions: initialFixture().permissions }),
       );
       (props(findOne(v.tree(), (e) => e.type === "input")).onChange as (e: unknown) => void)({
         target: { checked: true },
@@ -107,7 +107,7 @@ describe("review interaction state", () => {
         .mockResolvedValueOnce(Response.json(resultFor(p.id)));
     vi.stubGlobal("fetch", fetcher);
     const v = view(() =>
-      ReviewQueue({ proposals: [p], permissions: initialFixture().permissions }),
+      ReviewQueue({ readOnly: false, proposals: [p], permissions: initialFixture().permissions }),
     );
     const checkbox = findOne(v.tree(), (e) => e.type === "input" && props(e).type === "checkbox");
     (props(checkbox).onChange as (e: unknown) => void)({ target: { checked: true } });
@@ -130,7 +130,7 @@ describe("review interaction state", () => {
       .mockResolvedValueOnce(Response.json({ ...p, version: 2 }));
     vi.stubGlobal("fetch", fetcher);
     const v = view(() =>
-      ReviewQueue({ proposals: [p], permissions: initialFixture().permissions }),
+      ReviewQueue({ readOnly: false, proposals: [p], permissions: initialFixture().permissions }),
     );
     (props(findOne(v.tree(), (e) => e.type === "input")).onChange as (e: unknown) => void)({
       target: { checked: true },
@@ -162,7 +162,9 @@ describe("review interaction state", () => {
         .mockResolvedValueOnce(Response.json(state.permissions))
         .mockResolvedValueOnce(Response.json(state.conflicts[0])),
     );
-    const v = view(() => ReviewQueue({ proposals: [p], permissions: state.permissions }));
+    const v = view(() =>
+      ReviewQueue({ readOnly: false, proposals: [p], permissions: state.permissions }),
+    );
     (props(findOne(v.tree(), (e) => e.type === "input")).onChange as (e: unknown) => void)({
       target: { checked: true },
     });
@@ -178,7 +180,11 @@ describe("review interaction state", () => {
     const other = { ...selected(), id: initialFixture().proposals[1]!.id };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(resultFor(pending.id))));
     const v = view(() =>
-      ReviewQueue({ proposals: [pending, other], permissions: initialFixture().permissions }),
+      ReviewQueue({
+        readOnly: false,
+        proposals: [pending, other],
+        permissions: initialFixture().permissions,
+      }),
     );
     const first = findAll(v.tree(), (e) => e.type === "input" && props(e).type === "checkbox")[0]!;
     (props(first).onChange as (e: unknown) => void)({ target: { checked: true } });
@@ -209,7 +215,7 @@ describe("review interaction state", () => {
         .mockResolvedValueOnce(Response.json({ ...p, state: "accepted", version: 2 })),
     );
     const v = view(() =>
-      ReviewQueue({ proposals: [p], permissions: initialFixture().permissions }),
+      ReviewQueue({ readOnly: false, proposals: [p], permissions: initialFixture().permissions }),
     );
     (props(findOne(v.tree(), (e) => e.type === "input")).onChange as (e: unknown) => void)({
       target: { checked: true },
@@ -236,7 +242,11 @@ describe("review interaction state", () => {
         .mockResolvedValueOnce(Response.json({ ...pending, state: "accepted", version: 2 })),
     );
     const v = view(() =>
-      ReviewQueue({ proposals: [pending, other], permissions: initialFixture().permissions }),
+      ReviewQueue({
+        readOnly: false,
+        proposals: [pending, other],
+        permissions: initialFixture().permissions,
+      }),
     );
     const first = findAll(v.tree(), (e) => e.type === "input" && props(e).type === "checkbox")[0]!;
     (props(first).onChange as (e: unknown) => void)({ target: { checked: true } });
@@ -279,7 +289,7 @@ describe("review interaction state", () => {
       }),
     );
     const v = view(() =>
-      ReviewQueue({ proposals: [first, second], permissions: state.permissions }),
+      ReviewQueue({ readOnly: false, proposals: [first, second], permissions: state.permissions }),
     );
     const select = (id: string, checked: boolean) => {
       const box = findOne(
@@ -318,7 +328,7 @@ describe("review interaction state", () => {
         .mockResolvedValueOnce(Response.json(resultFor(p.id))),
     );
     const v = view(() =>
-      ReviewQueue({ proposals: [p], permissions: initialFixture().permissions }),
+      ReviewQueue({ readOnly: false, proposals: [p], permissions: initialFixture().permissions }),
     );
     (props(findOne(v.tree(), (e) => e.type === "input")).onChange as (e: unknown) => void)({
       target: { checked: true },
@@ -344,7 +354,7 @@ describe("review interaction state", () => {
   it("keeps viewer actions disabled and handles permission refresh failure", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 403 })));
     const permissions = { ...initialFixture().permissions, allowed_actions: [] };
-    const v = view(() => ReviewQueue({ proposals: [], permissions }));
+    const v = view(() => ReviewQueue({ readOnly: false, proposals: [], permissions }));
     expect(props(v.button("Submit atomic review")).disabled).toBe(true);
     v.click("Refresh comparison and permissions");
     await vi.waitFor(() => expect(v.status()).toContain("permissions"));
@@ -355,7 +365,7 @@ describe("run and correction commands", () => {
   it.each(["create", "cancel", "rerun", "correct"] as const)(
     "disables %s without the authoritative permission",
     (action) => {
-      const v = view(() => ActionForm({ action, path: "runs", permitted: false }));
+      const v = view(() => ActionForm({ readOnly: false, action, path: "runs", permitted: false }));
       expect(
         props(findOne(v.tree(), (e) => e.type === "button" && props(e).type === "submit")).disabled,
       ).toBe(true);
@@ -370,7 +380,13 @@ describe("run and correction commands", () => {
           .mockResolvedValue(Response.json(state.runs[0], { headers: { etag: '"new"' } }));
       vi.stubGlobal("fetch", fetcher);
       const v = view(() =>
-        ActionForm({ action, path: "runs", permitted: true, initialEtag: '"old"' }),
+        ActionForm({
+          readOnly: false,
+          action,
+          path: "runs",
+          permitted: true,
+          initialEtag: '"old"',
+        }),
       );
       if (action !== "cancel")
         v.field(
@@ -401,6 +417,7 @@ describe("run and correction commands", () => {
     vi.stubGlobal("fetch", fetcher);
     const v = view(() =>
       ActionForm({
+        readOnly: false,
         action: "correct",
         path: `approved/${approved.record_id}/corrections`,
         permitted: true,
@@ -446,6 +463,7 @@ describe("run and correction commands", () => {
     vi.stubGlobal("fetch", fetcher);
     const v = view(() =>
       ActionForm({
+        readOnly: false,
         action: "rerun",
         path: `runs/${run.id}/rerun`,
         permitted: true,
@@ -462,7 +480,9 @@ describe("run and correction commands", () => {
   it("rejects malformed edits locally and does not fabricate an action receipt", async () => {
     const fetcher = vi.fn();
     vi.stubGlobal("fetch", fetcher);
-    const v = view(() => ActionForm({ action: "correct", path: "approved", permitted: true }));
+    const v = view(() =>
+      ActionForm({ readOnly: false, action: "correct", path: "approved", permitted: true }),
+    );
     v.field("correct-draft", "{}");
     v.submit();
     await vi.waitFor(() => expect(v.status()).toContain("complete valid replacement"));

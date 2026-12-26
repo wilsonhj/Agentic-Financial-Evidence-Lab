@@ -91,11 +91,11 @@ function keepReviewableIds(
 export function ReviewQueue({
   proposals,
   permissions: initialPermissions,
-  readOnly = false,
+  readOnly,
 }: {
   proposals: Proposal[];
   permissions: Permissions;
-  readOnly?: boolean;
+  readOnly: boolean;
 }) {
   const [rows, setRows] = useState(proposals);
   const [permissions, setPermissions] = useState(initialPermissions);

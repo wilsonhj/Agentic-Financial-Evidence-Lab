@@ -15,13 +15,13 @@ export function ActionForm({
   action,
   path,
   permitted,
-  readOnly = false,
+  readOnly,
   initialEtag = null,
 }: {
   action: "create" | "cancel" | "rerun" | "correct";
   path: string;
   permitted: boolean;
-  readOnly?: boolean;
+  readOnly: boolean;
   initialEtag?: string | null;
 }) {
   const [draft, setDraft] = useState("");

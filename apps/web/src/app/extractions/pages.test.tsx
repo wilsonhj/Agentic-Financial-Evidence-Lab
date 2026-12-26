@@ -61,6 +61,7 @@ describe("mounted extraction pages", () => {
     vi.stubEnv("VERCEL", "1");
     for (const load of [
       () => Queue({}),
+      () => Proposal({ params: Promise.resolve({ id: fixtureId(3) }) }),
       () => Runs({}),
       () => Run({ params: Promise.resolve({ runId: FIXTURE_RUN }) }),
       () => Approved({ params: Promise.resolve({ recordId: FIXTURE_RECORD }) }),
