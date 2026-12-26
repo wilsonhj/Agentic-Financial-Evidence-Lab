@@ -400,6 +400,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("visibility:hidden;visibility:bogus", True),
         ("visibility:hidden;visibility:inherit", False),
         ("display:'none'", False),
+        ("display:none;display:block 'x'", True),
+        ("visibility:hidden;visibility:revert-layer", False),
         ("display:none!important;display:block", True),
         ("display:none;display:block ! important", False),
     ],
@@ -561,6 +563,8 @@ def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> 
         (6, "Item 8. “Financial Statements and Supplementary Data” describes our hedges in it."),
         (5, "Item 7, “Management’s Discussion and Analysis,” explains how rates hit operations."),
         (5, "Item 7. “Management’s Discussion and Analysis” explains how rates hit our operations"),
+        (5, "Item 7. “Management’s Discussion and Analysis” of this report discusses operations."),
+        (8, "Item 15. Exhibits are filed with the financial statement schedules."),
     ],
 )
 def test_a_sentence_about_the_next_item_is_not_its_heading(following: int, reference: str) -> None:
@@ -575,6 +579,31 @@ def test_a_visible_item_line_after_hidden_text_still_needs_a_section() -> None:
     assert _headings(_parse(html)) == [ROOT_HEADING]
 
 
+@pytest.mark.parametrize(
+    ("position", "heading"),
+    [
+        (0, "Item 1, Business"),
+        (5, "Item 7. Management’s Discussion and Analysis of Consolidated Financial Condition"),
+        (6, "Item 8. Financial Statements and Supplementary Data and Schedules"),
+        (7, "Item 7A. Quantitative and Qualitative Disclosures Regarding Market Risk"),
+        (3, "Item 4A. Executive Officers of the Corporation"),
+    ],
+)
+def test_other_wordings_of_a_heading_open_its_section(position: int, heading: str) -> None:
+    number = heading.split()[1].strip(".,")
+    items = [i for i in TEN_K if i.split()[1].strip(".") != number]
+    items.insert({"7A": 6, "4A": 4}.get(number, position), heading)
+    assert _headings(_parse(_filing(items, toc=""))) == [ROOT_HEADING, *items]
+
+
+def test_a_reference_to_part_two_does_not_end_a_part_one_item() -> None:
+    again = _div("Part II, Item 1A of this report discusses these risks.") + _div(
+        "Item 2. Management's Discussion and Analysis (Continued)"
+    )
+    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), again + _div(TEN_Q[2]))
+    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
+
+
 def test_part_two_items_of_a_10_q_are_not_taken_for_part_one_items() -> None:
     first, second = TEN_Q[:3], "Item 4. {}"
     for title, sections in (
@@ -582,9 +611,9 @@ def test_part_two_items_of_a_10_q_are_not_taken_for_part_one_items() -> None:
         ("Votes of Our Holders", 0),
     ):
         items = "".join(_div(i) + _div(BODY * 9) for i in first)
-        html = items + _div("PART II - OTHER INFORMATION") + _div(second.format(title))
-        headings = _headings(_parse(html + _div(BODY * 9)))
-        assert len(headings) == 1 + sections, title
+        for part in ("PART II - OTHER INFORMATION", "PART II — OTHER <b>INFOR</b>MATION"):
+            html = items + _div(part) + _div(second.format(title)) + _div(BODY * 9)
+            assert len(_headings(_parse(html))) == 1 + sections, title
 
 
 def test_a_heading_repeated_on_later_pages_opens_one_section() -> None:

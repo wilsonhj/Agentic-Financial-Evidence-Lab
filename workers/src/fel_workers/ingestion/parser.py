@@ -115,9 +115,11 @@ _CSS_VALUES = {
         "none block contents flex flow-root grid inline inline-block inline-flex inline-grid"
         " inline-table list-item table table-caption table-cell table-column table-column-group"
         " table-footer-group table-header-group table-row table-row-group"
-        " inherit initial revert unset".split()
+        " inherit initial revert revert-layer unset".split()
     ),
-    "visibility": frozenset("visible hidden collapse inherit initial revert unset".split()),
+    "visibility": frozenset(
+        "visible hidden collapse inherit initial revert revert-layer unset".split()
+    ),
 }
 # Neither can hold a declaration, and a "/*" inside a string opens no comment.
 _CSS_STRING_OR_COMMENT = re.compile(r"""'[^']*'|"[^"]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
@@ -278,7 +280,11 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
         return True, None
     style: dict[str, str] = {}
     important: set[str] = set()
-    css = _CSS_STRING_OR_COMMENT.sub(" ", attrs.get("style") or "").lower()
+    css = _CSS_STRING_OR_COMMENT.sub(
+        # A string makes a value invalid; a comment only separates words.
+        lambda found: " " if found[0].startswith("/*") else " '' ",
+        attrs.get("style") or "",
+    ).lower()
     for declaration in css.split(";"):
         name, _, value = declaration.partition(":")
         value, mark, priority = value.partition("!")

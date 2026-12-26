@@ -20,68 +20,78 @@ __all__ = ["MAX_HEADING_CHARS", "find_item_headings"]
 
 MAX_HEADING_CHARS: Final = 300
 
-# (item number, start of the title, rest of the title), in the order of the
-# form. Text is compared without case, spaces and punctuation, because inline
-# markup can split a word ("Ris k Factors") and filers vary the punctuation.
-_MANAGEMENT: Final = ("managements?discussionandanalysis", r"(?:of\w{0,40}operations?)?")
-_MARKET_RISK: Final = (
-    "(?:quantitativeandqualitative|qualitativeandquantitative)disclosures?",
-    r"(?:about|of|on)\w{0,20}risks?",
-)
-_SUPPLEMENTARY: Final = "(?:andsupplementary(?:financial)?(?:data|information|schedules?))?"
+# (item number, start of the title), in the order of the form. Text is compared
+# without case, spaces and punctuation, because inline markup can split a word
+# ("Ris k Factors") and filers vary the punctuation.
+_MANAGEMENT: Final = "managements?discussionandanalysis"
+_MARKET_RISK: Final = "(?:quantitativeandqualitative|qualitativeandquantitative)disclosures?"
 _RESERVED: Final = "(?:removedand)?reserved"
-_Outline = tuple[tuple[str, str, str], ...]
+_Outline = tuple[tuple[str, str], ...]
 _TEN_K: Final[_Outline] = (
-    ("1", "(?:descriptionof)?(?:our)?business", "(?:description)?"),
-    ("1a", "riskfactors", ""),
-    ("1b", "unresolvedstaffcomments", ""),
-    ("1c", "cybersecurity", r"(?:\w*disclosures?)?"),
-    ("2", "(?:descriptionof)?propert(?:y|ies)", ""),
-    ("3", "legalproceedings", ""),
-    ("4", f"(?:minesafetydisclosures?|submissionofmatters|{_RESERVED})", r"(?:\w*holders)?"),
-    ("4a", r"(?:information\w{0,20})?executiveofficers", r"(?:ofthe(?:registrant|company))?"),
-    ("5", "marketfor", r"\w*securities"),
-    ("6", f"(?:selected(?:consolidated)?financialdata|{_RESERVED})", ""),
-    ("7", *_MANAGEMENT),
-    ("7a", *_MARKET_RISK),
-    ("8", "(?:consolidated)?financialstatements", _SUPPLEMENTARY),
-    ("9", "changesinanddisagreements", r"\w*disclosures?"),
-    ("9a", "controlsandprocedures", ""),
-    ("9b", "otherinformation", ""),
-    ("9c", "disclosuresregardingforeign|disclosureregardingforeign", r"\w*inspections?"),
-    ("10", "directors", r"\w*governance"),
-    ("11", "executivecompensation", ""),
-    ("12", "securityownership", r"\w*matters"),
-    ("13", "certainrelationships", r"\w*(?:independence|transactions)"),
-    ("14", "principal(?:independent)?account(?:ing|ant)", r"\w*services"),
+    ("1", "(?:descriptionof)?(?:our)?business"),
+    ("1a", "riskfactors"),
+    ("1b", "unresolvedstaffcomments"),
+    ("1c", "cybersecurity"),
+    ("2", "(?:descriptionof)?propert(?:y|ies)"),
+    ("3", "legalproceedings"),
+    ("4", f"(?:minesafetydisclosures?|submissionofmatters|{_RESERVED})"),
+    ("4a", r"(?:information\w{0,20})?executiveofficers"),
+    ("5", "marketfor"),
+    ("6", f"(?:selected(?:consolidated)?financialdata|{_RESERVED})"),
+    ("7", _MANAGEMENT),
+    ("7a", _MARKET_RISK),
+    ("8", "(?:consolidated)?financialstatements"),
+    ("9", "changesinanddisagreements"),
+    ("9a", "controlsandprocedures"),
+    ("9b", "otherinformation"),
+    ("9c", "disclosures?regardingforeign"),
+    ("10", "directors"),
+    ("11", "executivecompensation"),
+    ("12", "securityownership"),
+    ("13", "certainrelationships"),
+    ("14", "principal(?:independent)?account(?:ing|ant)"),
     # Item 16 (Form 10-K Summary, normally "None") opens no section: many filers
     # print the financial statements of Item 15 after it.
-    ("15", "exhibits?", r"\w*schedules?"),
+    ("15", "exhibits?"),
 )
 _TEN_Q: Final[_Outline] = (
     (
         "1",
         "(?:unaudited)?(?:interim)?(?:condensed)?(?:consolidated)?(?:interim)?financialstatements",
-        f"(?:{_SUPPLEMENTARY}|unaudited)",
     ),
-    ("2", *_MANAGEMENT),
-    ("3", *_MARKET_RISK),
-    ("4", "controlsandprocedures", ""),
-    ("1", "legalproceedings", ""),
-    ("1a", "riskfactors", ""),
-    ("2", "unregisteredsales", r"\w*(?:proceeds|securities)"),
-    ("3", "defaultsuponseniorsecurities", ""),
-    ("4", f"(?:minesafetydisclosures?|submissionofmatters|{_RESERVED})", r"(?:\w*holders)?"),
-    ("5", "otherinformation", ""),
-    ("6", "exhibits?", r"\w{0,40}"),
+    ("2", _MANAGEMENT),
+    ("3", _MARKET_RISK),
+    ("4", "controlsandprocedures"),
+    ("1", "legalproceedings"),
+    ("1a", "riskfactors"),
+    ("2", "unregisteredsales"),
+    ("3", "defaultsuponseniorsecurities"),
+    ("4", f"(?:minesafetydisclosures?|submissionofmatters|{_RESERVED})"),
+    ("5", "otherinformation"),
+    ("6", "exhibits?"),
 )
+# The only words that may follow the start of a title. Any other word, such as a
+# verb, makes the text a sentence about the item and not its heading.
+_TITLE_WORDS: Final = (
+    "about accountants? accounting analysis and beneficial by certain changes? common company"
+    " compensation condensed conditions? consolidated continued corporate corporation data"
+    " description directors? disagreements disclosures? dividends? equity executive fees"
+    " financial for foreign form8k from governance holders? in independence index information"
+    " inspections? interests? issuers? jurisdictions? liquidity management market matters of"
+    " officers? on operations? our owners? ownership partnership policy prevent proceeds"
+    " procedures purchases? quarterly registrants? regarding related relating relations?"
+    " relationships? repurchases? reports? results? risks? sales? schedules? securit(?:y|ies)"
+    " services? shares? statements? stock strategy supplement(?:al|ary) that the to transactions?"
+    " trust unaudited units? use vote voting with a"
+).split()
+_TITLE_END: Final = f"(?:{'|'.join(_TITLE_WORDS)})*"
 # Without these a filing has no usable outline, whatever its text lists.
 _REQUIRED: Final = {_TEN_K: (0, 10, 12), _TEN_Q: (0, 1)}
 _TEN_Q_PART_ONE: Final = 4  # Its first items. Part II uses their numbers again.
 _PART: Final = "(?:part(?:i{1,3}|iv)(?:financialinformation|otherinformation)?)?"
 # A line that starts like an Item heading: a number, then no lowercase word
 # ("Item 7 of our report"), comma or longer number ("Item 601", "Item 5.02").
-_GAP: Final = r"[^\S\n]*"
+_GAP: Final = r"[^\S\n]*+"
 _ITEM_LINE: Final = re.compile(
     rf"^[ \u200b]*(?i:(?:part{_GAP}[iv]+\b[^\w\n]*(?:(?:financial|other) information[^\w\n]*)?)?"
     rf"i\s?t\s?e\s?m(?:s{_GAP}(?P<many>\d{{1,2}})(?!\d)"
@@ -89,10 +99,7 @@ _ITEM_LINE: Final = re.compile(
     rf"(?(many)|(?!\d|\.\d|{_GAP}(?:[a-z0-9,;)]|[A-C]\b)))",
     re.MULTILINE,
 )
-_PART_TWO_LINE: Final = re.compile(
-    rf"^[^\w\n]*(?i:part{_GAP}ii)\b(?=[^\w\n]*$|[^\w\n]*(?i:other information|i\s?t\s?e\s?m)\b)",
-    re.MULTILINE,
-)
+_PART_LINE: Final = re.compile(rf"^[^\w\n]*+(?i:part{_GAP}ii)\b[^\n]*", re.MULTILINE)
 
 
 def _squash(text: str) -> str:
@@ -110,6 +117,15 @@ def _item_lines(text: str) -> list[tuple[int, str]]:
     return [(end, number) for end, number in lines if number != "16"]
 
 
+def _part_two_lines(text: str) -> list[int]:
+    """Return the end of each line that is a Part II heading, not a reference to Part II."""
+    return [
+        line.end()
+        for line in _PART_LINE.finditer(text)
+        if _squash(line[0]) in ("partii", "partiiotherinformation") or _ITEM_LINE.match(line[0])
+    ]
+
+
 def _outline_of(
     text_length: int,
     squashed: str,
@@ -119,7 +135,7 @@ def _outline_of(
     outline: _Outline,
 ) -> list[int]:
     headings = [
-        re.compile(f"{_PART}item{number}(?:{title}){rest}") for number, title, rest in outline
+        re.compile(f"{_PART}item{number}(?:{title}){_TITLE_END}") for number, title in outline
     ]
     found: list[tuple[int, int]] = []  # (outline position, block position)
     for block, (_, content) in enumerate(blocks):
@@ -136,12 +152,12 @@ def _outline_of(
         return []
     # An item that the filing names but that has no heading would silently
     # extend the item before it.
-    for index, (number, title, _) in enumerate(outline):
+    for index, (number, title) in enumerate(outline):
         if index not in positions and re.search(f"item{number}(?:{title})", squashed):
             return []
     starts = [blocks[block][0] for _, block in found]
     numbers = [outline[index][0] for index, _ in found]
-    in_form = Counter(number for number, _, _ in outline)
+    in_form = Counter(number for number, _ in outline)
     listed = Counter(number for end, number in lines if end <= starts[0])
     if (listed & in_form) - Counter(numbers):
         return []
@@ -168,14 +184,13 @@ def find_item_headings(text: str, blocks: Sequence[tuple[int, int]]) -> list[int
     contents: list[tuple[int, str]] = []
     for start, end in blocks:
         content = _squash(re.sub(r"\([^)]*\)", "", text[start:end]))
-        # Prose names an item in other ways ("Item 8, ..." or "Item 8 of ...").
-        if "item" in content and _ITEM_LINE.match(text[start:end]):
+        if "item" in content:
             contents.append((start, content))
     if not contents:
         return []
     squashed = _squash(text)
     lines = _item_lines(text)
-    part_two = [line.end() for line in _PART_TWO_LINE.finditer(text)]
+    part_two = _part_two_lines(text)
     for outline in (_TEN_K, _TEN_Q):
         if starts := _outline_of(len(text), squashed, lines, part_two, contents, outline):
             return starts
