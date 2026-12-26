@@ -45,9 +45,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         </header>
         {isFixtureMode() && (
           <aside className="demo-notice" aria-label="Demo notice">
-            <strong>Demo with synthetic data.</strong> The companies, filings and figures here are
-            fictional.
-            {isFixtureReadOnly() && " This demo is read-only: nothing you enter is saved."}
+            <strong>Demo:</strong> fictional companies and figures.
+            {isFixtureReadOnly() && " Read-only."}
           </aside>
         )}
         {children}

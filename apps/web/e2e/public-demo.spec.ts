@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
 
-import { RUN_PATH } from "./constants";
+import { REVENUE_DOC_ID, REVENUE_SPAN_ID, RUN_PATH } from "./constants";
 
 // The suite's own server opts in to fixture writes. This one serves the same
 // build as Vercel would, and must refuse them even with that opt-in present.
@@ -106,12 +106,59 @@ for (const width of [390, 1440])
     ]) {
       await page.goto(base + path);
       const notice = page.getByRole("complementary", { name: "Demo notice" });
-      await expect(notice, path).toContainText("are fictional");
-      await expect(notice, path).toContainText("read-only");
+      await expect(notice, path).toContainText("fictional companies and figures");
+      await expect(notice, path).toContainText("Read-only");
       const box = (await notice.boundingBox())!;
       expect(box.x + box.width, path).toBeLessThanOrEqual(width);
       expect(await page.locator('a[href*="example.test"]').count(), path).toBe(0);
     }
+  });
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+])
+  test(`the notice stays in view, clear of the citation, after a deep link at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    // Without smooth scrolling every position below is final when measured.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(`${base}/reader/${REVENUE_DOC_ID}?span=${REVENUE_SPAN_ID}`);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
+    const notice = page.getByRole("complementary", { name: "Demo notice" });
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    const bar = (await notice.boundingBox())!;
+    expect(bar.y).toBeGreaterThanOrEqual(0);
+    expect(bar.height).toBeLessThanOrEqual(44);
+    const bottom = bar.y + bar.height;
+
+    const cited = page.locator('.span-cite[data-pressed="true"] .span-text');
+    await expect(cited).toBeInViewport();
+    expect((await cited.boundingBox())!.y).toBeGreaterThanOrEqual(bottom);
+    // The section heading is what the deep link scrolls to.
+    const heading = page.locator(".document-pane section", { has: cited }).locator("h2,h3,h4");
+    expect((await heading.first().boundingBox())!.y).toBeGreaterThanOrEqual(bottom);
+    if (width === 1440)
+      for (const panel of [page.locator(".outline-nav"), page.locator(".evidence-panel")])
+        expect((await panel.boundingBox())!.y).toBeGreaterThanOrEqual(bottom);
+
+    // Tabbing backwards scrolls up: focus must not land underneath the notice.
+    await page.locator('button.span-mark[aria-pressed="true"]').focus();
+    let checked = 0;
+    for (;;) {
+      await page.keyboard.press("Shift+Tab");
+      const focused = await page.evaluate(() => {
+        const element = document.activeElement!;
+        if (element === document.body || element.closest(".site-header")) return null;
+        const { top } = element.getBoundingClientRect();
+        return { top, name: `${element.tagName} ${element.textContent?.slice(0, 40)}` };
+      });
+      if (!focused) break;
+      expect(focused.top, focused.name).toBeGreaterThanOrEqual(bottom);
+      checked += 1;
+    }
+    expect(checked).toBeGreaterThan(3);
   });
 
 test("site files ask not to be indexed and responses do not name the framework", async ({
@@ -123,4 +170,10 @@ test("site files ask not to be indexed and responses do not name the framework",
   const missing = await request.get(`${base}/no-such-page`);
   expect(missing.status()).toBe(404);
   expect(await missing.text()).toContain("Page not found");
+});
+
+test("an unknown filing shows a visible 404", async ({ page }) => {
+  await page.goto(`${base}/reader/00000000-0000-4000-8000-000000000000`);
+  await expect(page.getByText("404", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "404 Page not found" })).toBeVisible();
 });

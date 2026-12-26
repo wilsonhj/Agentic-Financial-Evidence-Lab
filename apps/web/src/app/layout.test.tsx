@@ -112,14 +112,14 @@ describe("RootLayout synthetic data notice", () => {
     const notice = markup.indexOf('<aside class="demo-notice" aria-label="Demo notice">');
     expect(notice).toBeGreaterThan(markup.indexOf("</header>"));
     expect(notice).toBeLessThan(markup.indexOf("page content"));
-    expect(markup).toContain("are fictional");
-    expect(markup).not.toContain("read-only");
+    expect(markup).toContain("fictional companies and figures");
+    expect(markup).not.toContain("Read-only");
   });
 
-  it("adds that nothing is saved on a public host", () => {
+  it("adds that a public host is read-only", () => {
     vi.stubEnv("FEL_DEPLOYMENT_MODE", "fixture");
     vi.stubEnv("VERCEL", "1");
-    expect(renderLayout()).toContain("read-only: nothing you enter is saved");
+    expect(renderLayout()).toContain("Read-only.");
   });
 
   it.each(["", "reader-smoke", "synthetic-http"])("is absent in mode %j", (mode) => {
