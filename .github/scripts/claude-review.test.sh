@@ -16,19 +16,19 @@ trap 'rm -rf "$RUNNER_TEMP"' EXIT
 
 gh() {
   case "$*" in
-    "pr view "*) echo "$current" ;;
+    "pr view "*) [[ -n $current ]] && echo "$current" ;;
     "api repos/$GH_REPO/issues/$PR/comments?"*" --paginate --jq "*)
       # Two pages: a human copying the marker, and an unrelated, newer bot comment.
       jq -r "$5" <<< "$comments"
       ;;
     "api --method "*)
-      jq -e '.body | startswith("<!-- fel:claude-review -->\n**Claude review: NOTES** (advisory, `abcdef0`)\n\nCheck this change.")' >/dev/null
-      echo "$3 $4"
+      echo "$3 $4 $(jq -r '.body | sub("\\A<!-- fel:claude-review -->\n"; "") | split("\n")[0]')"
       ;;
     *) echo "Unexpected gh command: $*" >&2; return 1 ;;
   esac
 }
 
+notes='**Claude review: NOTES** (advisory, `abcdef0`)'
 current=$HEAD_SHA
 comments='[{"id":10,"user":{"login":"alice"},"body":"<!-- fel:claude-review -->\ncopy"}]
 [{"id":14,"user":{"login":"github-actions[bot]"},"body":"Deployment complete"}]'
@@ -37,23 +37,27 @@ post() {
 $step"
 }
 actual=$(post)
-[[ $actual == "POST repos/$GH_REPO/issues/$PR/comments" ]]
+[[ $actual == "POST repos/$GH_REPO/issues/$PR/comments $notes" ]]
 comments='[{"id":11,"user":{"login":"github-actions[bot]"},"body":"<!-- fel:claude-review -->\nold"}]
 '"$comments"
 actual=$(post)
-[[ $actual == "PATCH repos/$GH_REPO/issues/comments/11" ]]
+[[ $actual == "PATCH repos/$GH_REPO/issues/comments/11 $notes" ]]
 current=def456
 actual=$(post)
 [[ -z $actual ]]
+# A failed lookup is an error, not a newer commit.
+current=
+if post; then
+  echo "A failed head lookup unexpectedly succeeded" >&2
+  exit 1
+fi
 current=$HEAD_SHA
-for RESULT in '{}' '{"verdict":"PASS","summary":"   "}' \
+# An unusable result must replace the earlier verdict.
+for RESULT in '' '{}' '{"verdict":"PASS","summary":"   "}' \
     '{"verdict":"GOOD","summary":"not a verdict"}' \
     '{"verdict":"NOTES","summary":"Check this change.","extra":true}' \
     "$RESULT $RESULT"; do
-  if actual=$(post); then
-    echo "Invalid review unexpectedly succeeded" >&2
-    exit 1
-  fi
-  [[ -z $actual ]]
+  actual=$(post)
+  [[ $actual == "PATCH repos/$GH_REPO/issues/comments/11 **Claude review: INCOMPLETE** (advisory, \`abcdef0\`)" ]]
 done
 echo 'Claude review summary: ok'

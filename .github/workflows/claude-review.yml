@@ -45,10 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # On the job, so that a skipped run does not cancel a review in progress. A
-    # re-run waits its turn: it may be for an older commit.
+    # re-run gets its own group: it may be for an older commit.
     concurrency:
-      group: claude-review-${{ github.event.pull_request.number }}
-      cancel-in-progress: ${{ github.run_attempt == 1 }}
+      group: claude-review-${{ github.event.pull_request.number }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write
@@ -152,7 +152,7 @@ jobs:
       - name: Post the summary
         if: ${{ !cancelled() }}
         env:
-          RESULT: ${{ steps.review.outputs.structured_output || '{"verdict":"INCOMPLETE","summary":"The review of this commit failed. See the workflow run."}' }}
+          RESULT: ${{ steps.review.outputs.structured_output }}
         run: |
           set -euo pipefail
           # Never edit a deployment notice or another workflow's comment.
@@ -164,11 +164,13 @@ jobs:
                    .verdict == "NOTES" or .verdict == "PASS") |
             select(.summary | type == "string" and test("\\S")) |
             {body: "\($marker)\n**Claude review: \(.verdict)** (advisory, `\($sha)`)\n\n\(.summary)"}
-          ' <<< "$RESULT")
+          ' <<< "$RESULT") || payload=$(jq -nc --arg sha "${HEAD_SHA:0:7}" --arg marker "$marker" '
+            {body: "\($marker)\n**Claude review: INCOMPLETE** (advisory, `\($sha)`)\n\nThe review returned no usable result. See the workflow run."}')
           id=$(gh api "repos/$GH_REPO/issues/$PR/comments?per_page=100" --paginate --jq \
             '.[] | select(.user.login == "github-actions[bot]" and
               (.body | startswith("<!-- fel:claude-review -->\n"))) | .id' | tail -n 1)
-          if [ "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" != "$HEAD_SHA" ]; then
+          head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+          if [ "$head" != "$HEAD_SHA" ]; then
             exit 0
           fi
           if [ -n "$id" ]; then
