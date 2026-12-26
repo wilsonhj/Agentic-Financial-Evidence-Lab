@@ -3,6 +3,7 @@
 import json
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -32,7 +33,8 @@ def begin(
     ``allow_bare`` is for endpoints that stored the response body alone before they
     adopted this envelope. Those rows have no request hash, so they always replay.
     """
-    digest = hash_json([org_id, endpoint, key]).removeprefix("sha256:")
+    # The table compares org_id as a uuid, so every spelling must take one lock.
+    digest = hash_json([str(UUID(org_id)), endpoint, key]).removeprefix("sha256:")
     lock = int.from_bytes(bytes.fromhex(digest[:16]), "big", signed=True)
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
     row = conn.execute(

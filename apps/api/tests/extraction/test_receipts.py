@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from app.auth import TenantContext
 from app.db import tenant_connection
+from fel_workers.extraction.hashing import hash_json
 
 
 def _module():
@@ -104,3 +105,17 @@ def test_concurrent_same_key_blocks_until_exact_first_commit(extraction_tenant, 
             )
         result = future.result(timeout=3)
     assert result.body == {"version": 1} and result.headers == {"ETag": '"v1"'}
+
+
+@pytest.mark.parametrize("spell", [str, lambda org: "{" + org.upper() + "}"])
+def test_equivalent_org_ids_take_the_canonical_lock(extraction_tenant, spell):
+    receipts = _module()
+    ctx = _context(extraction_tenant)
+    key = str(uuid.uuid4())
+    digest = hash_json([ctx.org_id, "extraction.create", key]).removeprefix("sha256:")
+    lock = int.from_bytes(bytes.fromhex(digest[:16]), "big", signed=True)
+    with tenant_connection(ctx) as holder:
+        holder.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
+        with pytest.raises(psycopg.errors.LockNotAvailable), tenant_connection(ctx) as conn:
+            conn.execute("SET LOCAL lock_timeout = '200ms'")
+            receipts.begin(conn, spell(ctx.org_id), "extraction.create", key, {})

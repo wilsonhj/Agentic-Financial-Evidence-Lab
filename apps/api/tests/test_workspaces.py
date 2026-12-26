@@ -391,3 +391,20 @@ def test_unusable_if_match_is_a_typed_precondition_error(
     assert response.status_code == status, response.text
     assert response.json()["error"]["code"] == code
     assert lenient_client.get(path, headers=_headers(org_fixture)).json() == created.json()
+
+
+def test_parallel_creates_share_a_lock_across_org_id_spellings(
+    lenient_client: TestClient, org_fixture: tuple[str, str], db_url: str
+) -> None:
+    org_id, user_id = org_fixture
+    key = {"Idempotency-Key": f"spell-{uuid.uuid4()}"}
+    spellings = (org_id, "{" + org_id.upper() + "}")
+
+    def create(index: int):
+        headers = {**_headers((spellings[index % 2], user_id)), **key}
+        return lenient_client.post("/v1/workspaces", headers=headers, json=_create_body())
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        responses = list(pool.map(create, range(10)))
+    assert [r.status_code for r in responses] == [201] * 10
+    assert len({r.json()["id"] for r in responses}) == 1
