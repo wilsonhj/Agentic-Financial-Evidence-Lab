@@ -52,7 +52,7 @@ _LIMITATIONS: Final[tuple[i.Limitation, ...]] = (
     ),
     i.Limitation(
         "unanchored_table_rows_excluded",
-        "The table lane excludes rows without a verified source span, including raw cell arrays.",
+        "The table lane excludes rows without a verified source span.",
     ),
 )
 # This tool has no paging input. Older versions stay valid pins, just unlisted.
