@@ -81,6 +81,7 @@ class _DeadlineConnection:
             self._conn.execute(
                 "SELECT set_config('statement_timeout', %s, true)", (str(max(1, milliseconds)),)
             )
+            _remaining(self._deadline)  # that round trip took time too
         result = self._conn.execute(query, params)
         _remaining(self._deadline)
         return result

@@ -86,12 +86,19 @@ _FOR_SPAN: Final = " ".join(
 )
 
 
-def _served(row: tuple[Any, ...], reference: str) -> tuple[i.FactPeriod, EvidenceFact]:
+def _period(columns: tuple[Any, ...], reference: str) -> i.FactPeriod:
     try:
-        period = i.FactPeriod(*row[3:7])
+        return i.FactPeriod(*columns)
+    except ValueError:
+        raise _integrity_error("invalid stored period", reference) from None
+
+
+def _served(row: tuple[Any, ...], reference: str) -> tuple[i.FactPeriod, EvidenceFact]:
+    period = _period(row[3:7], reference)
+    try:
         value, scale = i.serve_fact_scale(row[0], row[2])
     except (ValueError, DecimalException):
-        raise _integrity_error("invalid stored period or scale", reference) from None
+        raise _integrity_error("invalid stored value or scale", reference) from None
     # Enforce the verifier input schema on the *served* tuple. A rescale
     # can add digits, and rounding to fit would change the evidence.
     unit = row[1]

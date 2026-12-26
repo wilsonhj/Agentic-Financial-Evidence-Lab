@@ -63,8 +63,10 @@ _SECTION: Final = """
 """
 # Each span belongs to the page containing its start, even if a nested
 # inline fact or a paragraph extends across the boundary. Never clip a hash.
+# Go by offset, not by the span's own section: the parser files a fact inside
+# a heading under the section before it, which ends before the fact starts.
 _PAGE: Final = _SPAN_SELECT + (
-    " WHERE dv.id = %(version)s AND s.id = %(section)s"
+    " WHERE dv.id = %(version)s"
     " AND (ss.start_char > %(start)s OR (ss.start_char = %(start)s"
     " AND (%(after)s::uuid IS NULL OR ss.id > %(after)s)))"
     " AND ss.start_char < %(end)s ORDER BY ss.start_char, ss.id LIMIT %(take)s"

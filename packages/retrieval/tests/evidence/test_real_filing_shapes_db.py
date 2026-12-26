@@ -310,6 +310,62 @@ def test_a_page_does_not_read_ahead_into_a_corrupt_passage(corpus: Corpus) -> No
     assert [span.span_id for span in page.spans] == [first] and page.next_cursor
 
 
+def test_a_period_search_reports_only_the_lanes_that_matched(corpus: Corpus) -> None:
+    filing = corpus.filing("revenue 40 41")
+    words, number = corpus.spans(filing, [(0, 10), (11, 13)])
+    corpus.fact(filing, words, "us-gaap:Revenues", "40")
+    corpus.fact(filing, number, "us-gaap:Revenues", "41")
+    hits = corpus.search("revenue", periods=(INSTANT,)).results
+    found = {hit.citation.text: {part.lane for part in hit.lanes} for hit in hits}
+    assert found == {"revenue 40": {"facts", "lexical"}, "41": {"facts"}}
+
+
+def test_a_hit_too_large_to_return_does_not_turn_the_budget_into_an_error(corpus: Corpus) -> None:
+    large = "revenue " * 5 + "資" * 12_000
+    for number, start in enumerate((large, "revenue")):
+        text = f"{start} {number}".ljust(2_500_000 + len(start) - len(start.encode()))
+        corpus.spans(corpus.filing(text), [(0, len(start))])
+    result = corpus.search("revenue")
+    assert result.results == () and "Returned 0 of the top 2" in result.coverage_note.text
+
+
+def test_an_invalid_stored_period_is_an_integrity_error(corpus: Corpus) -> None:
+    filing = corpus.filing("revenue 40")
+    (span,) = corpus.spans(filing, [(0, 10)])
+    fact = corpus.fact(filing, span, "us-gaap:Revenues", "40")
+    assert corpus.search("revenue").results
+    corpus.conn.execute(
+        "UPDATE financial_facts SET period_type = 'duration', period_instant = NULL WHERE id = %s",
+        (fact,),
+    )
+    with pytest.raises(i.EvidenceReadError) as error:
+        corpus.search("revenue")
+    assert error.value.code == "integrity_error"
+
+
+def test_a_fact_inside_a_heading_is_served_with_the_section_it_opens(corpus: Corpus) -> None:
+    filing = corpus.filing("Intro. Item 7 for 2023. Text.")
+    corpus.conn.execute(
+        "UPDATE sections SET end_char = 7 WHERE document_version_id = %s",
+        (filing.document_version_id,),
+    )
+    # The parser gives the fact in the heading the section before it.
+    corpus.spans(filing, [(0, 6), (18, 22)])
+    second = corpus.conn.execute(
+        "INSERT INTO sections (id, document_version_id, heading, heading_path, ord, start_char, "
+        "end_char) VALUES (gen_random_uuid(), %s, 'h', ARRAY['h'], 1, 7, 29) RETURNING id::text",
+        (filing.document_version_id,),
+    ).fetchone()[0]
+    served = [
+        [span.text for span in corpus.service.read_filing(request, corpus.context).spans]
+        for request in (
+            i.ReadFilingRequest(accession=filing.accession),
+            i.ReadFilingRequest(accession=filing.accession, section=second),
+        )
+    ]
+    assert served == [["Intro."], ["2023"]]
+
+
 def test_a_page_checks_text_that_no_citation_covers(corpus: Corpus) -> None:
     filing = corpus.filing("Cash 40. Revenue 100. " + "a" * 20_000)
     corpus.spans(filing, [(0, 8)])

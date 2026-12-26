@@ -207,6 +207,28 @@ def test_deadline_between_queries_prevents_further_database_work(
     assert not any("FROM retrieval_index_versions" in q for q in conn.sql)
 
 
+def test_no_statement_starts_when_setting_its_timeout_used_up_the_time(
+    fake_conn: Any, evidence_helpers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fel_retrieval.evidence import citations
+
+    now = 1.0
+    conn = fake_conn()
+    execute = conn.execute
+
+    def charge(query: str, params: Any = None) -> Any:
+        nonlocal now
+        now += 0.5 if "set_config" in query else 0
+        return execute(query, params)
+
+    monkeypatch.setattr(conn, "execute", charge)
+    monkeypatch.setattr(citations, "monotonic", lambda: now)
+    reader = EvidenceService(conn, {}, evidence_helpers.MemoryTexts({}), CURSORS, deadline=1.2)
+    with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "deadline_exceeded"):
+        reader.conn.execute("SELECT 1")
+    assert "SELECT 1" not in conn.sql
+
+
 def test_a_statement_may_only_use_the_time_the_request_has_left(
     pg_conn: Any, evidence_helpers: Any, filing: Any
 ) -> None:

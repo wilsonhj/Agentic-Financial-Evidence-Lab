@@ -243,6 +243,33 @@ def test_ingested_cell_arrays_cannot_be_guessed_into_table_citations(
     assert "unanchored_table_rows_excluded" in limitations
 
 
+@pytest.mark.parametrize(
+    "query,message",
+    [
+        (
+            "INSERT INTO source_spans (id, document_version_id, section_id, start_char, end_char, "
+            "text_hash) SELECT gen_random_uuid(), %(v)s, (SELECT id FROM sections WHERE "
+            "document_version_id <> %(v)s LIMIT 1), start_char, end_char, text_hash "
+            "FROM source_spans WHERE document_version_id = %(v)s LIMIT 1",
+            "another version's section",
+        ),
+        (
+            "INSERT INTO financial_facts SELECT (jsonb_populate_record(f, jsonb_build_object("
+            "'id', gen_random_uuid(), 'entity_id', gen_random_uuid(), 'fact_key', 'other'))).* "
+            "FROM financial_facts f WHERE document_version_id = %(v)s LIMIT 1",
+            "another company",
+        ),
+    ],
+)
+def test_a_build_names_inconsistent_rows_instead_of_leaving_them_out(
+    indexed: Any, pg_conn: Any, query: str, message: str
+) -> None:
+    _, store, listed, _ = indexed
+    pg_conn.execute(query, {"v": listed.document_version_id})
+    with pytest.raises(index_build.IndexBuildError, match=message):
+        build_keyword_index(pg_conn, corpus_version_id=listed.corpus_version_id, store=store)
+
+
 def test_incomplete_build_rolls_back_without_publishing_a_partial_index(
     indexed: Any, pg_conn: Any, evidence_helpers: Any
 ) -> None:

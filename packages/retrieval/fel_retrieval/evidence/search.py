@@ -18,7 +18,7 @@ from fel_retrieval.evidence.citations import (
     _verified,
 )
 from fel_retrieval.evidence.context import _PINNED_INDEX, _pin_unavailable
-from fel_retrieval.evidence.facts import _PERIOD_KEY
+from fel_retrieval.evidence.facts import _PERIOD_KEY, _period
 from fel_retrieval.evidence.filings import _coverage_note, match_companies
 from fel_retrieval.evidence.limits import check_request
 from fel_retrieval.evidence.pages import SEARCH_BYTES, Budget, add_note, item_bytes
@@ -75,23 +75,24 @@ def _lane(
     """A shared REST lane, restricted to the visible versions *before* ranking.
 
     The shared lanes filter by document, and one document can also have a
-    quarantined version in the index. Fact hits match concept words as well.
+    quarantined version in the index. The facts lane matches concept words as well.
     """
     clauses, filters = lanes._filter_clauses(query, kind=kind)
     clauses.append("ri.document_version_id = ANY(%s::uuid[])")
     filters.append(versions)
     ctes, joins, words = "", "", "ri.search_vector"
     params: list[object] = [query.query_text]
-    if kind == "fact":
+    if periods or lane == lanes.LANE_FACTS:
+        joins = "JOIN financial_facts f ON f.id = ri.financial_fact_id"
+    if lane == lanes.LANE_FACTS:
         ctes = _CONCEPTS
         params += [versions, query.query_text]
-        joins = "JOIN financial_facts f ON f.id = ri.financial_fact_id"
         joins += " JOIN concepts c ON c.concept = f.concept"
         words = "(ri.search_vector || c.words)"
         clauses.append("(ri.search_vector @@ q.query OR f.concept IN (SELECT concept FROM named))")
     if periods:
-        # A retained REST index may have FY labels or NULL in ri.period, so
-        # apply the same filing-native XBRL dates as get_facts.
+        # Only facts have period keys. A retained REST index may have FY labels or
+        # NULL in ri.period, so apply the same filing-native XBRL dates as get_facts.
         clauses.append(f"{_PERIOD_KEY} = ANY(%s::text[])")
         filters.append(list(periods))
     sql = " ".join(
@@ -151,12 +152,9 @@ def search(
         )
         versions = [str(row[4]) for row in docs]
         facts = _lane(conn, query, versions, lanes.LANE_FACTS, kind="fact", periods=request.periods)
-        results = {lanes.LANE_FACTS: facts}
-        if request.periods:
-            # Only facts have period keys, so the lexical and fact lanes coincide.
-            results[lanes.LANE_LEXICAL] = [replace(hit, lane=lanes.LANE_LEXICAL) for hit in facts]
-        else:
-            results[lanes.LANE_LEXICAL] = _lane(conn, query, versions, lanes.LANE_LEXICAL)
+        lexical = _lane(conn, query, versions, lanes.LANE_LEXICAL, periods=request.periods)
+        results = {lanes.LANE_FACTS: facts, lanes.LANE_LEXICAL: lexical}
+        if not request.periods:
             results[lanes.LANE_TABLES] = _lane(
                 conn, query, versions, lanes.LANE_TABLES, kind="table_row"
             )
@@ -164,12 +162,13 @@ def search(
         spans = _span_rows(conn, visible, [c.source_span_id for c in candidates], entities)
         fact_ids = [c.financial_fact_id for c in candidates if c.financial_fact_id]
         periods = {
-            str(row[0]): i.period_key(i.FactPeriod(*row[1:]))
+            str(row[0]): i.period_key(_period(row[1:], f"fact {row[0]}"))
             for row in conn.execute(_PERIODS, (fact_ids,)).fetchall()
         }
 
     hits: list[i.SearchHit] = []
     budget = Budget(SEARCH_BYTES)
+    spent = False
     for c in candidates:
         row = spans[c.source_span_id]
         if row[2] - row[1] > SEARCH_BYTES:
@@ -177,9 +176,10 @@ def search(
         try:
             citation = _unverified(row, companies[str(row[9])], reads)
         except ReadBudgetExceeded:
-            if not hits:
-                raise
+            if not spent:
+                raise  # this filing alone is too large for any request
             break
+        spent = True
         contributions = tuple(
             i.LaneContribution(cast(i.SearchLane, part.lane), part.lane_rank, part.rrf_contribution)
             for part in c.contributions

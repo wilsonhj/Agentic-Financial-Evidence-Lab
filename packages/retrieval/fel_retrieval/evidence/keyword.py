@@ -38,13 +38,13 @@ _DOCUMENTS: Final = " ".join(
 )
 _SPANS: Final = """
     SELECT ss.id, ss.section_id, ss.start_char, ss.end_char, ss.text_hash, s.heading_path
-    FROM source_spans ss JOIN sections s ON s.id = ss.section_id
+    FROM source_spans ss LEFT JOIN sections s ON s.id = ss.section_id
     AND s.document_version_id = ss.document_version_id
     WHERE ss.document_version_id = %s ORDER BY ss.id
 """
 _FACTS: Final = """
-    SELECT id, source_span_id, period_type, period_instant, period_start, period_end
-    FROM financial_facts WHERE document_version_id = %s AND entity_id = %s ORDER BY id
+    SELECT id, source_span_id, entity_id, period_type, period_instant, period_start, period_end
+    FROM financial_facts WHERE document_version_id = %s ORDER BY id
 """
 
 
@@ -63,6 +63,19 @@ def _document(
             f"document version {version}: canonical text exceeds the public read budget"
         )
     text = raw.decode("utf-8")
+    span_rows = conn.execute(_SPANS, (version,)).fetchall()
+    fact_rows = conn.execute(_FACTS, (version,)).fetchall()
+    # The schema allows both mismatches. Leaving such a row out would hide it.
+    for span in span_rows:
+        if span[5] is None:
+            raise IndexBuildError(
+                f"document version {version}: span {span[0]} is in another version's section"
+            )
+    for fact in fact_rows:
+        if fact[2] != entity:
+            raise IndexBuildError(
+                f"document version {version}: fact {fact[0]} belongs to another company"
+            )
     spans = [
         {
             "id": str(id_),
@@ -73,15 +86,15 @@ def _document(
             "heading_path": path,
             "text": text[start:end],
         }
-        for id_, section, start, end, digest, path in conn.execute(_SPANS, (version,)).fetchall()
+        for id_, section, start, end, digest, path in span_rows
     ]
     facts = [
         {
             "id": str(fact[0]),
             "source_span_id": str(fact[1]),
-            "period": i.period_key(i.FactPeriod(*fact[2:])),
+            "period": i.period_key(i.FactPeriod(*fact[3:])),
         }
-        for fact in conn.execute(_FACTS, (version, entity)).fetchall()
+        for fact in fact_rows
     ]
     # Raw cell arrays have no verified anchor. Preserve their row positions
     # and let build_items record UNANCHORED_TABLE_ROW instead of guessing.
