@@ -33,9 +33,10 @@ bytes once and passes the hash through.
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -85,6 +86,13 @@ _UNSEEN_TAGS = frozenset({"title", "style", "script", "template"})
 _VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
+# A browser ends an open <p> at any of these, whether or not </p> follows.
+_ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(
+    "address article aside blockquote center dl fieldset footer form header hr main nav ol pre"
+    " section ul".split()
+)
+# Filers hide these in thousands of cells. They show nothing even when visible.
+_ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 ROOT_HEADING = "(document)"
 
 
@@ -225,7 +233,8 @@ def _is_hidden(tag: str, attrs: Mapping[str, str | None]) -> bool:
     if tag in _UNSEEN_TAGS or "hidden" in attrs:
         return True
     style: dict[str, str] = {}
-    for declaration in "".join((attrs.get("style") or "").lower().split()).split(";"):
+    css = re.sub(r"/\*.*?(?:\*/|$)", "", attrs.get("style") or "", flags=re.DOTALL)
+    for declaration in "".join(css.lower().split()).split(";"):
         name, _, value = declaration.partition(":")
         if value.endswith("!important") or not style.get(name, "").endswith("!important"):
             style[name] = value
@@ -253,6 +262,7 @@ class _FilingHTMLParser(HTMLParser):
         ]
         self._section_stack: list[int] = [0]
         self.paragraph_ranges: list[tuple[int, int, int]] = []  # (section, start, end)
+        self._run_starts: set[int] = set()  # The ranges that are not a <p>.
         # Short prose blocks and whole tables: where an Item heading can be.
         self.heading_blocks: list[tuple[int, int]] = []
         self.tables: list[_TableState] = []
@@ -272,7 +282,7 @@ class _FilingHTMLParser(HTMLParser):
         self._run_has_letter = False
         # Open elements, each with its start if it hides its content.
         self._open: list[tuple[str, int | None]] = []
-        self._open_counts: Counter[str] = Counter()
+        self._open_at: defaultdict[str, list[int]] = defaultdict(list)  # tag -> indexes in _open
         self._hidden_ranges: list[tuple[int, int]] = []
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -325,6 +335,7 @@ class _FilingHTMLParser(HTMLParser):
         start, self._run_start = self._run_start, None
         if start is not None and self._run_has_letter:
             self.paragraph_ranges.append((self._section_stack[-1], start, self._pos))
+            self._run_starts.add(start)
             self._add_heading_block(start)
         self._run_has_letter = False
 
@@ -333,23 +344,38 @@ class _FilingHTMLParser(HTMLParser):
             self.heading_blocks.append((start, self._pos))
 
     def _open_element(self, tag: str, attrs: Mapping[str, str | None]) -> None:
-        # A void tag never closes. Ignoring <html> and <body> as well leaves an
-        # element that the filing never closes open, so that it hides nothing.
+        if tag in _ENDS_PARAGRAPH:
+            self._close_element("p")
+        if tag == "li" and self._innermost("li") > max(
+            self._innermost("ul"), self._innermost("ol")
+        ):
+            self._close_element("li")
+        # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS and tag not in ("html", "body"):
+            self._open_at[tag].append(len(self._open))
             self._open.append((tag, self._pos if _is_hidden(tag, attrs) else None))
-            self._open_counts[tag] += 1
+
+    def _innermost(self, tag: str) -> int:
+        return self._open_at[tag][-1] if self._open_at[tag] else -1
 
     def _close_element(self, tag: str) -> None:
         """Close the nearest such element and, as a browser does, all inside it."""
-        while self._open_counts[tag]:
+        if self._open_at[tag]:
+            self._close_from(self._innermost(tag))
+
+    def _close_from(self, index: int) -> None:
+        while len(self._open) > index:
             name, hidden_from = self._open.pop()
-            self._open_counts[name] -= 1
+            self._open_at[name].pop()
             if hidden_from is not None:
                 self._hidden_ranges.append((hidden_from, self._pos))
-            if name == tag:
-                break
 
-    def _cut_hidden_text(self) -> None:
+    def _merge_hidden_ranges(self) -> None:
+        # Only <p> and <li> may lack an end tag. Any other element still open
+        # is a stray tag, which must not hide the rest of the filing.
+        for tag in ("p", "li"):
+            if self._open_at[tag]:
+                self._close_from(self._open_at[tag][0])
         text = self.canonical_text
         merged: list[tuple[int, int]] = []
         for start, end in sorted(self._hidden_ranges):
@@ -357,35 +383,53 @@ class _FilingHTMLParser(HTMLParser):
                 start, end = merged[-1][0], max(end, merged[-1][1])
                 merged.pop()
             merged.append((start, end))
-        # Filers also hide zero-width characters: those need no cut.
-        hidden = [(a, b) for a, b in merged if any(map(str.isalnum, text[a:b]))]
-        ends = [end for _, end in hidden]
+        self._hidden = [(a, b) for a, b in merged if text[a:b].strip(_ZERO_WIDTH + " \n")]
+        self._hidden_ends = [end for _, end in self._hidden]
 
-        def first_cut(start: int) -> int:
-            return bisect_right(ends, start)
+    def visible_parts(self, start: int, end: int) -> list[tuple[int, int]]:
+        """Split a range around the text that the filing hides."""
+        parts = []
+        cut = bisect_right(self._hidden_ends, start)
+        while cut < len(self._hidden) and self._hidden[cut][0] < end:
+            parts.append((start, self._hidden[cut][0]))
+            start, cut = self._hidden[cut][1], cut + 1
+        return [(a, b) for a, b in (*parts, (start, end)) if a < b]
 
+    def _cut_hidden_text(self) -> None:
+        text = self.canonical_text
         visible: list[tuple[int, int, int]] = []
         for section, start, end in self.paragraph_ranges:
-            cut = first_cut(start)
-            if cut == len(hidden) or hidden[cut][0] >= end:
-                visible.append((section, start, end))
-                continue
-            while start < end:
-                cut_start, cut_end = hidden[cut] if cut < len(hidden) else (end, end)
-                if any(map(str.isalpha, text[start : min(cut_start, end)])):
-                    visible.append((section, start, min(cut_start, end)))
-                start, cut = cut_end, cut + 1
+            parts = self.visible_parts(start, end)
+            # As in _end_run, but the letter must be one that the reader sees.
+            if start not in self._run_starts or any(
+                any(map(str.isalpha, text[a:b])) for a, b in parts
+            ):
+                visible += [(section, a, b) for a, b in parts]
         self.paragraph_ranges = visible
         self.heading_blocks = [
-            (start, end)
-            for start, end in self.heading_blocks
-            if (cut := first_cut(start)) == len(hidden) or hidden[cut][0] >= end
+            block for block in self.heading_blocks if self.visible_parts(*block) == [block]
         ]
+
+    def _drop_hidden_sections(self) -> None:
+        headings, self.sections = self.sections[1:], self.sections[:1]
+        self._section_stack = [0]
+        moved = [0]  # Old section index -> the section that is open without it.
+        for section in headings:
+            if self.visible_parts(section.start_char, section.start_char + 1):
+                self._open_section(section.level, section.heading, section.start_char)
+            moved.append(len(self.sections) - 1)
+        self.paragraph_ranges = [(moved[i], start, end) for i, start, end in self.paragraph_ranges]
+        for table in self.tables:
+            table.section_index = moved[table.section_index]
+        for fact in self.raw_facts:
+            fact.section_index = moved[fact.section_index]
 
     def close(self) -> None:
         super().close()
         self._end_run()
+        self._merge_hidden_ranges()
         self._cut_hidden_text()
+        self._drop_hidden_sections()
 
     # -- HTMLParser hooks --------------------------------------------------------
 
@@ -399,7 +443,6 @@ class _FilingHTMLParser(HTMLParser):
             return
         if tag in _BLOCK_TAGS:
             self._end_run()
-            self._close_element("p")  # HTML lets a block end an open paragraph.
             self._newline()
         self._open_element(tag, attr_map)
         if tag in _HEADING_LEVELS:
@@ -466,6 +509,7 @@ class _FilingHTMLParser(HTMLParser):
                 while self.paragraph_ranges and self.paragraph_ranges[-1][1] >= self._block_start:
                     self.paragraph_ranges.pop()
                 self.paragraph_ranges.append((self._section_stack[-1], self._block_start, end))
+                self._run_starts.discard(self._block_start)
             self._block_start = None
         elif self._table_stack and tag == "caption":
             table = self._table_stack[-1]
@@ -531,8 +575,10 @@ class _FilingHTMLParser(HTMLParser):
         heading = self.canonical_text[start : self._pos].strip()
         level = self._heading_level
         self._heading_start = None
-        if not heading:
-            return
+        if heading:
+            self._open_section(level, heading, start)
+
+    def _open_section(self, level: int, heading: str, start: int) -> None:
         while len(self._section_stack) > 1 and (
             self.sections[self._section_stack[-1]].level >= level
         ):
@@ -826,6 +872,9 @@ def parse_filing(
             # Block tags introduce newlines. Nested tables contribute text
             # to the rendering but not the outer cells: never cite that mix.
             if text[start:end].split() != " ".join(table.rows[index]).split():
+                continue
+            # Nor a row with text that the reader cannot see: a span has no gaps.
+            if parser.visible_parts(start, end) != [(start, end)]:
                 continue
             add_span(table_index, start, end, str(uuid.uuid5(table_id, f"row|{index}")))
 

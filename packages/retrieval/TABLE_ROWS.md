@@ -9,7 +9,8 @@ empty rows, not the separate header. Equal rows therefore have distinct IDs.
 The parser captures character offsets at the row tags, trims outer whitespace
 and hashes the exact canonical slice. It skips empty rows, rows outside the
 table's section and slices that contain text not in the direct cells (for
-example, a nested table's contents). Inner rows are independent. Paragraphs
+example, a nested table's contents) or text that the filing hides from its
+reader. Inner rows are independent. Paragraphs
 and inline facts covering exactly the same range share the span.
 
 Pass the stored arrays through unchanged. As for passages, supply each span's

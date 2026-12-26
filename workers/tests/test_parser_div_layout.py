@@ -192,6 +192,69 @@ def test_a_visible_style_or_an_invisible_character_does_not_cut_prose() -> None:
     assert _texts(parsed) == ["One \u200b two."]
 
 
+@pytest.mark.parametrize("block", ["div", "p"])
+def test_hidden_punctuation_never_reaches_a_passage(block: str) -> None:
+    parsed = _parse(f"<{block}>Income was <span hidden>-</span>$50 million.</{block}>")
+    assert _texts(parsed) == ["Income was", "$50 million."]
+
+
+@pytest.mark.parametrize("block", ["div", "p"])
+def test_visible_figures_beside_hidden_text_stay_citable(block: str) -> None:
+    parsed = _parse(f"<{block}>Margin was <span hidden>draft</span>25%.</{block}>")
+    assert _texts(parsed) == ["Margin was", "25%."]
+
+
+def test_letters_that_only_the_hidden_text_has_do_not_make_prose() -> None:
+    assert _texts(_parse("<div><span hidden>page</span>45</div><p>Seen.</p>")) == ["Seen."]
+
+
+def test_a_row_with_hidden_text_is_not_cited_and_its_paragraphs_are_once() -> None:
+    row = "<table><tr><td><p>Cash <span hidden>draft</span> flow</p></td></tr></table>"
+    assert _texts(_parse(row)) == ["Cash", "flow"]
+    assert _texts(_parse(row.replace(" hidden", ""))) == ["Cash draft flow"]
+    # Filers hide zero-width characters in thousands of cells: those rows stay whole.
+    assert _texts(_parse(row.replace("draft", "\u200b"))) == ["Cash \u200b flow"]
+
+
+def test_a_hidden_html_heading_opens_no_section() -> None:
+    parsed = _parse(
+        "<h1>Real</h1><h2>Part</h2><div hidden><h1>Draft</h1></div><div>Net revenue grew.</div>"
+        "<table><tr><td>Cash</td></tr></table><h2>Next</h2><p>More.</p>"
+    )
+    assert _headings(parsed) == [ROOT_HEADING, "Real", "Part", "Next"]
+    assert parsed.sections[3].heading_path == (ROOT_HEADING, "Real", "Next")
+    part = parsed.sections[2].id
+    assert (
+        [s.section_id for s in parsed.spans[:2]]
+        == [part, part]
+        == [parsed.tables[0].section_id] * 2
+    )
+    items = _parse("<h1 hidden>Draft</h1>" + _filing(TEN_K))
+    assert _headings(items) == [ROOT_HEADING, *TEN_K]
+
+
+def test_an_unclosed_hiding_tag_does_not_hide_a_later_heading() -> None:
+    assert _headings(_parse("<div hidden><h1>Seen</h1><p>Text.</p>")) == [ROOT_HEADING, "Seen"]
+
+
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ("<div>Seen.</div><p hidden>Secret.", ["Seen."]),
+        ("<ul><li hidden>Draft<li>Visible growth</ul>", ["Visible growth"]),
+        ("<ul><li hidden>Draft<ul><li>Inner</ul>Tail<li>Seen</ul>", ["Seen"]),
+        ("<p hidden>Secret<blockquote>Quoted text</blockquote>", ["Quoted text"]),
+    ],
+)
+def test_optional_end_tags_bound_what_is_hidden(html: str, texts: list[str]) -> None:
+    assert _texts(_parse(html)) == texts
+
+
+def test_a_css_comment_does_not_disarm_a_hiding_style() -> None:
+    html = '<div style="display: /*a;b*/ none">Secret.</div><p>Seen.</p>'
+    assert _texts(_parse(html)) == ["Seen."]
+
+
 def test_a_hidden_fact_is_kept_but_its_paragraph_is_not_a_passage() -> None:
     parsed = _parse(_IX_HEADER + f"<div hidden>Assets were {_FACT.format('7')}.</div><p>Seen.</p>")
     assert [fact.raw_text for fact in parsed.facts] == ["7"]

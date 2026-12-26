@@ -21,7 +21,8 @@ COMPANY = i.Company(str(uuid4()), "0001108524", "CRM", "Salesforce")
 PROSE = "Our net revenue retention rate was 125%."
 RAW = (
     f"<div><span>{PROSE}</span></div><div hidden>A secret retention rate.</div>"
-    "<table><tr><td>Cash</td><td>12</td></tr></table>"
+    "<table><tr><td>Cash</td><td>12</td></tr>"
+    "<tr><td><p>Debt <span hidden>secret</span></p></td></tr></table>"
 ).encode()
 
 
@@ -67,6 +68,9 @@ def test_div_prose_is_found_and_hidden_text_is_not(
     )
     hits = service.search(i.SearchRequest("retention rate", 10), context).results
     assert [(hit.kind, hit.citation.text) for hit in hits] == [("passage", PROSE)]
+    assert not service.search(i.SearchRequest("secret", 10), context).results
+    hits = service.search(i.SearchRequest("debt", 10), context).results
+    assert [(hit.kind, hit.citation.text) for hit in hits] == [("passage", "Debt")]
 
 
 @pytest.mark.parametrize("text", [PROSE, "Cash 12"], ids=["passage", "table row"])
