@@ -64,7 +64,9 @@ def _empty_unit_measures() -> dict[str, list[str]]:
     return {_UNIT_TOP: [], _UNIT_NUMERATOR: [], _UNIT_DENOMINATOR: []}
 
 
-PARSER_VERSION = "fel-parser/1.1.0"
+PARSER_VERSION = "fel-parser/1.2.0"
+# ADR-0021 §3.3: target reader bound, not an ingestion truncation threshold.
+_READER_SPAN_LIMIT = 10_000
 
 ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion")
 
@@ -159,6 +161,16 @@ class ParsedDocument:
     diagnostics: tuple[str, ...] = ()
     """Per-fact non-fatal diagnostics (e.g. skipped nil/empty facts)."""
 
+    @property
+    def reader_warning(self) -> str | None:
+        """Check the target span count before publishing a new parsed version."""
+        if len(self.spans) > _READER_SPAN_LIMIT:
+            return (
+                f"READER_TOO_LARGE: {len(self.spans)} spans exceed the "
+                f"{_READER_SPAN_LIMIT} target limit"
+            )
+        return None
+
 
 @dataclass
 class _MutableSection:
@@ -186,6 +198,8 @@ class _TableState:
     caption: str | None = None
     headers: list[str] = field(default_factory=list)
     rows: list[list[str]] = field(default_factory=list)
+    row_ranges: list[tuple[int, int]] = field(default_factory=list)
+    row_start: int = 0
     current_row: list[str] | None = None
     current_row_is_header: bool = True
     cell_parts: list[str] | None = None
@@ -295,6 +309,7 @@ class _FilingHTMLParser(HTMLParser):
         elif self._table_stack and tag == "tr":
             table = self._table_stack[-1]
             table.current_row = []
+            table.row_start = self._pos
             table.current_row_is_header = True
         elif self._table_stack and tag in ("td", "th"):
             table = self._table_stack[-1]
@@ -350,6 +365,7 @@ class _FilingHTMLParser(HTMLParser):
                     table.headers = row
                 else:
                     table.rows.append(row)
+                    table.row_ranges.append((table.row_start, self._pos))
             table.current_row = None
         elif self._table_stack and tag == "table":
             # Pop the innermost table; the outer table (if any) resumes with
@@ -608,24 +624,61 @@ def parse_filing(
             )
         )
 
-    spans: list[SourceSpan] = []
-    for section_index, start, end in parser.paragraph_ranges:
-        start, end = _trim_range(text, start, end)
-        if end <= start:
-            continue
+    span_by_range: dict[tuple[int, int], SourceSpan] = {}
+
+    def add_span(
+        section_index: int, start: int, end: int, span_id: str | None = None
+    ) -> SourceSpan:
+        # The UUID identifies a range even when a heading closes between the
+        # inline fact and its enclosing paragraph. Reuse the span's section too.
+        key = (start, end)
+        if key in span_by_range:
+            return span_by_range[key]
         covered = text[start:end]
-        span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
-        spans.append(
-            SourceSpan(
-                id=span_id,
-                section_id=section_ids[section_index],
-                start_char=start,
-                end_char=end,
-                text_hash=text_hash(covered),
-                text=covered,
+        if span_id is None:
+            span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
+        span = SourceSpan(
+            id=span_id,
+            section_id=section_ids[section_index],
+            start_char=start,
+            end_char=end,
+            text_hash=text_hash(covered),
+            text=covered,
+        )
+        span_by_range[key] = span
+        return span
+
+    # Register rows first so a paragraph or fact with the same range shares
+    # the row's anchor. The version-scoped table UUID and original body index
+    # are available to retrieval without changing tables_meta.rows.
+    tables: list[ExtractedTable] = []
+    for table in sorted(parser.tables, key=lambda t: t.order):
+        table_id = uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}")
+        table_section = sections[table.section_index]
+        tables.append(
+            ExtractedTable(
+                id=str(table_id),
+                section_id=table_section.id,
+                order=table.order,
+                caption=table.caption,
+                headers=tuple(table.headers),
+                rows=tuple(tuple(row) for row in table.rows),
             )
         )
-    span_by_range = {(span.start_char, span.end_char): span.id for span in spans}
+        for index, (start, end) in enumerate(table.row_ranges):
+            start, end = _trim_range(text, start, end)
+            if not table_section.start_char <= start < end <= table_section.end_char:
+                continue
+            # Block tags introduce newlines. Nested tables contribute text
+            # to the rendering but not the outer cells: never cite that mix.
+            if text[start:end].split() != " ".join(table.rows[index]).split():
+                continue
+            add_span(table.section_index, start, end, str(uuid.uuid5(table_id, f"row|{index}")))
+
+    for section_index, start, end in parser.paragraph_ranges:
+        start, end = _trim_range(text, start, end)
+        if end > start:
+            add_span(section_index, start, end)
 
     facts: list[InlineFact] = []
     diagnostics: list[str] = []
@@ -676,20 +729,7 @@ def parse_filing(
                 ReasonCode.INVALID_SCALE,
                 f"inline fact '{concept}' has non-integer scale {scale_text!r}",
             ) from exc
-        if (start, end) not in span_by_range:
-            covered = text[start:end]
-            span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
-            spans.append(
-                SourceSpan(
-                    id=span_id,
-                    section_id=section_ids[section_index],
-                    start_char=start,
-                    end_char=end,
-                    text_hash=text_hash(covered),
-                    text=covered,
-                )
-            )
-            span_by_range[(start, end)] = span_id
+        span = add_span(section_index, start, end)
         facts.append(
             InlineFact(
                 concept=concept,
@@ -700,25 +740,10 @@ def parse_filing(
                 sign=attrs.get("sign"),
                 format=attrs.get("format"),
                 raw_text=text[start:end],
-                span_id=span_by_range[(start, end)],
-                section_id=section_ids[section_index],
+                span_id=span.id,
+                section_id=span.section_id,
                 start_char=start,
                 end_char=end,
-            )
-        )
-
-    tables: list[ExtractedTable] = []
-    # Stable document order regardless of nesting (inner tables close first).
-    for table in sorted(parser.tables, key=lambda t: t.order):
-        table_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}"))
-        tables.append(
-            ExtractedTable(
-                id=table_id,
-                section_id=section_ids[table.section_index],
-                order=table.order,
-                caption=table.caption,
-                headers=tuple(table.headers),
-                rows=tuple(tuple(row) for row in table.rows),
             )
         )
 
@@ -727,7 +752,7 @@ def parse_filing(
         parser_version=PARSER_VERSION,
         text=text,
         sections=tuple(sections),
-        spans=tuple(spans),
+        spans=tuple(span_by_range.values()),
         tables=tuple(tables),
         contexts=MappingProxyType(dict(parser.contexts)),
         units=MappingProxyType(dict(parser.units)),

@@ -27,7 +27,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from fel_retrieval.config import CHUNKER_VERSION, config_hash
+from fel_retrieval.config import CHUNKER_VERSION, MAX_EMBEDDING_INPUT_BYTES, config_hash
 from fel_retrieval.embeddings import (
     EmbeddingInputError,
     EmbeddingProvider,
@@ -258,7 +258,12 @@ def _start_build(conn: DBConnection, spec: IndexVersionSpec) -> BuildOutcome | N
 def _stage_items(
     conn: DBConnection, spec: IndexVersionSpec, corpus: Mapping[str, Any]
 ) -> tuple[BuildResult, dict[str, list[RetrievalItemDraft]]]:
-    result = build_items(corpus, index_version_id=spec.id, chunker_config=spec.chunker_config)
+    result = build_items(
+        corpus,
+        index_version_id=spec.id,
+        chunker_config=spec.chunker_config,
+        max_row_bytes=MAX_EMBEDDING_INPUT_BYTES,
+    )
     pending: dict[str, list[RetrievalItemDraft]] = {}
     for draft in result.items:
         conn.execute(_INSERT_ITEM, _item_params(draft))

@@ -1,11 +1,11 @@
 {
   "_note": "Golden expectations for the SYNTHETIC fixture synthetic_10q.html; regenerate only on an intentional parser-version bump.",
-  "parser_version": "fel-parser/1.1.0",
+  "parser_version": "fel-parser/1.2.0",
   "content_hash": "sha256:a1844ad2f2753143955d9926f9e9f7b9321f3b0c73f0f0cfe04d601ceb750a46",
   "text_length": 834,
   "sections": [
     {
-      "id": "c0c054c9-cd6e-5a05-a817-fb7e5cfc1079",
+      "id": "d3b485b8-6a5c-5ccb-b2e5-8a3dddf6c1e9",
       "parent_id": null,
       "heading": "(document)",
       "heading_path": [
@@ -16,8 +16,8 @@
       "end_char": 62
     },
     {
-      "id": "7266fff6-8eef-5770-bc69-26e806a99771",
-      "parent_id": "c0c054c9-cd6e-5a05-a817-fb7e5cfc1079",
+      "id": "1ad4a38e-2e59-5127-b72a-94104dcd171a",
+      "parent_id": "d3b485b8-6a5c-5ccb-b2e5-8a3dddf6c1e9",
       "heading": "Synthetic Example Corporation",
       "heading_path": [
         "(document)",
@@ -28,8 +28,8 @@
       "end_char": 197
     },
     {
-      "id": "a1ba1513-95f5-5ce7-a0a4-cac58bddcce1",
-      "parent_id": "7266fff6-8eef-5770-bc69-26e806a99771",
+      "id": "88de34ae-2263-584e-92ef-94dc7bcc09bf",
+      "parent_id": "1ad4a38e-2e59-5127-b72a-94104dcd171a",
       "heading": "Part I. Financial Information",
       "heading_path": [
         "(document)",
@@ -41,8 +41,8 @@
       "end_char": 227
     },
     {
-      "id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
-      "parent_id": "a1ba1513-95f5-5ce7-a0a4-cac58bddcce1",
+      "id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
+      "parent_id": "88de34ae-2263-584e-92ef-94dc7bcc09bf",
       "heading": "Item 1. Financial Statements",
       "heading_path": [
         "(document)",
@@ -55,8 +55,8 @@
       "end_char": 523
     },
     {
-      "id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
-      "parent_id": "a1ba1513-95f5-5ce7-a0a4-cac58bddcce1",
+      "id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
+      "parent_id": "88de34ae-2263-584e-92ef-94dc7bcc09bf",
       "heading": "Item 2. Management\u2019s Discussion and Analysis",
       "heading_path": [
         "(document)",
@@ -69,8 +69,8 @@
       "end_char": 742
     },
     {
-      "id": "94530cda-3a12-5641-aa8b-49396cd325c3",
-      "parent_id": "7266fff6-8eef-5770-bc69-26e806a99771",
+      "id": "5b57a342-8ca3-5776-bd54-4b606fe6a553",
+      "parent_id": "1ad4a38e-2e59-5127-b72a-94104dcd171a",
       "heading": "Part II. Other Information",
       "heading_path": [
         "(document)",
@@ -84,92 +84,106 @@
   ],
   "spans": [
     {
-      "id": "c20e7cb9-4586-5b0a-a673-42bdc0e73171",
-      "section_id": "7266fff6-8eef-5770-bc69-26e806a99771",
+      "id": "c8ca8817-06b1-5b73-bf42-692f07e6293c",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
+      "start_char": 474,
+      "end_char": 498,
+      "text_hash": "sha256:88447215086ffad85d05a0d26cb8d58f05252a59275af4a022aeed79b9ed21bf"
+    },
+    {
+      "id": "9a0956d1-a626-525f-8c17-8f686fc72c5a",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
+      "start_char": 499,
+      "end_char": 522,
+      "text_hash": "sha256:fdbb200d7670f5a0be84dc4c8b6f8ce2cb8f09d7f07a1b75446487617af9825d"
+    },
+    {
+      "id": "2fc811f4-47f3-5e4c-8aeb-45e08bac5e12",
+      "section_id": "1ad4a38e-2e59-5127-b72a-94104dcd171a",
       "start_char": 92,
       "end_char": 196,
       "text_hash": "sha256:c76a4b88becfb2a01ba8bb10a093c0f2bebc19daa2ae519048e6fcef27a8f6f9"
     },
     {
-      "id": "3e17ec6e-25a3-52ce-85ba-f7dc004158af",
-      "section_id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
+      "id": "33b6328d-cc69-5c27-8bdd-baece47abb87",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
       "start_char": 256,
       "end_char": 341,
       "text_hash": "sha256:997e95fa945ef0b00c0f2a01bdc62af279ba49590ec42bd0672e5dcfa702e782"
     },
     {
-      "id": "87acb0af-ef2a-56de-95da-e93f065382e0",
-      "section_id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
+      "id": "40933235-0e3f-5297-81e8-041b33bb2af4",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
       "start_char": 342,
       "end_char": 420,
       "text_hash": "sha256:bebefdf151954c19084f405552fbe0be1e957e6c047e7636fadfa7f1b5b7ab2b"
     },
     {
-      "id": "76d6f967-ac13-5f57-b680-b001f98314a9",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "id": "d691ef25-3036-5c13-a160-cb61ff7a05a7",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 568,
       "end_char": 623,
       "text_hash": "sha256:87fecfa0d53107cb417f325946b9b03b703680503d8ab84b4892053decaadbae"
     },
     {
-      "id": "1b15493c-d143-5b41-bae5-4f864631d41b",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "id": "c74a0357-5e4d-5b35-ae2b-d992ca000547",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 624,
       "end_char": 665,
       "text_hash": "sha256:d138da7dd58c54427274c496e2cdc0c658ec7aab07d49eabf3781edfd12ccff4"
     },
     {
-      "id": "3609f35a-ab3c-5a5e-b063-b701c6a9f0e8",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "id": "5bf1ef21-d169-5e38-aead-16b24328e9c0",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 666,
       "end_char": 741,
       "text_hash": "sha256:58be2797407c76bfa0b60d847379a15a9b7e2c102dc5348c34fe620f75df65e8"
     },
     {
-      "id": "bcd61f98-f9d4-5717-9745-cb8dae5aef31",
-      "section_id": "94530cda-3a12-5641-aa8b-49396cd325c3",
+      "id": "bd536cfe-ed30-556a-aacd-7e17896b7cc8",
+      "section_id": "5b57a342-8ca3-5776-bd54-4b606fe6a553",
       "start_char": 769,
       "end_char": 833,
       "text_hash": "sha256:2a7f19895f76ffacf54366f43696e620da1e08117cc69b9ddd23b78f439e281a"
     },
     {
-      "id": "e7bb8f97-b52d-51a2-9cdb-0fe7a3af1875",
-      "section_id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
+      "id": "eb7b2424-ad72-53e7-ba0a-c03e83455228",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
       "start_char": 286,
       "end_char": 291,
       "text_hash": "sha256:586ff1275cf938241879a607a1b7596c447129b19dfa2ea1f491919d5c3bba64"
     },
     {
-      "id": "6b0661d8-b040-5ca1-ab11-a73f46dd06f6",
-      "section_id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
+      "id": "d1ba5e91-e788-5402-99f2-44e47b71e933",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
       "start_char": 369,
       "end_char": 372,
       "text_hash": "sha256:83151157c10d85af7c84657c71c3e3603d955160f0526fce672481da83a2e090"
     },
     {
-      "id": "d27e7bb8-d31b-584c-8117-55077f3d45f5",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "id": "5816384c-3cc6-54c8-af22-258e7092928c",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 588,
       "end_char": 593,
       "text_hash": "sha256:5eb8d749d92ec65e20c98a4c4ece68ba20d281854c4ae0bd5caddf9982cb855f"
     },
     {
-      "id": "1b12c8e5-beaf-57c5-9f98-6d6b1002c6a7",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "id": "629b1146-8bdd-5353-978c-b2d9791a0fa7",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 653,
       "end_char": 656,
       "text_hash": "sha256:99ee50221221864d50c60baea6f14d8ac2e235cc6e78be6088cd40cc97fca394"
     },
     {
-      "id": "3e5052ba-85b8-56d3-b8c0-659abf7a3fcc",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "id": "16b61649-5921-54fb-95e3-2782a467889d",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 703,
       "end_char": 708,
       "text_hash": "sha256:586ff1275cf938241879a607a1b7596c447129b19dfa2ea1f491919d5c3bba64"
     },
     {
-      "id": "95b80ded-d991-58ca-8227-65c5fe59786d",
-      "section_id": "94530cda-3a12-5641-aa8b-49396cd325c3",
+      "id": "0894be3a-485d-5149-bced-e002d4bae9bf",
+      "section_id": "5b57a342-8ca3-5776-bd54-4b606fe6a553",
       "start_char": 816,
       "end_char": 823,
       "text_hash": "sha256:62b34b96dc887685cab014c37917549fbe2c6dfc287e6c4c29484a11d14b60b2"
@@ -177,8 +191,8 @@
   ],
   "tables": [
     {
-      "id": "9d27c859-045f-5545-989e-540d8b8c2dde",
-      "section_id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
+      "id": "bdeeff9a-b043-5e96-bb1e-16c2c38d6e1a",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
       "order": 0,
       "caption": "Condensed results (synthetic)",
       "headers": [
@@ -210,8 +224,8 @@
       "sign": null,
       "format": "ixt:num-dot-decimal",
       "raw_text": "1,250",
-      "span_id": "e7bb8f97-b52d-51a2-9cdb-0fe7a3af1875",
-      "section_id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
+      "span_id": "eb7b2424-ad72-53e7-ba0a-c03e83455228",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
       "start_char": 286,
       "end_char": 291
     },
@@ -224,8 +238,8 @@
       "sign": "-",
       "format": null,
       "raw_text": "450",
-      "span_id": "6b0661d8-b040-5ca1-ab11-a73f46dd06f6",
-      "section_id": "c80e385c-560e-58a9-bd59-1d78acc10d1e",
+      "span_id": "d1ba5e91-e788-5402-99f2-44e47b71e933",
+      "section_id": "82c6a7eb-34b3-5d42-8368-6421696c654b",
       "start_char": 369,
       "end_char": 372
     },
@@ -238,8 +252,8 @@
       "sign": null,
       "format": null,
       "raw_text": "8,400",
-      "span_id": "d27e7bb8-d31b-584c-8117-55077f3d45f5",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "span_id": "5816384c-3cc6-54c8-af22-258e7092928c",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 588,
       "end_char": 593
     },
@@ -252,8 +266,8 @@
       "sign": null,
       "format": null,
       "raw_text": "700",
-      "span_id": "1b12c8e5-beaf-57c5-9f98-6d6b1002c6a7",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "span_id": "629b1146-8bdd-5353-978c-b2d9791a0fa7",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 653,
       "end_char": 656
     },
@@ -266,8 +280,8 @@
       "sign": null,
       "format": null,
       "raw_text": "1,250",
-      "span_id": "3e5052ba-85b8-56d3-b8c0-659abf7a3fcc",
-      "section_id": "3340d4f4-4c12-5231-aa3b-49a9da305101",
+      "span_id": "16b61649-5921-54fb-95e3-2782a467889d",
+      "section_id": "4f9cb6de-d9fe-536d-83a0-f8e0c4b73f3f",
       "start_char": 703,
       "end_char": 708
     },
@@ -280,8 +294,8 @@
       "sign": null,
       "format": null,
       "raw_text": "120,000",
-      "span_id": "95b80ded-d991-58ca-8227-65c5fe59786d",
-      "section_id": "94530cda-3a12-5641-aa8b-49396cd325c3",
+      "span_id": "0894be3a-485d-5149-bced-e002d4bae9bf",
+      "section_id": "5b57a342-8ca3-5776-bd54-4b606fe6a553",
       "start_char": 816,
       "end_char": 823
     }
