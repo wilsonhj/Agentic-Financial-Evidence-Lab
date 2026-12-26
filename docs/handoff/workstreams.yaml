@@ -1832,6 +1832,7 @@ packages:
       - packages/retrieval/fel_retrieval/evidence/keyword.py
       - packages/retrieval/fel_retrieval/item_builder.py
       - packages/retrieval/tests/evidence/test_table_rows_db.py
+      - evals/reports/retrieval-gate/2026-09-01-synthetic-seed.json # New chunker ID; scores unchanged.
       - packages/retrieval/tests/test_table*.py
       - packages/retrieval/TABLE_ROWS.md
       - workers/README.md # Coordinator: link the package note.
