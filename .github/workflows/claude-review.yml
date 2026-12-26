@@ -140,7 +140,9 @@ jobs:
           set -euo pipefail
           # Never edit a deployment notice or another workflow's comment.
           marker='<!-- fel:claude-review -->'
-          payload=$(jq -ce --arg sha "${HEAD_SHA:0:7}" --arg marker "$marker" '
+          payload=$(jq -sce --arg sha "${HEAD_SHA:0:7}" --arg marker "$marker" '
+            select(length == 1) | .[0] |
+            select(type == "object" and keys == ["summary", "verdict"]) |
             select(.verdict == "BLOCK" or .verdict == "INCOMPLETE" or
                    .verdict == "NOTES" or .verdict == "PASS") |
             select(.summary | type == "string" and test("\\S")) |

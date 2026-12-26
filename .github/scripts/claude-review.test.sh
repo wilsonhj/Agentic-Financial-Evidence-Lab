@@ -46,10 +46,14 @@ current=def456
 actual=$(post)
 [[ -z $actual ]]
 current=$HEAD_SHA
-RESULT='{}'
-if actual=$(post); then
-  echo "Incomplete review unexpectedly succeeded" >&2
-  exit 1
-fi
-[[ -z $actual ]]
+for RESULT in '{}' '{"verdict":"PASS","summary":"   "}' \
+    '{"verdict":"GOOD","summary":"not a verdict"}' \
+    '{"verdict":"NOTES","summary":"Check this change.","extra":true}' \
+    "$RESULT $RESULT"; do
+  if actual=$(post); then
+    echo "Invalid review unexpectedly succeeded" >&2
+    exit 1
+  fi
+  [[ -z $actual ]]
+done
 echo 'Claude review summary: ok'
