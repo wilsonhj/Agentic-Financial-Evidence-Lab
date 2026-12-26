@@ -48,6 +48,7 @@ date it was first committed is used and marked "(committed)".
 | [claude-for-financial-services-review.md](claude-for-financial-services-review.md) | 2026-11-10 | Review | What Anthropic's financial-services connectors, skills and plugins offer, what can be reused under Apache-2.0, and what conflicts with point-in-time and immutable-evidence invariants |
 | [mcp-evidence-server-spec.md](mcp-evidence-server-spec.md) | 2026-11-10 | Frozen contract (§6–§7) | Read-only MCP server and Claude plugin for SEC evidence with point-in-time cutoffs, span citations and deterministic claim verification; lists the code prerequisites (acceptance timestamps, guarded reads, lexical-only search) |
 | [2026-11-10-adoption-roadmap.md](2026-11-10-adoption-roadmap.md) | 2026-11-10 | Proposed plan | Verified deployment and product state, remaining work by release, owner-only decisions, a contract wave and parallel lanes, and the staged roadmap toward adoption |
+| [2026-12-24-remaining-work-after-review.md](2026-12-24-remaining-work-after-review.md) | 2026-12-24 | Status snapshot | Remaining work after the 2026-11-13 review, rechecked on `0e8c0d3`; authorizes no implementation |
 | [2026-11-13-repository-code-review.md](2026-11-13-repository-code-review.md) | 2026-11-13 | Review | Full-repo adversarial review at `2f7f066` for an external agent team; citation/span/numeric/CI/tenancy findings with suggested fix packages — no implementation in this note |
 
 ## Related pages
