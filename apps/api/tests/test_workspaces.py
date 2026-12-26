@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
+import pytest
 from fastapi.testclient import TestClient
 
 from app.auth import make_mock_token
@@ -213,3 +216,72 @@ def test_workspace_high_water_and_cross_tenant_cursor(client, org_fixture, db_ur
             client.get("/v1/workspaces", params=params, headers=_headers(org_fixture)).status_code
             == 422
         )
+
+
+def _create_body(**changes: object) -> dict[str, object]:
+    return {
+        "name": "hardening",
+        "entity_id": str(uuid.UUID(int=1)),
+        "base_currency": "USD",
+        "fiscal_calendar": "FY-JAN31",
+        "as_of": "2026-06-30T00:00:00Z",
+        **changes,
+    }
+
+
+@pytest.fixture()
+def lenient_client(client: TestClient) -> TestClient:
+    """Return the served 500 envelope instead of re-raising the server exception."""
+    return TestClient(client.app, raise_server_exceptions=False)
+
+
+def test_parallel_creates_with_one_key_make_one_workspace(
+    lenient_client: TestClient, org_fixture: tuple[str, str], db_url: str
+) -> None:
+    headers = {**_headers(org_fixture), "Idempotency-Key": f"par-{uuid.uuid4()}"}
+
+    def create(_: int):
+        return lenient_client.post("/v1/workspaces", headers=headers, json=_create_body())
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        responses = list(pool.map(create, range(10)))
+    assert [r.status_code for r in responses] == [201] * 10
+    assert len({r.json()["id"] for r in responses}) == 1
+    assert {r.headers["ETag"] for r in responses} == {'"1"'}
+    with psycopg.connect(db_url) as conn:
+        for table in ("workspaces", "audit_events"):
+            row = conn.execute(
+                f"SELECT count(*) FROM {table} WHERE org_id = %s", (org_fixture[0],)  # noqa: S608
+            ).fetchone()
+            assert row == (1,), table
+
+
+def test_key_reused_with_another_body_is_a_conflict(
+    client: TestClient, org_fixture: tuple[str, str]
+) -> None:
+    headers = {**_headers(org_fixture), "Idempotency-Key": f"reuse-{uuid.uuid4()}"}
+    first = client.post("/v1/workspaces", headers=headers, json=_create_body())
+    assert first.status_code == 201
+    other = client.post("/v1/workspaces", headers=headers, json=_create_body(name="another"))
+    assert other.status_code == 409, other.text
+    assert other.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+def test_receipt_stored_before_request_hashes_still_replays(
+    client: TestClient, org_fixture: tuple[str, str], db_url: str
+) -> None:
+    key = f"legacy-{uuid.uuid4()}"
+    stored = {"id": str(uuid.uuid4()), "version": 1}
+    with psycopg.connect(db_url) as conn:
+        conn.execute(
+            "INSERT INTO idempotency_keys (key, org_id, endpoint, response_status, response_body)"
+            " VALUES (%s, %s, 'POST /v1/workspaces', 201, %s)",
+            (key, org_fixture[0], json.dumps(stored)),
+        )
+    replay = client.post(
+        "/v1/workspaces",
+        headers={**_headers(org_fixture), "Idempotency-Key": key},
+        json=_create_body(),
+    )
+    assert replay.status_code == 201
+    assert replay.json() == stored and replay.headers["ETag"] == '"1"'

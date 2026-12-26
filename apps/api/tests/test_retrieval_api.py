@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -1224,3 +1225,88 @@ def test_failure_text_straddling_the_bound_keeps_no_secret_prefix() -> None:
     for inside in range(1, len(secret)):
         text = "x" + " " * (MAX_INPUT_CHARS - 2 - inside) + " " + secret
         assert "FAKE" not in retrieval._safe_text(ValueError(text))
+
+
+def _feedback_target(client: TestClient, org: tuple[str, str], ws: str) -> tuple[str, list[str]]:
+    run_id = _create(client, org, ws)["run_id"]
+    trace = client.get(f"/v1/retrieval-runs/{run_id}", headers=_headers(*org)).json()
+    items = [candidate["item_id"] for candidate in trace["candidates"]]
+    return f"/v1/retrieval-runs/{run_id}/feedback", items
+
+
+def test_query_key_reused_for_another_request_is_a_conflict(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    path = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    body = {"question": "What was revenue in fiscal 2025?"}
+    first = client.post(path, json=body, headers=headers)
+    assert first.status_code == 202, first.text
+    for other_path, other_body in (
+        (path, {"question": "What was net income?"}),
+        (path, {**body, "top_k": 5}),
+        (f"/v1/workspaces/{uuid.uuid4()}/queries", body),
+    ):
+        response = client.post(other_path, json=other_body, headers=headers)
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    assert client.post(path, json=body, headers=headers).json() == first.json()
+
+
+def test_rerun_key_reused_for_another_query_is_a_conflict(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    first, second = (_create(client, org, seeded["workspace_id"]) for _ in range(2))
+    path = f"/v1/queries/{first['query_id']}/reruns"
+    rerun = client.post(path, headers=headers)
+    assert rerun.status_code == 202, rerun.text
+    other = client.post(f"/v1/queries/{second['query_id']}/reruns", headers=headers)
+    assert other.status_code == 409, other.text
+    assert other.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    assert client.post(path, headers=headers).json() == rerun.json()
+
+
+def test_query_receipt_stored_before_request_hashes_still_replays(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    key = str(uuid.uuid4())
+    stored = {"query_id": "q", "run_id": "r", "events_url": "e"}
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO idempotency_keys (key, org_id, endpoint, response_status, response_body)"
+            " VALUES (%s, %s, 'createQuery', 202, %s)",
+            (key, org[0], json.dumps(stored)),
+        )
+    response = client.post(
+        f"/v1/workspaces/{seeded['workspace_id']}/queries",
+        json={"question": "revenue?"},
+        headers={**_headers(*org), "Idempotency-Key": key},
+    )
+    assert response.status_code == 202 and response.json() == stored
+
+
+def test_parallel_feedback_with_one_key_appends_once(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    path, items = _feedback_target(client, org, seeded["workspace_id"])
+    lenient = TestClient(client.app, raise_server_exceptions=False)
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    body = {"item_id": items[0], "label": "relevant", "reason": "on point"}
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        responses = list(
+            pool.map(lambda _: lenient.post(path, json=body, headers=headers), range(10))
+        )
+    assert [r.status_code for r in responses] == [201] * 10
+    with psycopg.connect(db_url) as conn:
+        row = conn.execute(
+            "SELECT count(*) FROM retrieval_feedback WHERE org_id = %s", (org[0],)
+        ).fetchone()
+    assert row == (1,)
+    # The web client derives its key from run, item and label only, so a changed
+    # reason still replays; a different verdict or item under the key does not.
+    assert client.post(path, json={**body, "reason": "x"}, headers=headers).status_code == 201
+    for change in ({"label": "irrelevant"}, {"item_id": items[1]}):
+        reused = client.post(path, json={**body, **change}, headers=headers)
+        assert reused.status_code == 409, reused.text
+        assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"

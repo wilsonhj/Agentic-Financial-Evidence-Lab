@@ -19,6 +19,7 @@ from app.costs import (
     reserve_query_cost,
 )
 from app.errors import api_error
+from app.extraction import receipts
 
 TenantConnection = Callable[..., AbstractContextManager[psycopg.Connection[dict[str, Any]]]]
 
@@ -64,14 +65,15 @@ _FEEDBACK_LABELS = frozenset({"relevant", "irrelevant", "duplicate", "temporally
 
 
 def _idempotent_replay(
-    conn: psycopg.Connection[Any], ctx: TenantContext, endpoint: str, key: str
+    conn: psycopg.Connection[Any],
+    ctx: TenantContext,
+    endpoint: str,
+    key: str,
+    request: dict[str, Any],
 ) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT response_body FROM idempotency_keys"
-        " WHERE key = %s AND org_id = %s AND endpoint = %s",
-        (key, ctx.org_id, endpoint),
-    ).fetchone()
-    return dict(row["response_body"]) if row else None
+    """Lock the key until commit; a stored result replays only for the same request."""
+    receipt = receipts.begin(conn, ctx.org_id, endpoint, key, request, allow_bare=True)
+    return receipt.body if receipt else None
 
 
 def _idempotent_store(
@@ -79,14 +81,11 @@ def _idempotent_store(
     ctx: TenantContext,
     endpoint: str,
     key: str,
+    request: dict[str, Any],
     status: int,
     body: dict[str, Any],
 ) -> None:
-    conn.execute(
-        "INSERT INTO idempotency_keys (key, org_id, endpoint, response_status, response_body)"
-        " VALUES (%s, %s, %s, %s, %s)",
-        (key, ctx.org_id, endpoint, status, json.dumps(body)),
-    )
+    receipts.save(conn, ctx.org_id, endpoint, key, request, status, body, {})
 
 
 def _resolve_index(conn: psycopg.Connection[Any], body: CreateQuery) -> dict[str, Any]:
@@ -208,8 +207,14 @@ def create_retrieval_feedback(
 ) -> Response:
     if body.label not in _FEEDBACK_LABELS:
         raise api_error(422, "INVALID_LABEL", "Unknown feedback label.")
+    # The web client derives its key from run, item and label, so a resubmission
+    # with another reason must keep replaying rather than conflict.
+    request = {
+        "resource": str(run_id),
+        "body": body.model_dump(mode="json", exclude={"reason"}, exclude_none=True),
+    }
     with tenant_connection(ctx) as conn:
-        replay = _idempotent_replay(conn, ctx, "createRetrievalFeedback", idempotency_key)
+        replay = _idempotent_replay(conn, ctx, "createRetrievalFeedback", idempotency_key, request)
         if replay is not None:
             return Response(status_code=201)
         run = conn.execute("SELECT id FROM retrieval_runs WHERE id = %s", (str(run_id),)).fetchone()
@@ -239,5 +244,5 @@ def create_retrieval_feedback(
             raise api_error(
                 422, "INVALID_FEEDBACK_ITEM", "Feedback item must be a candidate of this run."
             ) from exc
-        _idempotent_store(conn, ctx, "createRetrievalFeedback", idempotency_key, 201, {})
+        _idempotent_store(conn, ctx, "createRetrievalFeedback", idempotency_key, request, 201, {})
     return Response(status_code=201)
