@@ -1809,6 +1809,7 @@ packages:
       - docs/handoff/workstreams.yaml # Coordinator: this registration only.
       - packages/retrieval/fel_retrieval/lanes.py
       - packages/retrieval/fel_retrieval/fact_search.py
+      - packages/retrieval/fel_retrieval/planner.py # Accept the exact period keys stored on facts.
       - packages/retrieval/fel_retrieval/generation.py # Separate fact descriptions from citation text.
       - packages/retrieval/fel_retrieval/fusion.py
       - packages/retrieval/tests/test_fact_search*.py

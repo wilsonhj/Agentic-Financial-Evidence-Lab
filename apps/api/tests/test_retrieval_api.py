@@ -341,6 +341,18 @@ def test_facts_on_one_span_all_reach_the_answer_without_an_indexed_period(
     assert periods == {"FY2025", "2024-01-01/2024-12-31"}
 
 
+def test_query_accepts_exact_indexed_fact_periods(
+    client: TestClient, db_url: str, org: tuple[str, str]
+) -> None:
+    period = "2024-01-01/2024-12-31"
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        seeded = _seed_indexed_workspace(conn, org[0], more_facts=[("CostOfRevenue", period)])
+    for key, expected in [(period, 1), ("2024-12-31", 0)]:
+        created = _create(client, org, seeded["workspace_id"], periods=[key], lanes=["facts"])
+        trace = client.get(f"/v1/retrieval-runs/{created['run_id']}", headers=_headers(*org)).json()
+        assert len(trace["candidates"]) == expected
+
+
 def test_claims_generated_and_persisted(
     client: TestClient, org: tuple[str, str], seeded: dict[str, str]
 ) -> None:
@@ -696,12 +708,13 @@ def test_feedback_append(client: TestClient, org: tuple[str, str], seeded: dict[
     assert resp.status_code == 201, resp.text
 
 
+@pytest.mark.parametrize("period", ["not-a-period", "2024-02-31", "2024-12-31/2024-01-01"])
 def test_planner_validation_returns_422(
-    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], period: str
 ) -> None:
     resp = client.post(
         f"/v1/workspaces/{seeded['workspace_id']}/queries",
-        json={"question": "revenue?", "periods": ["not-a-period"]},
+        json={"question": "revenue?", "periods": [period]},
         headers={**_headers(*org), "Idempotency-Key": "idempotency-test-badplan-key"},
     )
     assert resp.status_code == 422, resp.text

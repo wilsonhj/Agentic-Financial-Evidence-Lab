@@ -4,7 +4,10 @@ For a question such as “How much was North America goodwill on October 31,
 2024?”, pass the resolved issuer as `LaneQuery.entity_id`. Company names in
 text never change scope. The facts lane joins pinned items to the matching
 `financial_facts` row by fact, entity, document version and source span.
-Index, corpus, publication cutoff and explicit filters still apply.
+Index, corpus, publication cutoff and explicit filters still apply. The
+REST `periods` filter accepts exact indexed keys (`YYYY-MM-DD` or
+`YYYY-MM-DD/YYYY-MM-DD`) as well as existing year, quarter, half-year and
+month labels. An instant does not match a duration ending that day.
 
 For ranking, PostgreSQL splits XBRL names, stems English words and counts
 distinct matches in the concept and label. One matching word is sufficient. No
@@ -26,8 +29,10 @@ Facts are ranked by one score, which is a sum:
   period (three, six, nine or twelve months; a balance at the fiscal year end
   counts as annual) and the filing date.
 
-**Dates are hints, never filters.** “Due 2030” names an instrument, “filed
-February 15, 2025” a filing, “2020 to 2024” and “since 2021” every year in the
+**Dates in question text are hints, never filters.** A specific period
+does not give the same year bonus to unrelated periods. “Due 2030” names
+an instrument, “filed February 15, 2025” a filing, “2020 to 2024” and
+“since 2021” every year in the
 range, and “December 31, 2024 and 2023” both dates. A year alone favors the
 full year. An impossible date such as February 31 returns nothing. Use
 `LaneQuery.periods` to filter.
@@ -36,6 +41,9 @@ The fiscal year and quarter numbers come from the month in which the issuer's
 reported full years end. When no full year is in scope, the quarter number is
 not used, so “Q1” and “Q3” then rank alike. A fourth quarter is usually not
 reported as a fact; the full year comes first instead.
+The fiscal-year hint assumes the issuer names a year by its end year.
+Retailers that label a January or early February close by the preceding
+year can rank one year off. For these issuers use the exact period key.
 
 Equal scores are ordered by: the first copy of each fact before its repeats
 (canonical before `duplicate_of`, then the newest filing within the cutoff, so

@@ -46,7 +46,7 @@ _FILED_YEAR = re.compile(r"\bfiled\s+in\s+((?:19|20)\d{2})\b", re.IGNORECASE)
 
 _FISCAL = re.compile(r"\bfy(?=\b|\d)|\bfiscal\b", re.IGNORECASE)
 _QUARTER_NUMBER = re.compile(
-    r"\bq([1-4])(?=\b|\d{4})|\b(first|second|third|fourth) quarter\b", re.I
+    r"\bq([1-4])(?=\b|\d{4})|\b(first|second|third|fourth)[ -]quarter\b", re.I
 )
 _QUARTER = re.compile(r"\bquarter(?:s|ly)?\b", re.IGNORECASE)
 _LENGTH = re.compile(
@@ -61,7 +61,7 @@ _DAYS = {"three": 91, "3": 91, "six": 182, "6": 182, "nine": 273, "9": 273}
 _ORDINALS = ("first", "second", "third", "fourth")
 # Words about the period or the document, never about the metric.
 _NOT_METRIC = re.compile(
-    r"\b(?:fy|q[1-4]|(?:first|second|third|fourth)(?= quarter)|quarter(?:s|ly)?|fiscal|"
+    r"\b(?:fy|q[1-4]|(?:first|second|third|fourth)(?=[ -]quarter)|quarter(?:s|ly)?|fiscal|"
     r"annual(?:ly)?|years?[ -]end(?:ed|ing)?|years?|"
     r"(?:three|six|nine|twelve)(?=[ -](?:and \w+[ -])?months?)|months?|ended|ending|"
     r"balance sheet|income statement|cash flow statement|filed|filing|reported?|company)\b",
@@ -111,11 +111,11 @@ def fact_inputs(text: str) -> FactInputs | None:
             if _FILED.search(text[: found.start()]):
                 filed.append(key)
                 continue
+            # A specific period must not also boost every other fact from
+            # its year above a standalone year requested in a comparison.
             periods.append(key)
-            years.append(int(key[-10:-6]))
             # "December 31, 2024 and 2023" names the same day in both years.
             for other in re.findall(r"\d{4}", more or ""):
-                years.append(int(other))
                 if (first.month, first.day) != (2, 29):
                     periods.append(first.replace(year=int(other)).isoformat())
     except ValueError:
@@ -252,6 +252,8 @@ WITH q AS MATERIALIZED (
         CROSS JOIN LATERAL (
             SELECT ARRAY(SELECT unnest(t.words) INTERSECT SELECT unnest(m.others)) AS said
         ) s
+        -- Company Facts stores observation provenance alongside segment axes.
+        WHERE axis.name NOT IN ('accn', 'form', 'fy', 'fp', 'frame')
     ) segment
 ), fiscal AS MATERIALIZED (
     -- The month in which most of an issuer's reported full years end. Moving an

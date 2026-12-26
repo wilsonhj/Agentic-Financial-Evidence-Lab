@@ -341,6 +341,9 @@ def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None
         # A year or date is a hint, never a filter.
         "Convertible notes due 2030": ["notes 2030"],
         "Revenue from 2021 to 2024": [f"revenue {y}" for y in (2024, 2023, 2022, 2021)],
+        "Revenue for fiscal years 2022 and 2023": ["revenue 2023", "revenue 2022"],
+        "As of 2026-04-15, what was the latest revenue?": ["revenue 2025"],
+        "Revenue for 2023 and 2024-10-01/2024-12-31": ["revenue 2024 Q4", "revenue 2023"],
         "Revenue 2022-2024": [f"revenue {y}" for y in (2024, 2023, 2022)],
         "Revenue since 2023": [f"revenue {y}" for y in (2025, 2024, 2023)],
         "Goodwill as of December 31, 2024 and 2023": ["goodwill 2024", "goodwill 2023"],
@@ -351,6 +354,7 @@ def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None
         "What was revenue in 2024?": ["revenue 2024"],
         "What was revenue?": ["revenue 2025"],
         "Revenue for Q1 2024": ["revenue 2024 Q1"],
+        "What was first-quarter 2024 revenue?": ["revenue 2024 Q1"],
         "Third quarter 2024 revenue": ["revenue 2024 Q3"],
         "Revenue for the three months ended June 30, 2024": ["revenue 2024 Q2"],
         "Revenue for the six months ended June 30, 2024": ["revenue 2024 6M"],
@@ -366,6 +370,15 @@ def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None
     }
     found = {question: ask(question)[: len(names)] for question, names in expected.items()}
     assert found == expected
+
+
+def test_company_facts_provenance_is_not_a_segment(pg_conn: Any) -> None:
+    keys = {"accn": "example", "form": "10-K", "fy": "2025", "fp": "FY"}
+    rows = [
+        ("prior", _REVENUE, "2023-01-01", "2023-12-31", keys),
+        ("current", _REVENUE, "2025-01-01", "2025-12-31", {**keys, "frame": "CY2025"}),
+    ]
+    assert _search(pg_conn, {"2026-02-15": rows})("Revenue in 2025")[0] == "current"
 
 
 def test_quarter_numbers_follow_the_reported_fiscal_year(pg_conn: Any) -> None:
