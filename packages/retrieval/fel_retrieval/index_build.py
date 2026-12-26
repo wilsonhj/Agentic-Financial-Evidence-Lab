@@ -47,7 +47,7 @@ _TERMINAL_PUBLISHED = ("ready", "superseded")
 
 
 class IndexBuildError(RuntimeError):
-    """Raised when a build targets a terminal (failed) index version."""
+    """Raised when index pins or lifecycle state prevent a build or publish."""
 
 
 @dataclass(frozen=True)
@@ -237,6 +237,20 @@ def _mark_failed(conn: DBConnection, index_version_id: str) -> None:
     )
 
 
+def _check_embedding_pins(provider: EmbeddingProvider, spec: IndexVersionSpec) -> None:
+    # The legacy mock has no identity and supports arbitrary fixture names.
+    # Never let it stand in for an actual OpenAI embedding model.
+    identity = (getattr(provider, "provider", None), getattr(provider, "model", None))
+    pinned = (spec.embedding_provider, spec.embedding_model)
+    requires_identity = spec.embedding_provider == "openai" and spec.embedding_model.startswith(
+        "text-embedding-"
+    )
+    if provider.dimensions != spec.dimensions or (
+        (requires_identity or identity != (None, None)) and identity != pinned
+    ):
+        raise IndexBuildError("embedding provider, model or dimensions do not match index pins")
+
+
 def build_index(
     conn: DBConnection,
     *,
@@ -249,6 +263,7 @@ def build_index(
     Use an idle connection for durable checkpoints. An existing transaction
     remains caller-owned, with each checkpoint nested as a savepoint.
     """
+    _check_embedding_pins(provider, spec)
     # Don't expose an empty, publishable version while staging. A savepoint
     # lets even a failed SQL insert leave a durable failed version.
     staging_error = None

@@ -1838,6 +1838,7 @@ packages:
       - packages/providers/fel_providers/openai_embeddings.py
       - packages/retrieval/tests/test_embed*.py
       - packages/retrieval/tests/test_index*.py
+      - packages/retrieval/tests/evidence/test_search_db.py
       - packages/providers/tests/test_openai_embeddings*.py
       - packages/retrieval/EMBEDDING_BATCHES.md
       - packages/providers/OPENAI_EMBEDDINGS.md # Coordinator: link the package note.

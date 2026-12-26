@@ -69,6 +69,7 @@ class OpenAIEmbeddingProvider:
     on the safe exception; callers must reconcile, not blindly retry the call.
     """
 
+    provider = "openai"
     dimensions = 512
 
     def __init__(

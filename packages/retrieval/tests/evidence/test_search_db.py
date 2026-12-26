@@ -87,7 +87,7 @@ def test_no_provider_keyword_build_search_and_pinned_replay(
         pytest.fail("public search or index build attempted a provider or dense lane")
 
     monkeypatch.setattr(MockEmbeddingProvider, "__init__", forbidden)
-    monkeypatch.setattr(index_build, "embed_drafts", forbidden)
+    monkeypatch.setattr(index_build, "embed_batches", forbidden)
     monkeypatch.setattr(lanes, "dense_lane", forbidden)
     request = i.ContextRequest(LATER, PUBLIC, corpus_version_id=corpus, require_index=True)
     assert service.resolve_context(request).index_version_id == dense

@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+from fel_providers import MockEmbeddingProvider
 from fel_providers.openai_embeddings import (
     EmbeddingUsage,
     OpenAIEmbeddingError,
@@ -28,26 +29,28 @@ from fel_retrieval import (
 from fel_retrieval.models import RetrievalItemDraft
 
 MODEL = "text-embedding-3-small"
+LARGE_MODEL = "text-embedding-3-large"
 
 
 class Endpoint:
     """Track billable inputs; identify each returned vector by its input position."""
 
-    def __init__(self, *, fail_at: int = 0, status: int = 429) -> None:
+    def __init__(self, *, fail_at: int = 0, status: int = 429, model: str = MODEL) -> None:
         self.calls: list[list[str]] = []
         self.usage: list[EmbeddingUsage] = []
         self.fail_at = fail_at
         self.status = status
         self.provider = OpenAIEmbeddingProvider(
             api_key="offline",
-            model=MODEL,
+            model=model,
             price_per_million_tokens=Decimal(1),
             usage_sink=self.usage.append,
             transport=httpx.MockTransport(self.handle),
         )
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        texts = json.loads(request.content)["input"]
+        payload = json.loads(request.content)
+        texts = payload["input"]
         self.calls.append(texts)
         if len(self.calls) == self.fail_at:
             if not self.status:
@@ -58,7 +61,7 @@ class Endpoint:
             200,
             json={
                 "object": "list",
-                "model": MODEL,
+                "model": payload["model"],
                 "data": [
                     {"object": "embedding", "index": i, "embedding": [offset + i + 1] + [0] * 511}
                     for i in reversed(range(len(texts)))
@@ -220,6 +223,62 @@ def test_resume_after_transient_error(
     assert ready.item_count == ready.embedding_count == 80
     assert build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=resumed.provider).reused
     assert resumed.calls == [first.calls[-1]]
+
+
+@pytest.mark.parametrize(("model", "other"), [(MODEL, LARGE_MODEL), (LARGE_MODEL, MODEL)])
+def test_changed_model_cannot_resume_or_publish_checkpoint(
+    pg_conn: Any, seed_document: Any, model: str, other: str
+) -> None:
+    doc = seed_document()
+    _add_passages(pg_conn, doc.corpus)
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=model
+    )
+    first = Endpoint(fail_at=2, status=429, model=model)
+    with pytest.raises(OpenAIEmbeddingError, match="http_error"):
+        build_and_publish(pg_conn, spec=spec, corpus=doc.corpus, provider=first.provider)
+
+    wrong = Endpoint(model=other)
+    with pytest.raises(IndexBuildError, match="pin"):
+        build_and_publish(pg_conn, spec=spec, corpus=doc.corpus, provider=wrong.provider)
+    assert not wrong.calls and not wrong.usage
+    with pytest.raises(IndexBuildError, match="missing embeddings"):
+        publish_index_version(pg_conn, spec.id)
+
+    resumed = Endpoint(model=model)
+    outcome = build_and_publish(pg_conn, spec=spec, corpus=doc.corpus, provider=resumed.provider)
+    assert resumed.calls == [first.calls[1]]
+    assert outcome.status == "ready" and outcome.embedding_count == 72
+
+
+def test_mock_cannot_supply_openai_vectors(pg_conn: Any, seed_document: Any) -> None:
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    with pytest.raises(IndexBuildError, match="pin"):
+        build_and_publish(pg_conn, spec=spec, corpus=doc.corpus, provider=MockEmbeddingProvider())
+
+
+@pytest.mark.parametrize(("provider_pin", "dimensions"), [("mock", 512), ("openai", 256)])
+def test_adapter_mismatch_rejected_before_spend(
+    pg_conn: Any, seed_document: Any, provider_pin: str, dimensions: int
+) -> None:
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id,
+        embedding_provider=provider_pin,
+        embedding_model=MODEL,
+    )
+    endpoint = Endpoint()
+    endpoint.provider.dimensions = dimensions
+    with pytest.raises(IndexBuildError, match="pin"):
+        build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    assert not endpoint.calls and not endpoint.usage
+    version = pg_conn.execute(
+        "SELECT status FROM retrieval_index_versions WHERE id = %s", (spec.id,)
+    ).fetchone()
+    assert version is None
 
 
 def test_permanent_error_marks_index_failed(pg_conn: Any, seed_document: Any) -> None:
