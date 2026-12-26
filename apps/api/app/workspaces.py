@@ -59,7 +59,7 @@ def create_workspace(
     request: Request,
     response: Response,
     ctx: Annotated[TenantContext, Depends(get_tenant_context)],
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
 ) -> dict[str, Any]:
     if ctx.role not in ("owner", "editor"):
         raise api_error(403, "FORBIDDEN", "Role may not create workspaces.")

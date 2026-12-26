@@ -341,3 +341,15 @@ def test_unstorable_patch_values_are_validation_errors(
     )
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize(("length", "status"), [(7, 422), (8, 201), (128, 201), (129, 422)])
+def test_idempotency_key_length_follows_the_contract(
+    client: TestClient, org_fixture: tuple[str, str], length: int, status: int
+) -> None:
+    response = client.post(
+        "/v1/workspaces",
+        headers={**_headers(org_fixture), "Idempotency-Key": "k" * length},
+        json=_create_body(),
+    )
+    assert response.status_code == status, response.text
