@@ -32,7 +32,8 @@ const evidence = [
     citation_status: "verified" as const,
   },
 ];
-export function initialFixture() {
+/** A read-only fixture grants no action, so `fixtureAction` refuses every write. */
+export function initialFixture(readOnly = false) {
   const run: Run = {
     id: FIXTURE_RUN,
     workspace_id: FIXTURE_WORKSPACE,
@@ -118,7 +119,9 @@ export function initialFixture() {
   };
   const permissions: Permissions = {
     workspace_id: FIXTURE_WORKSPACE,
-    allowed_actions: ["create", "cancel", "rerun", "accept", "edit", "reject", "merge", "correct"],
+    allowed_actions: readOnly
+      ? []
+      : ["create", "cancel", "rerun", "accept", "edit", "reject", "merge", "correct"],
   };
   const events: Event[] = [
     {
@@ -137,6 +140,7 @@ export function initialFixture() {
     versions: [approved],
     permissions,
     events,
+    readOnly,
   };
 }
 export type FixtureState = ReturnType<typeof initialFixture>;

@@ -4,6 +4,7 @@ import { EvidenceFailureState } from "../components/EvidenceFailureState";
 import { PageNavigation } from "../components/PageNavigation";
 import { evidenceFailureState } from "../lib/data/failure-state";
 import { getEvidenceSource } from "../lib/data/server";
+import { isFixtureMode } from "../lib/deployment-mode";
 import { formatPeriodRange } from "../lib/document-display";
 import "../styles/filings.css";
 
@@ -96,7 +97,8 @@ export default async function DocumentListPage({
                   </td>
                   <td className="filings-num">
                     {doc.accession}
-                    {/^https?:\/\//i.test(doc.source_url) && (
+                    {/* Fixture filings have no original to open. */}
+                    {!isFixtureMode() && /^https?:\/\//i.test(doc.source_url) && (
                       <>
                         {" "}
                         · <a href={doc.source_url}>Original filing</a>

@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import nextConfig from "./next.config";
 
 describe("browser hardening headers", () => {
+  it("does not advertise the framework", () => {
+    expect(nextConfig.poweredByHeader).toBe(false);
+  });
+
   it("sets them on every route", async () => {
     expect(nextConfig.headers).toBeTypeOf("function");
     const routes = await nextConfig.headers!();

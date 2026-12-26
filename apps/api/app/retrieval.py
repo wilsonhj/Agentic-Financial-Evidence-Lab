@@ -382,9 +382,13 @@ def create_query(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
     response: Response,
 ) -> dict[str, Any]:
+    request = {
+        "resource": str(workspace_id),
+        "body": body.model_dump(mode="json", exclude_none=True),
+    }
     with tenant_connection(ctx) as conn:
         lock_query_budget(conn, ctx)
-        replay = _idempotent_replay(conn, ctx, "createQuery", idempotency_key)
+        replay = _idempotent_replay(conn, ctx, "createQuery", idempotency_key, request)
         if replay is not None:
             # A replay bills nothing and is not a new billable run, so it is
             # neither ceiling-checked nor metered.
@@ -403,6 +407,18 @@ def create_query(
             if body.as_of > workspace["as_of"]:
                 raise api_error(422, "AS_OF_TOO_WIDE", "as_of may not widen the workspace cutoff.")
             effective_as_of = body.as_of
+
+        if body.parent_query_id is not None:
+            parent = conn.execute(
+                "SELECT 1 FROM queries WHERE id = %s", (str(body.parent_query_id),)
+            ).fetchone()
+            if parent is None:
+                raise api_error(
+                    422,
+                    "VALIDATION_ERROR",
+                    "parent_query_id must be an existing query.",
+                    {"field": "parent_query_id"},
+                )
 
         index = _resolve_index(conn, body)
         try:
@@ -436,7 +452,7 @@ def create_query(
             conn, ctx, query_id=query_id, index=index, mode="execute", parent_run_id=None
         )
         accepted = _accepted_body(query_id, run_id)
-        _idempotent_store(conn, ctx, "createQuery", idempotency_key, 202, accepted)
+        _idempotent_store(conn, ctx, "createQuery", idempotency_key, request, 202, accepted)
 
     # Query + run are committed (status queued); execute the pipeline in its own
     # transaction so a pipeline failure is recorded as a durable ``failed`` run.
@@ -466,9 +482,10 @@ def create_query_rerun(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
     response: Response,
 ) -> dict[str, Any]:
+    request = {"resource": str(query_id)}
     with tenant_connection(ctx) as conn:
         lock_query_budget(conn, ctx)
-        replay = _idempotent_replay(conn, ctx, "createQueryRerun", idempotency_key)
+        replay = _idempotent_replay(conn, ctx, "createQueryRerun", idempotency_key, request)
         if replay is not None:
             return replay
 
@@ -505,7 +522,7 @@ def create_query_rerun(
             parent_run_id=str(parent["id"]),
         )
         accepted = _accepted_body(str(query_id), run_id)
-        _idempotent_store(conn, ctx, "createQueryRerun", idempotency_key, 202, accepted)
+        _idempotent_store(conn, ctx, "createQueryRerun", idempotency_key, request, 202, accepted)
         plan_dict = dict(query["plan"])
         embedding_provider = index["embedding_provider"]
         embedding_model = index["embedding_model"]

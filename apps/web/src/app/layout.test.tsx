@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import RootLayout from "./layout";
 
@@ -100,5 +100,35 @@ describe("RootLayout primary navigation", () => {
       const link = links.find((tag) => tag.includes(`data-testid="${testId}"`));
       expect(link).toContain(`href="${href}"`);
     }
+  });
+});
+
+describe("RootLayout synthetic data notice", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("labels every fixture page as fictional, between the header and the content", () => {
+    vi.stubEnv("FEL_DEPLOYMENT_MODE", "fixture");
+    const markup = renderLayout();
+    const notice = markup.indexOf('<aside class="demo-notice" aria-label="Demo notice">');
+    expect(notice).toBeGreaterThan(markup.indexOf("</header>"));
+    expect(notice).toBeLessThan(markup.indexOf("page content"));
+    expect(markup).toContain("fictional companies and figures");
+    expect(markup).not.toContain("Read-only");
+  });
+
+  it("adds that a public host is read-only", () => {
+    vi.stubEnv("FEL_DEPLOYMENT_MODE", "fixture");
+    vi.stubEnv("VERCEL", "1");
+    expect(renderLayout()).toContain("Read-only.");
+  });
+
+  it.each(["", "reader-smoke", "synthetic-http"])("is absent in mode %j", (mode) => {
+    vi.stubEnv("FEL_DEPLOYMENT_MODE", mode);
+    vi.stubEnv("VERCEL", "1");
+    expect(renderLayout()).not.toContain("demo-notice");
+  });
+
+  it("is decided per request, not frozen into a prerendered page", async () => {
+    expect((await import("./layout")).dynamic).toBe("force-dynamic");
   });
 });

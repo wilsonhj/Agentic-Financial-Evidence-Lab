@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { assertDeploymentMode, type DeploymentEnvironment } from "./deployment-mode";
+import {
+  assertDeploymentMode,
+  isFixtureMode,
+  isFixtureReadOnly,
+  type DeploymentEnvironment,
+} from "./deployment-mode";
 const id = "11111111-1111-4111-8111-111111111111";
 const token = (role: unknown = "owner") =>
   `mock.${Buffer.from(JSON.stringify({ org_id: id, sub: id, role })).toString("base64url")}`;
@@ -139,5 +144,25 @@ describe("deployment gate", () => {
     };
     writeFileSync(path, values[variant]!);
     denied(env);
+  });
+});
+
+describe("fixture write access", () => {
+  it.each<[string, DeploymentEnvironment, boolean]>([
+    ["Vercel", { VERCEL: "1", NODE_ENV: "production" }, true],
+    ["Vercel with the local opt-in", { VERCEL: "1", FEL_FIXTURE_WRITES: "1" }, true],
+    ["Vercel in development", { VERCEL: "1", NODE_ENV: "development" }, true],
+    ["any other production server", { NODE_ENV: "production" }, true],
+    ["an unknown environment", {}, true],
+    ["next dev", { NODE_ENV: "development" }, false],
+    ["vitest", { NODE_ENV: "test" }, false],
+    ["the opted-in local build", { NODE_ENV: "production", FEL_FIXTURE_WRITES: "1" }, false],
+  ])("on %s", (_name, env, readOnly) => {
+    expect(isFixtureReadOnly(env)).toBe(readOnly);
+  });
+  it("recognises fixture mode only by its exact name", () => {
+    expect(isFixtureMode({ FEL_DEPLOYMENT_MODE: "fixture" })).toBe(true);
+    for (const mode of [undefined, "public", "reader-smoke", "synthetic-http"])
+      expect(isFixtureMode({ FEL_DEPLOYMENT_MODE: mode })).toBe(false);
   });
 });

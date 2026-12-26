@@ -30,7 +30,12 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
           evidence={proposal.data.evidence}
           sources={[{ run_id: run.id, as_of: run.as_of, corpus_version_id: run.corpus_version_id }]}
         />
-        <ReviewQueue key={id} proposals={[proposal.data]} permissions={permissions.data} />
+        <ReviewQueue
+          key={id}
+          proposals={[proposal.data]}
+          permissions={permissions.data}
+          readOnly={source.readOnly}
+        />
       </ExtractionShell>
     );
   } catch {
