@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from typing import Any
@@ -623,6 +625,30 @@ def test_aborted_caller_transaction_releases_the_lock_and_keeps_the_error(
             )
         # Checked while the first connection object is still in scope.
         outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=Endpoint().provider)
+    assert outcome.item_count == outcome.embedding_count > 0
+
+
+def test_interrupted_lock_acquisition_does_not_strand_the_lock(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any
+) -> None:
+    import psycopg
+
+    class Interrupted(psycopg.Connection[Any]):
+        @contextmanager
+        def transaction(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
+            with super().transaction(*args, **kwargs) as transaction:
+                yield transaction
+                raise KeyboardInterrupt  # The lock is granted, but not yet committed.
+
+    doc = seed_document()
+    spec = _openai_spec(doc)
+    endpoint = Endpoint()
+    with Interrupted.connect(retrieval_db_url, autocommit=True) as conn:
+        with pytest.raises(KeyboardInterrupt):
+            build_index(conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+        assert not endpoint.calls
+        # Checked while the interrupted connection object is still in scope.
+        outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
     assert outcome.item_count == outcome.embedding_count > 0
 
 

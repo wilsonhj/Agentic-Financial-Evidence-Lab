@@ -303,16 +303,24 @@ def _sole_builder(conn: BuildConnection, index_version_id: str) -> Iterator[None
     Each statement gets its own transaction: left open on a connection without
     autocommit, one would turn the durable checkpoints into savepoints.
     """
-    with conn.transaction():
-        _require_read_committed(conn)
-        # Session locks are reentrant. Exclude our own two-int key (objsubid 2)
-        # before asking Postgres to arbitrate between sessions.
-        row = conn.execute(
-            "SELECT pg_try_advisory_lock(487, hashtext(%s)) WHERE NOT EXISTS ("
-            "SELECT FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() "
-            "AND classid = 487 AND objid = hashtext(%s)::oid AND objsubid = 2)",
-            (index_version_id, index_version_id),
-        ).fetchone()
+    requested = False
+    try:
+        with conn.transaction():
+            _require_read_committed(conn)
+            # Session locks are reentrant. Exclude our own two-int key (objsubid 2)
+            # before asking Postgres to arbitrate between sessions.
+            requested = True
+            row = conn.execute(
+                "SELECT pg_try_advisory_lock(487, hashtext(%s)) WHERE NOT EXISTS ("
+                "SELECT FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() "
+                "AND classid = 487 AND objid = hashtext(%s)::oid AND objsubid = 2)",
+                (index_version_id, index_version_id),
+            ).fetchone()
+    except BaseException:
+        # A rollback keeps a session lock, so end the session if one may be held.
+        if requested:
+            conn.close()
+        raise
     if row is None or row[0] is not True:
         raise IndexBuildError(f"index version {index_version_id} has another builder running")
     built = False
