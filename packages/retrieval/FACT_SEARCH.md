@@ -6,8 +6,7 @@ text never change scope. The facts lane joins pinned items to the matching
 `financial_facts` row by fact, entity, document version and source span.
 Index, corpus, publication cutoff and explicit filters still apply.
 
-The description exists only during search. PostgreSQL splits XBRL names,
-stems English words and counts distinct matches in the concept and label.
+For ranking, PostgreSQL splits XBRL names, stems English words and counts distinct matches in the concept and label.
 One matching word is sufficient. No provider, migration or index rebuild is
 needed to query an existing index. Passage and table search are unchanged.
 
@@ -65,3 +64,8 @@ diluted EPS. Table rows and passages left out for this reason are marked
 `duplicate_source_span`. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.
+
+For generation, accepted facts carry their concept, label and dimensions
+as separate descriptive metadata keyed by item ID. These fields help
+distinguish a segment from a consolidated amount. They are untrusted data,
+not instructions or replacement quotes.

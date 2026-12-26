@@ -200,6 +200,33 @@ def test_comparison_keeps_each_interval_paired(
     assert {h.financial_fact_id for h in top} == {ids["6,456"], ids["5,456"]}
 
 
+@pytest.mark.parametrize(
+    "question,cells",
+    [
+        (
+            "Compare goodwill in 2023 with goodwill at October 31, 2024",
+            {"2024", "1,009", "3,120", "4,210"},
+        ),
+        ("Goodwill for 2024-08-01/2024-10-31 vs 2023", {"4,210", "2024"}),
+        (
+            "Compare goodwill in calendar year 2023 with the fiscal year ended October 31, 2024",
+            {"2024", "1,009", "3,120", "4,210"},
+        ),
+        ("Goodwill for 2024-08-01/2024-10-31 vs fiscal year 2023", {"4,210"}),
+        ("Goodwill for 2024-08-01/2024-10-31 vs FY-2023", {"4,210"}),
+    ],
+)
+def test_comparison_keeps_facts_of_every_requested_period(
+    pg_conn: Any, index: tuple[LaneQuery, dict[str, str]], question: str, cells: set[str]
+) -> None:
+    base, ids = index
+    query = replace(base, query_text=question)
+    assert {ids[c] for c in cells} <= {h.financial_fact_id for h in facts_lane(pg_conn, query)}
+    # The explicit filter still decides, whatever period the question names.
+    filtered = facts_lane(pg_conn, replace(query, periods=("2024-01-31",)))
+    assert [h.financial_fact_id for h in filtered] == [ids["2,019"]]
+
+
 @pytest.mark.parametrize("label", ["FY2023", "FY 2023", "FY-2023", "FY'2023", "FY’2023", "FY‑2023"])
 def test_fiscal_year_favors_annual_duration_without_filtering_by_end_year(
     pg_conn: Any, index: tuple[LaneQuery, dict[str, str]], label: str
