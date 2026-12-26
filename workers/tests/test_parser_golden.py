@@ -196,6 +196,21 @@ def test_nested_table_keeps_outer_table_rows() -> None:
     assert inner.rows == (("iv",),)
 
 
+def test_heading_fact_shares_the_enclosing_paragraph_span_and_section() -> None:
+    # The fact closes before the heading creates its section; the paragraph
+    # closes afterwards. Their trimmed range still identifies a single span.
+    parsed = parse_filing(
+        _NESTED_HEADER + b'<p><h1><ix:nonFraction name="us-gaap:Assets" '
+        b'contextRef="c1" unitRef="usd">1,818</ix:nonFraction></h1></p>'
+    )
+    assert len(parsed.spans) == 1
+    span = parsed.spans[0]
+    (fact,) = parsed.facts
+    assert (span.start_char, span.end_char) == (0, 5)
+    assert span.section_id == fact.section_id == parsed.sections[1].id
+    assert fact.span_id == span.id
+
+
 def test_nested_inline_fact_keeps_outer_fact() -> None:
     """Finding 8: an ix:nonFraction nested inside another must not drop the
     outer fact — both are captured, outer first in document order."""

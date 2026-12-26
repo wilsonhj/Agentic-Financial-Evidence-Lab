@@ -8,6 +8,7 @@ No public tool calls this function or holds the privileges needed to run it.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -29,9 +30,12 @@ from fel_retrieval.index_build import (
 from fel_retrieval.index_version import make_index_version_spec
 from fel_retrieval.item_builder import build_items
 
+_INGESTION_NAMESPACE: Final = uuid.uuid5(
+    uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion"
+)
 _DOCUMENTS: Final = " ".join(
     [
-        "SELECT d.entity_id, d.id, dv.id, d.form, dv.canonical_text_key FROM",
+        "SELECT d.entity_id, d.id, dv.id, d.form, dv.canonical_text_key, dv.parser_version FROM",
         VISIBLE_VERSIONS,
         "ORDER BY dv.id",
     ]
@@ -51,7 +55,7 @@ _FACTS: Final = """
 def _document(
     conn: DBConnection, row: tuple[Any, ...], store: CanonicalTextStore
 ) -> dict[str, Any]:
-    entity, document, version, form, key = row
+    entity, document, version, form, key, parser_version = row
     try:
         raw = store.read(key, MAX_CANONICAL_BYTES + 1)
     except (LookupError, OSError) as error:
@@ -96,13 +100,13 @@ def _document(
         }
         for fact in fact_rows
     ]
-    # Raw cell arrays have no verified anchor. Preserve their row positions
-    # and let build_items record UNANCHORED_TABLE_ROW instead of guessing.
+    # The chunker verifies cell arrays by table ID and stored body-row position.
+    # Preserve legacy mappings too; unanchored rows are rejected by build_items.
     tables = [
         {
             "id": str(table),
             "section_id": str(section),
-            "rows": [item if isinstance(item, dict) else {} for item in rows],
+            "rows": rows,
         }
         for table, section, rows in conn.execute(
             "SELECT id, section_id, rows FROM tables_meta "
@@ -114,6 +118,7 @@ def _document(
         "entity_id": str(entity),
         "document_id": str(document),
         "document_version_id": str(version),
+        "parser_version": parser_version,
         "form": form,
         "canonical_text": text,
         "source_spans": spans,
@@ -177,8 +182,9 @@ def build_keyword_index(
         rejected = 0
         params = {"corpus": corpus_version_id, "as_of": datetime.max.replace(tzinfo=UTC)}
         for doc in conn.execute(_DOCUMENTS, params).fetchall():
+            corpus = _document(conn, doc, store)
             result = build_items(
-                _document(conn, doc, store),
+                corpus,
                 index_version_id=spec.id,
                 chunker_config=spec.chunker_config,
             )
@@ -190,6 +196,16 @@ def build_keyword_index(
                         f"document version {doc[2]}: {rejection.code}: {rejection.reason}"
                     )
             for draft in result.items:
+                # A truncated tables_meta.rows can leave a row UUID outside the
+                # chunker's known positions. Only the 1.2.0 ingestion path here
+                # guarantees that ordinary spans use version-seeded range IDs.
+                if corpus["parser_version"] == "fel-parser/1.2.0" and draft.kind == "passage":
+                    name = f"{draft.document_version_id}|span|{draft.start_char}|{draft.end_char}"
+                    if draft.source_span_id != str(uuid.uuid5(_INGESTION_NAMESPACE, name)):
+                        raise IndexBuildError(
+                            f"document version {draft.document_version_id}: "
+                            f"unexplained passage span {draft.source_span_id}"
+                        )
                 conn.execute(_INSERT_ITEM, _item_params(draft))
             rejected += len(result.rejections)
         publish_index_version(conn, spec.id, activate=False)

@@ -34,6 +34,22 @@ def _approx_tokens(text: str) -> int:
     return len(parts)
 
 
+def _conflicting_anchors(rows: list[RetrievalItemDraft]) -> set[str]:
+    """Reject both sides of any overlap or inversion in one table's verified body rows."""
+    conflicts: set[str] = set()
+    latest_end = 0
+    for row in rows:
+        if row.start_char < latest_end:
+            conflicts.add(row.source_anchor)
+        latest_end = max(latest_end, row.end_char)
+    earliest_start = latest_end
+    for row in reversed(rows):
+        if row.end_char > earliest_start:
+            conflicts.add(row.source_anchor)
+        earliest_start = min(earliest_start, row.start_char)
+    return conflicts
+
+
 def build_items(
     corpus: Mapping[str, Any],
     *,
@@ -161,6 +177,7 @@ def build_items(
             )
         )
 
+    derived_rows: dict[str, list[RetrievalItemDraft]] = {}
     for row in table_row_candidates(corpus):
         if (
             row.source_span_id is None
@@ -208,7 +225,10 @@ def build_items(
             table_id=row.table_id,
             table_row_index=row.table_row_index,
         )
-        items.append(
+        # Only parser-derived anchors must follow body order. Explicit references
+        # and inline facts can legitimately share a row's canonical slice.
+        target = derived_rows.setdefault(row.table_id, []) if row.from_cells else items
+        target.append(
             RetrievalItemDraft(
                 id=item_id(index_version_id, "table_row", anchor, digest),
                 index_version_id=index_version_id,
@@ -230,6 +250,23 @@ def build_items(
                 form=form,
             )
         )
+
+    for rows in derived_rows.values():
+        conflicts = _conflicting_anchors(rows)
+        for draft in rows:
+            if draft.source_anchor not in conflicts:
+                items.append(draft)
+                continue
+            rejections.append(
+                Rejection(
+                    code="UNANCHORED_TABLE_ROW",
+                    reason=f"{draft.source_anchor} overlaps or is out of order",
+                    kind="table_row",
+                    table_id=draft.table_id,
+                    table_row_index=draft.table_row_index,
+                    source_span_id=draft.source_span_id,
+                )
+            )
 
     items.sort(key=lambda item: (item.kind, item.source_anchor, item.start_char, item.id))
     rejections.sort(
