@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from typing import Any, cast
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
 
 from app.auth import make_mock_token
 from tests.conftest import TEST_DATABASE_URL, ensure_retrieval_database, requires_db
@@ -72,13 +74,18 @@ def _headers(org_id: str, user_id: str, role: str = "owner") -> dict[str, str]:
 
 
 def _seed_indexed_workspace(
-    conn: Any, org_id: str, *, embedding_provider: str = _PROVIDER
+    conn: Any,
+    org_id: str,
+    *,
+    embedding_provider: str = _PROVIDER,
+    more_facts: Sequence[tuple[str, str | None]] = (),
 ) -> dict[str, str]:
     """Seed one entity's corpus, publish an active index, create a workspace.
 
     ``embedding_provider`` pins the published index's provider column; it defaults
     to the mock. A non-mock pin still builds with the mock embedder (512-dim
     vectors) so the run's pin resolves to an unavailable provider at query time.
+    ``more_facts`` adds ``(concept, indexed period)`` facts on the first span.
     """
     entity_id = str(uuid.uuid4())
     document_id = str(uuid.uuid4())
@@ -158,6 +165,14 @@ def _seed_indexed_workspace(
             "revenues:FY2025:USD",
         ),
     )
+    extra = [(str(uuid.uuid4()), concept, period) for concept, period in more_facts]
+    for extra_id, concept, _ in extra:
+        conn.execute(
+            "INSERT INTO financial_facts (id, entity_id, document_version_id, concept, value, "
+            "unit, period_type, period_start, period_end, source_span_id, fact_key) VALUES "
+            "(%s, %s, %s, %s, '100000000', 'USD', 'duration', '2024-01-01', '2024-12-31', %s, %s)",
+            (extra_id, entity_id, document_version_id, concept, spans[0]["id"], extra_id),
+        )
     conn.execute(
         "INSERT INTO tables_meta (id, document_version_id, section_id, ord, headers, rows) "
         "VALUES (%s, %s, %s, 0, %s::jsonb, %s::jsonb)",
@@ -186,7 +201,10 @@ def _seed_indexed_workspace(
         "form": "10-K",
         "canonical_text": canonical,
         "source_spans": spans,
-        "financial_facts": [{"id": fact_id, "source_span_id": spans[0]["id"], "period": "FY2025"}],
+        "financial_facts": [
+            {"id": f, "source_span_id": spans[0]["id"], "period": period}
+            for f, _, period in [(fact_id, "Revenues", "FY2025"), *extra]
+        ],
         "tables": [
             {
                 "id": table_id,
@@ -302,6 +320,25 @@ def test_context_deduplicates_spans_without_dropping_ranked_candidates(
     accepted = [c for c in candidates if c["accepted"]]
     assert len(accepted) == len({c["source_span_id"] for c in accepted})
     assert len(accepted) == trace["budget_usage"]["context_items"]
+
+
+def test_facts_on_one_span_all_reach_the_answer_without_an_indexed_period(
+    client: TestClient, db_url: str, org: tuple[str, str]
+) -> None:
+    """One printed number tagged twice is two facts, and an index row without a
+    period label takes the fact's own dates instead of failing the run."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        seeded = _seed_indexed_workspace(conn, org[0], more_facts=[("CostOfRevenue", None)])
+    created = _create(client, org, seeded["workspace_id"])
+    trace = client.get(f"/v1/retrieval-runs/{created['run_id']}", headers=_headers(*org)).json()
+    assert trace["status"] == "succeeded", trace["error"]
+    facts = [c for c in trace["candidates"] if c["kind"] == "fact"]
+    assert len(facts) == 2 and len({c["source_span_id"] for c in facts}) == 1
+    assert all(c["accepted"] for c in facts)
+    with psycopg.connect(db_url, row_factory=dict_row) as conn:
+        items = retrieval._load_context_items(conn, [c["item_id"] for c in facts])
+    periods = {item.numeric.period for item in items if item.numeric}
+    assert periods == {"FY2025", "2024-01-01/2024-12-31"}
 
 
 def test_claims_generated_and_persisted(

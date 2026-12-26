@@ -116,6 +116,7 @@ def _persist_candidates(
         rejection = None if is_accepted else "beyond_context_budget"
         if (
             not is_accepted
+            and candidate.kind != "fact"  # distinct facts may share one printed number
             and (candidate.document_version_id, candidate.source_span_id) in accepted_spans
         ):
             rejection = "duplicate_source_span"
@@ -161,8 +162,8 @@ def _load_context_items(conn: psycopg.Connection[Any], accepted: list[str]) -> l
 
     Fact-kind items carry a checkable numeric tuple: ``value`` / ``unit`` /
     ``scale`` from ``financial_facts``, and ``period`` from the denormalized
-    ``retrieval_items.period`` filter column (corpus period label; the facts
-    table stores period as typed date columns, not a text label). An incomplete
+    ``retrieval_items.period`` filter column (corpus period label), or from the
+    fact's own typed dates when the index has no label. An incomplete
     provenance tuple fails closed — never coerce NULL scale→0, drop numeric, or
     invent empty unit/period.
     """
@@ -170,7 +171,8 @@ def _load_context_items(conn: psycopg.Connection[Any], accepted: list[str]) -> l
         return []
     rows = conn.execute(
         "SELECT ri.id, ri.kind, ri.content, ri.source_span_id, ri.document_version_id,"
-        " ri.financial_fact_id, ri.period AS period, ff.value, ff.unit, ff.scale"
+        " ri.financial_fact_id, COALESCE(ri.period, ff.period_instant::text,"
+        " ff.period_start || '/' || ff.period_end) AS period, ff.value, ff.unit, ff.scale"
         " FROM retrieval_items ri"
         " LEFT JOIN financial_facts ff ON ff.id = ri.financial_fact_id"
         " WHERE ri.id = ANY(%s::uuid[])",

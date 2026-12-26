@@ -172,6 +172,24 @@ def test_one_slot_per_versioned_span_preserves_structured_hit_and_real_ranks() -
     assert lower_fact.context_ids(1) == ["numeric"]
 
 
+def test_context_keeps_every_fact_that_shares_one_printed_number() -> None:
+    def on_span(item_id: str, rank: int, kind: str = "fact") -> LaneCandidate:
+        fact_id = item_id if kind == "fact" else None
+        return _cand(
+            item_id, LANE_FACTS, rank, kind=kind, source_span_id="eps", financial_fact_id=fact_id
+        )
+
+    hits = [
+        on_span("cell", 1, "passage"),
+        on_span("basic", 2),
+        _cand("other", LANE_FACTS, 3),
+        on_span("diluted", 4),
+    ]
+    result = fuse({LANE_FACTS: hits}, fused_top_k=4)
+    assert result.context_ids(4) == ["basic", "other", "diluted"]
+    assert result.context_ids(1) == ["basic"]
+
+
 # --- Reranker hook ---------------------------------------------------------
 class _SpyReranker:
     name = "spy"

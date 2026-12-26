@@ -174,15 +174,24 @@ class FusionResult:
     decisions: tuple[RetrievalDecision, ...]
 
     def context_ids(self, limit: int) -> list[str]:
-        """Keep each span's first rank but prefer its most structured representation."""
+        """Keep each span's first rank but prefer its most structured representation.
+
+        One printed number can carry several facts (basic and diluted EPS, or two
+        periods), so every fact on a span is kept; the others keep their own rank.
+        """
         priority = {"fact": 0, "table_row": 1, "passage": 2}
-        selected: dict[tuple[str, str], FusedCandidate] = {}
+        first_rank: dict[tuple[str, str], int] = {}
+        best: dict[tuple[str, str], FusedCandidate] = {}
         for candidate in self.candidates:
             key = (candidate.document_version_id, candidate.source_span_id)
-            previous = selected.get(key)
-            if previous is None or priority[candidate.kind] < priority[previous.kind]:
-                selected[key] = candidate
-        return [c.item_id for c in selected.values()][:limit]
+            first_rank.setdefault(key, candidate.fused_rank)
+            if key not in best or priority[candidate.kind] < priority[best[key].kind]:
+                best[key] = candidate
+        ranked = {c.item_id: first_rank[key] for key, c in best.items()}
+        for candidate in self.candidates:
+            if candidate.kind == "fact":
+                ranked.setdefault(candidate.item_id, candidate.fused_rank)
+        return sorted(ranked, key=ranked.__getitem__)[:limit]
 
     def to_dict(self) -> dict[str, Any]:
         return {
