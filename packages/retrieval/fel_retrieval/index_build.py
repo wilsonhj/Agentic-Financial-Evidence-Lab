@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
@@ -49,6 +49,12 @@ class DBConnection(Protocol):
 
     def execute(self, query: str, params: Any = None) -> _Cursor: ...
     def transaction(self) -> AbstractContextManager[Any]: ...
+
+
+class BuildConnection(DBConnection, Protocol):
+    """A connection whose session, and so its advisory lock, the build may end."""
+
+    def close(self) -> None: ...
 
 
 _TERMINAL_PUBLISHED = ("ready", "superseded")
@@ -272,14 +278,22 @@ def _is_resumable(exc: Exception) -> bool:
     )
 
 
+def _require_read_committed(conn: DBConnection) -> None:
+    """Reject a stale snapshot, which could miss another builder's staged items."""
+    isolation = conn.execute("SHOW transaction_isolation").fetchone()
+    if isolation is None or isolation[0] != "read committed":
+        raise IndexBuildError("index build and publish require READ COMMITTED isolation")
+
+
 @contextmanager
-def _sole_builder(conn: DBConnection, index_version_id: str) -> Iterator[None]:
+def _sole_builder(conn: BuildConnection, index_version_id: str) -> Iterator[None]:
     """Hold a session lock across provider calls, so no batch is paid for twice.
 
     Each statement gets its own transaction: left open on a connection without
     autocommit, one would turn the durable checkpoints into savepoints.
     """
     with conn.transaction():
+        _require_read_committed(conn)
         # Session locks are reentrant. Exclude our own two-int key (objsubid 2)
         # before asking Postgres to arbitrate between sessions.
         row = conn.execute(
@@ -290,13 +304,20 @@ def _sole_builder(conn: DBConnection, index_version_id: str) -> Iterator[None]:
         ).fetchone()
     if row is None or row[0] is not True:
         raise IndexBuildError(f"index version {index_version_id} has another builder running")
+    built = False
     try:
         yield
+        built = True
     finally:
-        # Losing the connection already released the lock.
-        if not getattr(conn, "closed", False):
+        try:
             with conn.transaction():
                 conn.execute("SELECT pg_advisory_unlock(487, hashtext(%s))", (index_version_id,))
+        except Exception:
+            # An aborted caller transaction cannot unlock, but ending the session does.
+            conn.close()
+            # Do not replace the error that stopped the build.
+            if built:
+                raise
 
 
 def _check_embedding_pins(provider: EmbeddingProvider, spec: IndexVersionSpec) -> None:
@@ -329,7 +350,7 @@ def _check_embedding_pins(provider: EmbeddingProvider, spec: IndexVersionSpec) -
 
 
 def build_index(
-    conn: DBConnection,
+    conn: BuildConnection,
     *,
     spec: IndexVersionSpec,
     corpus: Mapping[str, Any],
@@ -357,18 +378,23 @@ def _build_document(
     # Don't expose an empty, publishable version while staging. A savepoint
     # lets even a failed SQL insert leave a durable failed version.
     staging_error = None
-    with conn.transaction():
-        previous = _start_build(conn, spec)
-        if previous is not None:
-            return previous
-        try:
-            with conn.transaction():
-                result, pending = _stage_items(conn, spec, corpus)
-        except Exception as exc:
-            if _is_resumable(exc):
-                raise
-            _mark_failed(conn, spec.id)
-            staging_error = exc
+    try:
+        with conn.transaction():
+            previous = _start_build(conn, spec)
+            if previous is not None:
+                return previous
+            try:
+                with conn.transaction():
+                    result, pending = _stage_items(conn, spec, corpus)
+            except Exception as exc:
+                if _is_resumable(exc):
+                    raise
+                staging_error = exc
+                _mark_failed(conn, spec.id)
+    except Exception:
+        # A failure to mark the version must not replace the staging error.
+        if staging_error is None:
+            raise
     if staging_error is not None:
         raise staging_error
 
@@ -395,7 +421,9 @@ def _build_document(
         # staged without embeddings keep it unpublishable.
         if _is_resumable(exc):
             raise
-        with conn.transaction():
+        # Without a usable connection the version stays `building`. The error
+        # that stopped the build, with any billing usage, still has to surface.
+        with suppress(Exception), conn.transaction():
             _mark_failed(conn, spec.id)
         raise
 
@@ -424,6 +452,7 @@ def publish_index_version(
     violated. Any failure rolls the whole flip back — no partial activation.
     """
     with conn.transaction():
+        _require_read_committed(conn)
         # Lock before checking completeness: the item/embedding triggers take
         # FOR SHARE on this same row. Keyword-only indexes never drive REST.
         target = conn.execute(
@@ -479,7 +508,7 @@ def hnsw_search(
 
 
 def build_and_publish(
-    conn: DBConnection,
+    conn: BuildConnection,
     *,
     spec: IndexVersionSpec,
     corpus: Mapping[str, Any],

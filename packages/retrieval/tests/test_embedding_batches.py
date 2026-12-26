@@ -528,3 +528,132 @@ def test_invalid_item_rolls_back_staging_and_marks_failed(pg_conn: Any, seed_doc
     assert pg_conn.execute(
         "SELECT count(*) FROM retrieval_items WHERE index_version_id = %s", (spec.id,)
     ).fetchone() == (0,)
+
+
+def _openai_spec(doc: Any) -> Any:
+    return make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+
+
+def test_aborted_caller_transaction_releases_the_lock_and_keeps_the_error(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    spec = _openai_spec(doc)
+    with psycopg.connect(retrieval_db_url) as conn:
+
+        class Aborting(Endpoint):
+            def handle(self, request: httpx.Request) -> httpx.Response:
+                with pytest.raises(psycopg.errors.DivisionByZero):
+                    conn.execute("SELECT 1/0")
+                return super().handle(request)
+
+        with (
+            pytest.raises(OpenAIEmbeddingError, match="http_error"),
+            conn.transaction(),
+        ):
+            build_index(
+                conn,
+                spec=spec,
+                corpus=doc.corpus,
+                provider=Aborting(fail_at=1, status=401).provider,
+            )
+        # Checked while the first connection object is still in scope.
+        outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=Endpoint().provider)
+    assert outcome.item_count == outcome.embedding_count > 0
+
+
+@pytest.mark.parametrize("status", [429, 401])
+@pytest.mark.parametrize("autocommit", [True, False])
+def test_lost_connection_keeps_the_provider_error(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any, autocommit: bool, status: int
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    spec = _openai_spec(doc)
+    with psycopg.connect(retrieval_db_url, autocommit=autocommit) as conn:
+
+        class Dropped(Endpoint):
+            def handle(self, request: httpx.Request) -> httpx.Response:
+                pg_conn.execute("SELECT pg_terminate_backend(%s, 2000)", (conn.info.backend_pid,))
+                return super().handle(request)
+
+        with pytest.raises(OpenAIEmbeddingError, match="http_error"):
+            build_index(
+                conn,
+                spec=spec,
+                corpus=doc.corpus,
+                provider=Dropped(fail_at=1, status=status).provider,
+            )
+    # Marking the version failed was impossible, so it can still be finished.
+    outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=Endpoint().provider)
+    assert outcome.item_count == outcome.embedding_count > 0
+
+
+def test_lost_connection_keeps_the_staging_error(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    with psycopg.connect(retrieval_db_url, autocommit=True) as conn:
+
+        def corrupt(*args: Any, **kwargs: Any) -> Any:
+            pg_conn.execute("SELECT pg_terminate_backend(%s, 2000)", (conn.info.backend_pid,))
+            raise KeyError("canonical_text")
+
+        monkeypatch.setattr("fel_retrieval.index_build.build_items", corrupt)
+        with pytest.raises(KeyError, match="canonical_text"):
+            build_index(
+                conn, spec=_openai_spec(doc), corpus=doc.corpus, provider=Endpoint().provider
+            )
+
+
+def test_connection_lost_after_the_build_is_reported(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    from fel_retrieval import index_build
+
+    doc = seed_document()
+    build_document = index_build._build_document
+    # A caller-owned transaction is lost with its connection. psycopg leaves such
+    # a block without an error, so the build itself must not report success.
+    with psycopg.connect(retrieval_db_url, autocommit=True) as conn:
+
+        def dropped(*args: Any) -> Any:
+            outcome = build_document(*args)
+            pg_conn.execute("SELECT pg_terminate_backend(%s, 2000)", (conn.info.backend_pid,))
+            return outcome
+
+        monkeypatch.setattr(index_build, "_build_document", dropped)
+        with pytest.raises(psycopg.OperationalError), conn.transaction():
+            build_index(
+                conn, spec=_openai_spec(doc), corpus=doc.corpus, provider=Endpoint().provider
+            )
+
+
+@pytest.mark.parametrize("level", ["REPEATABLE_READ", "SERIALIZABLE"])
+def test_build_and_publish_require_read_committed(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any, level: str
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    spec = _openai_spec(doc)
+    endpoint = Endpoint()
+    with psycopg.connect(retrieval_db_url, autocommit=True) as conn:
+        conn.isolation_level = getattr(psycopg.IsolationLevel, level)
+        with pytest.raises(IndexBuildError, match="READ COMMITTED"):
+            build_index(conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+        assert not endpoint.calls
+        build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+        # A stale snapshot could count the items of an earlier, complete state.
+        with pytest.raises(IndexBuildError, match="READ COMMITTED"):
+            publish_index_version(conn, spec.id, activate=False)
+    publish_index_version(pg_conn, spec.id, activate=False)

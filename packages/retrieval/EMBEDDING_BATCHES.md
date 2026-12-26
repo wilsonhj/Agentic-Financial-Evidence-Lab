@@ -13,7 +13,11 @@ advisory lock across its provider calls; a second builder gets an
 session-mode pooler, since transaction pooling breaks session locks. Use an idle
 connection for durable checkpoints. Each successful batch is stored in one transaction, with or
 without autocommit. Inside a caller-owned transaction these are savepoints:
-rolling back the outer transaction also discards its checkpoints.
+rolling back the outer transaction also discards its checkpoints. The provider
+and its usage sink must not use the build connection: a statement there opens
+such a transaction. Build and publish require `READ COMMITTED` isolation.
+If the lock cannot be released, for example because the caller's transaction was
+aborted, `build_index` closes the connection to end the session.
 
 The adapter reports transport failures, deadlines, HTTP 408/429 and 5xx as
 transient. The error propagates without retry; the index stays `building`.
@@ -24,7 +28,9 @@ documents. A request whose results never committed can be charged again.
 Retryable database errors (such as deadlocks, statement or lock timeouts, and
 lost connections) also leave the version `building`. A batch whose checkpoint
 did not commit is charged again on the rerun. Malformed results, usage-sink
-errors, invalid data and permanent provider failures leave the version `failed`.
+errors, invalid data and permanent provider failures leave the version `failed`,
+or `building` if the connection can no longer record it. Either way the caller
+gets the original error, not the cleanup error.
 
 An empty or oversized text raises `EmbeddingInputError` with its content hash
 before any request is made for that document. The version stays `building`, so
