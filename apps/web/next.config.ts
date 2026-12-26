@@ -29,6 +29,7 @@ const SECURITY_HEADERS = [
 ];
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   // @fel/contracts ships TypeScript source (main: src/index.ts); transpile it
   // inside the Next build instead of requiring a prebuilt dist.
   transpilePackages: ["@fel/contracts"],

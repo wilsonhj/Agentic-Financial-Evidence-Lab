@@ -77,6 +77,7 @@ export default async function RunsPage({
           action="create"
           path="runs"
           permitted={permissions.data.allowed_actions.includes("create")}
+          readOnly={source.readOnly}
         />
       </ExtractionShell>
     );

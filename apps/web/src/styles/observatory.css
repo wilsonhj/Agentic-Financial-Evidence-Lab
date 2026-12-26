@@ -81,8 +81,8 @@
      control in the content column. */
   .obs-section-nav {
     position: sticky;
-    top: calc(var(--site-header-height, 0px) + 1rem);
-    max-height: calc(100vh - 2rem);
+    top: calc(var(--site-header-height, 0px) + var(--demo-notice-height, 0px) + 1rem);
+    max-height: calc(100vh - 2rem - var(--demo-notice-height, 0px));
     overflow-y: auto;
   }
 

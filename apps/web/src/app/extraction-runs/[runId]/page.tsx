@@ -140,7 +140,7 @@ export default async function RunPage({
           query={Object.fromEntries(query)}
           page={steps.data}
         />
-        <RunEvents key={r.id} runId={r.id} />
+        {!source.readOnly && <RunEvents key={r.id} runId={r.id} />}
         <ActionForm
           key={`cancel:${r.id}`}
           action="cancel"
@@ -150,12 +150,14 @@ export default async function RunPage({
             permissions.data.allowed_actions.includes("cancel") &&
             ["queued", "running", "waiting_review"].includes(r.status)
           }
+          readOnly={source.readOnly}
         />
         <ActionForm
           key={`rerun:${r.id}`}
           action="rerun"
           path={`runs/${r.id}/rerun`}
           permitted={permissions.data.allowed_actions.includes("rerun")}
+          readOnly={source.readOnly}
         />
       </ExtractionShell>
     );

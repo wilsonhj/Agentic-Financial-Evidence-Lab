@@ -57,6 +57,28 @@ describe("mounted extraction pages", () => {
       expect(html).toContain("Loading extraction view");
     },
   );
+  it("replaces permission errors with a plain read-only explanation on a public host", async () => {
+    vi.stubEnv("VERCEL", "1");
+    for (const load of [
+      () => Queue({}),
+      () => Proposal({ params: Promise.resolve({ id: fixtureId(3) }) }),
+      () => Runs({}),
+      () => Run({ params: Promise.resolve({ runId: FIXTURE_RUN }) }),
+      () => Approved({ params: Promise.resolve({ recordId: FIXTURE_RECORD }) }),
+    ]) {
+      const html = renderToStaticMarkup(await load());
+      expect(html).toContain("This public demo is read-only");
+      expect(html).not.toContain("Your current permissions");
+    }
+  });
+  it("offers stored history instead of a live stream that can never change", async () => {
+    vi.stubEnv("VERCEL", "1");
+    const html = renderToStaticMarkup(
+      await Run({ params: Promise.resolve({ runId: FIXTURE_RUN }) }),
+    );
+    expect(html).not.toContain("Live extraction events");
+    expect(html).toContain("Stored event history");
+  });
   it.each(pages)("renders %s against real fixture source guards", async (title, load) => {
     const html = renderToStaticMarkup(await load());
     expect(html).toContain(title);

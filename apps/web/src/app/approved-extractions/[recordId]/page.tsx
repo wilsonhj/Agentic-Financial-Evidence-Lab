@@ -27,6 +27,7 @@ export default async function ApprovedPage({ params }: { params: Promise<{ recor
           path={`approved/${recordId}/corrections`}
           initialEtag={approved.etag}
           permitted={permissions.data.allowed_actions.includes("correct")}
+          readOnly={source.readOnly}
         />
       </ExtractionShell>
     );

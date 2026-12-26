@@ -142,6 +142,13 @@ assets and the telemetry route are not matched.
 | `reader-smoke` | HTTP source, `FEL_AUTH_MODE=mock`, a valid `FEL_API_BASE_URL` and `FEL_READER_SMOKE_TARGET`, and a mock bearer token (or the literal `invalid`) |
 | `synthetic-http` | HTTP source, `FEL_AUTH_MODE=mock`, a valid loopback `FEL_API_BASE_URL`, `FEL_ALLOW_MOCK_LLM=1`, `FEL_SYNTHETIC_HTTP_TARGET`, and a `CROSS_STACK_MANIFEST` whose identities match `FEL_WORKSPACE_ID` and `FEL_ENTITY_IDS`; the mock token must parse and match the manifest, and the `invalid` sentinel is `reader-smoke` only |
 
+Fixture mode is read-only on any public host, because its visitors are anonymous
+and share one process: extraction writes return 403 and the forms say why. That
+is the default for a production server, and Vercel (`VERCEL` set) can never
+override it. `next dev` stays writable; a local production build needs
+`FEL_FIXTURE_WRITES=1`, as `playwright.config.ts` sets. Every page of a fixture
+deployment carries a notice that its data is fictional.
+
 Any other value, including unset (which ADR-0027 defines as `public`), is
 refused with 503 until request-scoped sessions exist. The full policy is in the
 [deployment guard contract](../../docs/research/deployment-guard-contract.md).
@@ -155,6 +162,7 @@ only. Never expose the bearer token through a `NEXT_PUBLIC_` variable.
 | -------- | ------- |
 | `FEL_DEPLOYMENT_MODE` | `fixture`, `reader-smoke` or `synthetic-http`; anything else returns 503 |
 | `FEL_EVIDENCE_SOURCE` | `fixture` or `http`; no default |
+| `FEL_FIXTURE_WRITES` | `1` lets a local production build accept fixture writes; ignored on Vercel |
 | `FEL_API_BASE_URL` | API origin for `http`; HTTPS required in production except on loopback |
 | `FEL_API_BEARER_TOKEN` | Bearer token for `http`; must be empty in `fixture` mode |
 | `FEL_ENTITY_IDS` | Comma-separated entity UUIDs for the filing list |
