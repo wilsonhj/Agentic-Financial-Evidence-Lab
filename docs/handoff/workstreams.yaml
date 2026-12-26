@@ -1835,6 +1835,7 @@ packages:
       - docs/handoff/workstreams.yaml # Coordinator: this registration only.
       - packages/retrieval/fel_retrieval/embeddings.py
       - packages/retrieval/fel_retrieval/index_build.py
+      - packages/retrieval/fel_retrieval/evidence/keyword.py # Name ineligible documents for the publish check.
       - packages/providers/fel_providers/openai_embeddings.py
       - packages/retrieval/tests/test_embed*.py
       - packages/retrieval/tests/test_index*.py
