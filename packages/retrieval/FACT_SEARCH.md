@@ -27,9 +27,11 @@ letters; the separate literal fallback is limited to 512 characters. Derived
 text is computed at query time, so cost depends on the scoped fact count.
 
 The ranked trace retains fact, table and passage hits with their actual lane
-ranks. Answer context takes each versioned span once, in first-hit order,
-preferring a fact over a table row and a table row over a passage. Other hits
-for selected spans are marked `duplicate_source_span`. The original cell,
+ranks. Answer context prefers a fact over a table row and a table row over
+a passage for the same versioned span. Distinct fact IDs sharing a printed
+number retain separate slots, since their periods or dimensions can differ.
+Only redundant representations are marked `duplicate_source_span`; a distinct
+fact outside the budget is marked `beyond_context_budget`. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.
 

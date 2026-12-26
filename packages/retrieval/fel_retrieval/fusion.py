@@ -174,14 +174,19 @@ class FusionResult:
     decisions: tuple[RetrievalDecision, ...]
 
     def context_ids(self, limit: int) -> list[str]:
-        """Keep each span's first rank but prefer its most structured representation."""
+        """Promote the first fact to its span's rank; keep other facts at their own ranks."""
         priority = {"fact": 0, "table_row": 1, "passage": 2}
-        selected: dict[tuple[str, str], FusedCandidate] = {}
+        selected: dict[tuple[str, ...], FusedCandidate] = {}
         for candidate in self.candidates:
             key = (candidate.document_version_id, candidate.source_span_id)
             previous = selected.get(key)
             if previous is None or priority[candidate.kind] < priority[previous.kind]:
                 selected[key] = candidate
+            elif (
+                candidate.financial_fact_id is not None
+                and candidate.financial_fact_id != previous.financial_fact_id
+            ):
+                selected.setdefault((*key, candidate.financial_fact_id), candidate)
         return [c.item_id for c in selected.values()][:limit]
 
     def to_dict(self) -> dict[str, Any]:

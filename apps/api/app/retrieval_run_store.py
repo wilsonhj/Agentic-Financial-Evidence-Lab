@@ -114,8 +114,11 @@ def _persist_candidates(
     for candidate in candidates:
         is_accepted = candidate.item_id in accepted
         rejection = None if is_accepted else "beyond_context_budget"
+        # Fusion already deduplicates fact IDs. A different fact can share a
+        # printed number without sharing its period or dimensions.
         if (
             not is_accepted
+            and candidate.financial_fact_id is None
             and (candidate.document_version_id, candidate.source_span_id) in accepted_spans
         ):
             rejection = "duplicate_source_span"
