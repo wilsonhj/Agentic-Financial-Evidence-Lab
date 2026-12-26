@@ -336,6 +336,34 @@ def test_an_element_that_hides_itself_stays_hidden_in_a_stray_one(hiding: str, s
     assert _texts(_parse(html)) == ["Seen."]
 
 
+def test_a_visible_row_in_a_collapsed_table_stays_hidden() -> None:
+    row = '<tr style="visibility:visible"><td><p>Draft</p></td></tr>'
+    for table in (row, f"<tbody>{row}</tbody>"):
+        html = f'<table style="visibility:collapse">{table}</table><p>Seen.</p>'
+        assert _texts(_parse(html)) == ["Seen."]
+    shown = f'<tbody style="visibility:visible">{row}</tbody>'
+    html = f'<table style="visibility:collapse">{shown}</table>'
+    assert _texts(_parse(html)) == ["Draft"]
+
+
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ('<b><p><span style="display:none">Draft</b> Cash</p>', ["Cash"]),
+        ("<b><span hidden>Draft<div>x</b> Cash</div></span>", ["Cash"]),
+        (
+            '<div style="visibility:hidden"><b><p><span style="visibility:visible">'
+            "</b>Draft</p></div>",
+            [],
+        ),
+    ],
+)
+def test_inline_elements_end_with_the_formatting_element_around_them(
+    html: str, texts: list[str]
+) -> None:
+    assert _texts(_parse(html + "<div>Seen.</div>")) == [*texts, "Seen."]
+
+
 @pytest.mark.parametrize("hiding", ["hidden", 'style="visibility:hidden"'])
 def test_the_end_tag_of_a_formatting_element_ends_its_hiding_inside_a_block(hiding: str) -> None:
     html = f"<div><b {hiding}>x<p>Draft</b> Cash <i>rose</i></p>More.</div><b>Seen.</b>"

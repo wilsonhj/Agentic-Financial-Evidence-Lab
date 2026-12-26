@@ -317,6 +317,7 @@ class _FilingHTMLParser(HTMLParser):
         self._blocks_at: list[int] = []  # Indexes in _open of the _BLOCKS.
         self._bounds_at: list[int] = []  # The same without <address>, <div> and <p>.
         self._visibility_at: list[int] = []  # Those that set a visibility.
+        self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         # iXBRL header (hidden resources) state.
@@ -394,8 +395,11 @@ class _FilingHTMLParser(HTMLParser):
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS and tag not in ("html", "body"):
             left_out, own = _hiding(tag, attrs)
-            # A collapsed row takes its cells with it, whatever they set.
-            if tag in ("tr", *_ROW_GROUPS):
+            # A collapsed row or row group takes its cells with it, whatever they
+            # set. A row directly in a collapsed table has an implied row group.
+            if tag == "tr":
+                left_out |= "collapse" in (own, self._visibility())
+            elif tag in _ROW_GROUPS:
                 left_out |= (own or self._visibility()) == "collapse"
             index = len(self._open)
             self._open_at[tag].append(index)
@@ -403,6 +407,8 @@ class _FilingHTMLParser(HTMLParser):
                 self._blocks_at.append(index)
                 if tag not in ("address", "div", "p"):
                     self._bounds_at.append(index)
+            elif tag not in _FORMATTING_TAGS:
+                self._inline_at.append(index)
             if own is not None:
                 self._visibility_at.append(index)
             self._open.append(_OpenElement(tag, self._pos, left_out, own))
@@ -432,23 +438,38 @@ class _FilingHTMLParser(HTMLParser):
         if index >= bound:
             self._close_from(index)
             return
-        # What it held so far stays hidden, even if it proves to be a stray.
-        self._record_hidden(self._open[index])
         if tag in _FORMATTING_TAGS and index > cell:
             self._end_formatting(index)
+        else:
+            # What it held so far stays hidden, even if it proves to be a stray.
+            self._record_hidden(self._open[index])
 
     def _end_formatting(self, index: int) -> None:
-        """End one element while the blocks inside it stay open."""
-        self._open_at[self._open[index].tag].pop()
-        self._open_at[""].append(index)
-        self._open[index] = _OpenElement("", self._pos, False, None)
+        """End one element while the blocks inside it stay open.
+
+        As in a browser, the other inline elements inside it end too.
+        """
+        self._close_from(self._blocks_at[-1] + 1)
+        ended = []
+        while self._inline_at and self._inline_at[-1] > index:
+            ended.append(self._inline_at.pop())
+        for i in (*ended, index):
+            self._record_hidden(self._open[i])
+            self._open_at[self._open[i].tag].pop()
+            self._open_at[""].append(i)
+            self._open[i] = _OpenElement("", self._pos, False, None)
         self._track_visibility()
 
     def _close_from(self, index: int) -> None:
         while len(self._open) > index:
             element = self._open.pop()
             self._open_at[element.tag].pop()
-            for indexes in (self._blocks_at, self._bounds_at, self._visibility_at):
+            for indexes in (
+                self._blocks_at,
+                self._bounds_at,
+                self._visibility_at,
+                self._inline_at,
+            ):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
             self._record_hidden(element)
