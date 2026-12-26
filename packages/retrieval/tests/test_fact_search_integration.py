@@ -31,7 +31,9 @@ _CELLS = [
     ("4,210", "us-gaap:GoodwillImpairmentLoss", None, "2024-08-01", "2024-10-31", {}),
     ("5,456", "us-gaap:OperatingIncomeLoss", None, "2024-08-01", "2024-10-31", {}),
     ("6,123", "us-gaap:OperatingIncomeLoss", None, "2024-02-01", "2024-10-31", {}),
+    ("6,456", "us-gaap:OperatingIncomeLoss", None, "2024-02-01", "2024-04-30", {}),
     ("7,715", "ex:Metric", "Renewals", "2023-11-01", "2024-10-31", {}),
+    ("7,716", "ex:Metric", "Renewals", "2024-08-01", "2024-10-31", {}),
     (
         "8,678",
         "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
@@ -176,6 +178,33 @@ def test_numeric_question_retrieves_original_cell(
         "JOIN source_spans s ON s.id = ri.source_span_id WHERE ri.id = %s AND s.id = %s",
         (best.item_id, best.source_span_id),
     ).fetchone() == (cell, content_sha256(cell), content_sha256(cell))
+
+
+@pytest.mark.parametrize(
+    "comparison",
+    [
+        "2024-02-01/2024-04-30",
+        "2024-04-30",
+        "April 30, 2024",
+    ],
+)
+def test_comparison_keeps_each_interval_paired(
+    pg_conn: Any, index: tuple[LaneQuery, dict[str, str]], comparison: str
+) -> None:
+    base, ids = index
+    query = replace(base, query_text=f"Operating income {comparison} vs 2024-08-01/2024-10-31")
+    # The YTD row starts with the first quarter and ends with the second requested quarter.
+    assert {h.financial_fact_id for h in facts_lane(pg_conn, query)} == {ids["6,456"], ids["5,456"]}
+
+
+@pytest.mark.parametrize("label", ["FY2023", "FY 2023", "FY-2023", "FY'2023"])
+def test_fiscal_year_favors_annual_duration_without_filtering_by_end_year(
+    pg_conn: Any, index: tuple[LaneQuery, dict[str, str]], label: str
+) -> None:
+    base, ids = index
+    hits = facts_lane(pg_conn, replace(base, query_text=f"Renewals in {label}"))
+    assert [h.financial_fact_id for h in hits] == [ids["7,715"], ids["7,716"]]
+    assert float(hits[0].raw_score) > float(hits[1].raw_score)
 
 
 def test_metadata_respects_all_filters_and_rejects_unrelated_terms(

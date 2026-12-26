@@ -8,15 +8,16 @@ from typing import Any
 
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 _DATE = re.compile(
-    r"\b(?:(\d{4}-\d{2}-\d{2})|"
+    r"\b(?:(\d{4}-\d{2}-\d{2})(?:/(\d{4}-\d{2}-\d{2}))?|"
     r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
     r"(\d{1,2}),?\s+(\d{4}))\b",
     re.IGNORECASE,
 )
 _YEAR = re.compile(r"\b(?:fy)?((?:19|20)\d{2})\b", re.IGNORECASE)
-_FISCAL = re.compile(r"\b(?:fy(?=\s*\d{4})|fiscal\b)", re.IGNORECASE)
+_FY = re.compile(r"\bfy\s*['-]?\d{4}\b", re.IGNORECASE)
+_FISCAL = re.compile(r"\bfiscal\b", re.IGNORECASE)
 _QUARTER = re.compile(r"\b(?:quarter(?:ly)?|q[1-4]|(?:three|3) months)\b", re.IGNORECASE)
-_ANNUAL = re.compile(r"\b(?:annual|year ended|fiscal year|fy\s*\d{4})\b", re.IGNORECASE)
+_ANNUAL = re.compile(r"\b(?:annual|year ended|fiscal year)\b", re.IGNORECASE)
 
 
 def fact_inputs(text: str) -> tuple[list[Any], list[str], list[Any]] | None:
@@ -27,13 +28,16 @@ def fact_inputs(text: str) -> tuple[list[Any], list[str], list[Any]] | None:
     """
     text = text[:4000].replace("\x00", " ")
     dates = []
-    for iso, month, day, year in _DATE.findall(text):
+    starts, ends = [], []
+    for iso, interval_end, month, day, year in _DATE.findall(text):
         try:
-            dates.append(
-                date.fromisoformat(iso)
-                if iso
-                else date(int(year), _MONTHS.index(month.lower()) + 1, int(day))
-            )
+            if interval_end:
+                starts.append(date.fromisoformat(iso))
+                ends.append(date.fromisoformat(interval_end))
+            elif iso:
+                dates.append(date.fromisoformat(iso))
+            else:
+                dates.append(date(int(year), _MONTHS.index(month.lower()) + 1, int(day)))
         except ValueError:
             return None
 
@@ -41,13 +45,20 @@ def fact_inputs(text: str) -> tuple[list[Any], list[str], list[Any]] | None:
     params: list[Any] = []
     end = "COALESCE(ff.period_instant, ff.period_end)"
     years = [int(y) for y in _YEAR.findall(text)] if re.search("[a-zA-Z]{2}", text) else []
-    if len(dates) == 2 and re.search(r"\d{4}-\d\d-\d\d/\d{4}-\d\d-\d\d", text):
-        clauses.append("ff.period_start = %s AND ff.period_end = %s")
-        params.extend(dates)
-    elif dates:
-        clauses.append(end + " = ANY(%s::date[])")
+    fy = _FY.search(text)
+    matches = []
+    if starts:
+        # Multi-array unnest zips the bounds, so two quarters cannot also match YTD.
+        matches.append(
+            "(ff.period_start, ff.period_end) IN (SELECT * FROM unnest(%s::date[], %s::date[]))"
+        )
+        params.extend([starts, ends])
+    if dates:
+        matches.append(end + " = ANY(%s::date[])")
         params.append(dates)
-    elif years and not _FISCAL.search(text):
+    if matches:
+        clauses.append("(" + " OR ".join(matches) + ")")
+    elif years and not fy and not _FISCAL.search(text):
         # A bare number may be a cell. Fiscal labels are hints, not a
         # calendar-year filter: some issuers name their year by its start.
         clauses.append("(EXTRACT(YEAR FROM " + end + ") = ANY(%s::int[]) OR " + end + " IS NULL)")
@@ -56,7 +67,7 @@ def fact_inputs(text: str) -> tuple[list[Any], list[str], list[Any]] | None:
     duration = None
     if _QUARTER.search(text):
         duration = 91
-    elif _ANNUAL.search(text):
+    elif fy or _ANNUAL.search(text):
         duration = 365
     words = re.sub(r"([a-z])([A-Z])", r"\1 \2", _DATE.sub(" ", text))
     terms = list(dict.fromkeys(re.findall(r"\b[a-z]{2,100}\b", words.lower())))[:64]
