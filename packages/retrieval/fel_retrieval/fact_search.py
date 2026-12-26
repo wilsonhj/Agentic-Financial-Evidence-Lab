@@ -12,11 +12,13 @@ from datetime import date, timedelta
 
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 _MIN_YEAR, _MAX_YEAR = 1900, 2099
+# The only other letters that match an ASCII letter when a pattern ignores case.
+_ASCII = str.maketrans("\u0130\u0131\u017f\u212a", "IisK")
 
 # The parser first makes every run of white space one space. Patterns must match
 # single spaces: two adjacent repetitions of one character backtrack for seconds.
 _SHORT_FORMS = (  # no word of these could match an XBRL name
-    (re.compile(r"\bEPS\b", re.IGNORECASE), "earnings per share"),
+    (re.compile(r"\bEPS\b|\bnet (?:income|loss) per share\b", re.I), "earnings per share"),
     (re.compile(r"\bR ?& ?D\b", re.IGNORECASE), "research and development"),
     (re.compile(r"\bSG ?& ?A\b", re.IGNORECASE), "selling general and administrative"),
     (re.compile(r"\bnet sales\b", re.IGNORECASE), "revenue"),
@@ -55,7 +57,8 @@ _RANGE = re.compile(rf"\b{_Y} ?(?:{_TO}|(and)) ?{_Y}\b", re.IGNORECASE)
 _SPANNING = re.compile(r"\b(?:from|between) $", re.IGNORECASE)
 _CHANGE = re.compile(
     r"\b(?:(?:chang|increas|decreas|declin)(?:e|es|ed|ing)|grow(?:s|n|ing|th)?|grew|"
-    r"ris(?:e|es|en|ing)|rose|fall(?:s|en|ing)?|fell|compar(?:e|es|ed|ing|ison)|versus|vs)\b",
+    r"ris(?:e|es|en|ing)|rose|fall(?:s|en|ing)?|fell|compar(?:e|es|ed|ing|ison)|"
+    r"difference|versus|vs)\b",
     re.IGNORECASE,
 )
 _SINCE = re.compile(rf"\bsince {_Y}\b", re.IGNORECASE)
@@ -140,7 +143,7 @@ def fact_inputs(text: str) -> FactInputs | None:
     """
     text = text[:4000].replace("\x00", " ")
     literal = text if len(text) <= 512 else ""
-    text = " ".join(text.split())
+    text = " ".join(text.translate(_ASCII).split())
     for pattern, replacement in _SHORT_FORMS:
         text = pattern.sub(replacement, text)
     text = _YEARLESS.sub(_with_year, text)
@@ -211,14 +214,13 @@ def fact_inputs(text: str) -> FactInputs | None:
     apart: list[int] = []
     for start, end in ranges:
         length = (end - start).days + 1
-        if length > 380:
+        long = length > 380
+        if long:
             years.extend(range(max(start.year, _MIN_YEAR), min(end.year, _MAX_YEAR) + 1))
-        if change or (length <= 380 and (start + timedelta(days=1)).day == 1):
-            periods += [start.isoformat(), end.isoformat()]
-            apart.append(length if length <= 380 else 365)
-            continue
-        periods.append(f"{start.isoformat()}/{end.isoformat()}")
-        days.append(length if length <= 380 else 365)
+        two = change or (not long and (start + timedelta(days=1)).day == 1)
+        both = [start.isoformat(), end.isoformat()]
+        periods += both if two else ["/".join(both)]
+        (apart if two or long else days).append(365 if long else length)
     filed += _FILED_YEAR.findall(rest)
     rest = _FILED_YEAR.sub(" ", rest)
     due = _DUE.findall(rest)  # "notes due 2030" names the notes, not a period
@@ -312,7 +314,7 @@ _MEMBER = "regexp_replace(regexp_replace(axis.member, '^.*:', ''), 'Member$', ''
 _OWN_MEMBER = "axis.member !~ '^(us-gaap|srt|country):'"
 _LEAD = "substring(split.name from '^\\S+ \\S+')"
 _BRAND = (
-    f"CASE WHEN {_LEAD} IN (SELECT lead FROM brands) THEN {_LEAD} "
+    f"CASE WHEN {_LEAD} = ANY (ARRAY(TABLE brands)) THEN {_LEAD} "
     "ELSE split_part(split.name, ' ', 1) END"
 )
 _WHOLE_MEMBER = f"CASE axis.member WHEN 'country:US' THEN 'UnitedStates' ELSE {_MEMBER} END"
@@ -329,11 +331,16 @@ def ranked_facts_sql(columns: tuple[str, ...], where: str) -> str:
     # Only the fixed provenance projection and literal predicates from lanes.py
     # are composed here. All user values, including filters and limit, bind via %s.
     return f"""
-WITH q AS MATERIALIZED (
+WITH input AS (
     SELECT plainto_tsquery('english', %s) AS query,
            tsvector_to_array(to_tsvector('english', %s)) AS terms,
            %s::text[] AS periods, %s::int[] AS years, %s::bool AS fiscal,
            %s::bool AS calendar, %s::text[] AS quarters, %s::int[] AS days, %s::text[] AS filed
+), q AS MATERIALIZED (
+    -- A qualifier on its own names no metric: "net income" does not ask for net sales.
+    SELECT *, ARRAY(SELECT unnest(terms) EXCEPT SELECT unnest(
+                  '{{net,gross,total,other,current,noncurr}}'::text[])) AS metric
+    FROM input
 ), ranges AS MATERIALIZED (
     SELECT split_part(x, '/', 1) AS starts, split_part(x, '/', 2) AS ends
     FROM q, unnest(q.periods) x WHERE strpos(x, '/') > 0
@@ -367,7 +374,9 @@ WITH q AS MATERIALIZED (
     CROSS JOIN LATERAL (SELECT {_words(_MEMBER)} AS name) split
     GROUP BY 1 HAVING count(*) >= 3
 ), named AS MATERIALIZED (
-    SELECT n.concept, n.label, n.dimensions, max(m.hits) AS hits,
+    SELECT n.concept, n.label, n.dimensions, bool_or(m.words && q.metric) AS admitted,
+           max(m.hits::numeric / GREATEST(cardinality(m.words), 1)) AS share,
+           string_agg(concat_ws(' ', array_to_string(m.words, ' '), segment.words), ' ') AS words,
            max(m.hits + m.hits::numeric / GREATEST(cardinality(m.words), 1)
                + CASE WHEN m.first && q.terms THEN 0.15 ELSE 0 END + segment.fit) AS fit
     FROM (SELECT DISTINCT concept, label, dimensions FROM scope) n
@@ -397,7 +406,8 @@ WITH q AS MATERIALIZED (
                    WHEN s.said <@ t.brand AND cardinality(t.words) > 1
                        AND {_OWN_MEMBER} THEN -1
                    ELSE cardinality(s.said)::numeric / cardinality(t.words)
-               END), 0) AS fit
+               END), 0) AS fit,
+               string_agg(array_to_string(t.words || t.whole, ' '), ' ') AS words
         FROM jsonb_each_text(n.dimensions) axis(name, member)
         CROSS JOIN LATERAL (SELECT {_words(_MEMBER)} AS name) split
         CROSS JOIN LATERAL (SELECT {_lexemes("split.name")} AS words,
@@ -410,6 +420,11 @@ WITH q AS MATERIALIZED (
         WHERE axis.name NOT IN ('accn', 'form', 'fy', 'fp', 'frame')
     ) segment
     GROUP BY n.concept, n.label, n.dimensions
+), known AS MATERIALIZED (
+    -- The question's words that some tag of the issuer has. Few tags say "total".
+    SELECT ARRAY(SELECT unnest(array_remove(q.terms, 'total')) INTERSECT
+                 SELECT unnest(string_to_array(string_agg(n.words, ' '), ' '))) AS words
+    FROM q, named n GROUP BY q.terms
 ), fiscal AS MATERIALIZED (
     -- The month in which most of an issuer's reported full years end. Moving an
     -- end date back 15 days puts 52/53-week year ends in the usual month.
@@ -423,11 +438,16 @@ WITH q AS MATERIALIZED (
                 AND extract(isodow FROM period_start) IN (7, 1))::int) > 0.05 AS retail
     FROM scope WHERE length BETWEEN 77 AND 380 GROUP BY entity_id
 ), matched AS MATERIALIZED (
-    SELECT s.*, n.fit
+    SELECT s.*, n.fit,
+           -- Mostly other words: "advertising expense" is a partial match for interest
+           -- expense. "Revenue" is a full one for net revenue, or for a name and revenue.
+           NOT s.literal AND (n.share < 0.25 OR n.share <= 0.5
+               AND NOT string_to_array(n.words, ' ') @> known.words) AS partial
     FROM scope s
+    CROSS JOIN known
     JOIN named n ON n.concept = s.concept AND n.dimensions = s.dimensions
         AND n.label IS NOT DISTINCT FROM s.label
-    WHERE n.hits > 0 OR s.literal
+    WHERE n.admitted OR s.literal
 ), hinted AS (
     SELECT s.*, s.fit + CASE WHEN s.literal THEN 1 ELSE 0 END
         -- A range names the period with its end and, within two weeks, its start.
@@ -436,7 +456,13 @@ WITH q AS MATERIALIZED (
                    SELECT 1 FROM ranges r
                    WHERE r.ends = p.ends AND abs(s.period_start - r.starts::date) <= 14
                       OR s.length IS NULL AND p.ends IN (r.starts, r.ends))
-               THEN 1 ELSE 0 END
+               THEN 1
+               -- More than a year asks for the periods within it.
+               WHEN EXISTS (
+                   SELECT 1 FROM ranges r
+                   WHERE r.ends::date - r.starts::date >= 380
+                       AND p.ends BETWEEN r.starts AND r.ends)
+               THEN 0.25 ELSE 0 END
         + p.year_fit
         + CASE WHEN 'Q' || p.quarter = ANY(q.quarters)
                     OR p.fiscal_year || 'Q' || p.quarter = ANY(q.quarters) THEN 0.5
@@ -487,7 +513,7 @@ WITH q AS MATERIALIZED (
         ORDER BY score DESC, duplicate, public_at DESC, id) AS copy
     FROM hinted h
 )
-SELECT {output}, score FROM copies
+SELECT {output}, partial, score FROM copies
 ORDER BY score DESC, copy, ends DESC,
          CASE WHEN length IS NULL THEN 0 WHEN length BETWEEN 350 AND 380 THEN 1
               WHEN length BETWEEN 77 AND 105 THEN 2 ELSE 3 END,

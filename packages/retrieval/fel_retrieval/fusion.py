@@ -125,6 +125,7 @@ class FusedCandidate:
     financial_fact_id: str | None = None
     table_id: str | None = None
     table_row_index: int | None = None
+    partial: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -189,7 +190,9 @@ class FusionResult:
 
         A table row matches the lexical and the tables lane with the same text, so
         for a short question a hundred rows can outscore every fact. No row is
-        placed before as many facts of the facts lane, while there are any left.
+        placed before as many facts of the facts lane, while there are any left. The
+        exception is a row that says every word of the question when even the best
+        fact is a partial match: it goes first.
         """
         priority = {"fact": 0, "table_row": 1, "passage": 2}
         selected: dict[tuple[str, ...], FusedCandidate] = {}
@@ -208,6 +211,12 @@ class FusionResult:
         ranked = [c for c in facts if _facts_lane_rank(c) < sys.maxsize]
         context: list[str] = []
         taken = rows = 0
+        if ranked and ranked[0].partial:
+            said = (c for c in chosen if any(x.lane == LANE_TABLES for x in c.contributions))
+            if row := next(said, None):
+                chosen.remove(row)
+                chosen.insert(0, row)
+                rows = -1
         for candidate in chosen:
             if candidate.kind == "table_row":
                 rows += 1
@@ -392,6 +401,7 @@ def _fuse_survivors(
             financial_fact_id=representative.financial_fact_id,
             table_id=representative.table_id,
             table_row_index=representative.table_row_index,
+            partial=any(app.partial for app in ordered),
         )
         scored.append((total, item_id, fused))
 
@@ -418,6 +428,7 @@ def _with_rank(candidate: FusedCandidate, rank: int) -> FusedCandidate:
         financial_fact_id=candidate.financial_fact_id,
         table_id=candidate.table_id,
         table_row_index=candidate.table_row_index,
+        partial=candidate.partial,
     )
 
 

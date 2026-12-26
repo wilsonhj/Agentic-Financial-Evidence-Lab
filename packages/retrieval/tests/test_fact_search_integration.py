@@ -57,8 +57,17 @@ def _id() -> str:
     return str(uuid.uuid4())
 
 
+# Rows whose words are not the words of their tag.
+_PRINTED = {
+    **{"us-gaap:ProfitLoss": "Net income ", "us-gaap:SalesRevenueNet": "Net sales "},
+    "ex:AmountsOwed": "Total liabilities ",
+}
+
+
 def _label(cell: Any) -> str:
     """How a filing's table names the amount: "North America Goodwill "."""
+    if cell[1] in _PRINTED:
+        return _PRINTED[cell[1]]
     names = [str(member).removesuffix("Member") for member in cell[5].values()] + [cell[1]]
     return "".join(re.sub(r"([a-z])(?=[A-Z])", r"\1 ", name.split(":")[1]) + " " for name in names)
 
@@ -623,6 +632,29 @@ def test_a_plain_name_is_added_to_a_tag_and_hides_none_of_its_words(pg_conn: Any
         assert ask(question)[0] == first, question
 
 
+def test_a_qualifier_alone_names_no_metric(pg_conn: Any) -> None:
+    year = ("2024-01-01", "2024-12-31", {})
+    names = {
+        **{name: (None, "2024-12-31", {}) for name in ("OtherAssetsNoncurrent", "AssetsCurrent")},
+        **{name: (None, "2024-12-31", {}) for name in ("Assets", "PropertyPlantAndEquipmentNet")},
+        **{name: year for name in ("GrossProfit", "SalesRevenueNet", "NetIncomeLoss")},
+        **{name: year for name in ("OtherNonoperatingIncomeExpense", "RevenuesNetOfInterest")},
+    }
+    facts = [(name, f"us-gaap:{name}", *period) for name, period in names.items()]
+    ask = _search(pg_conn, {"2025-02-15": facts})
+    income = {"NetIncomeLoss", "OtherNonoperatingIncomeExpense"}
+    for question, found in (
+        ("What was net income in 2024?", income),
+        ("Other income", income),
+        ("Total current assets", {"AssetsCurrent", "Assets", "OtherAssetsNoncurrent"}),
+        ("Noncurrent assets", {"AssetsCurrent", "Assets", "OtherAssetsNoncurrent"}),
+        ("Gross and net totals of other current and noncurrent items", set()),
+    ):
+        assert set(ask(question)) == found, question
+    # The number of a cell still finds it without a word for the metric.
+    assert ask("1001") == ["OtherAssetsNoncurrent"]
+
+
 _BUDGETS = pytest.mark.parametrize("top_k", [1, 5, 100])  # 100 is the API's default
 
 
@@ -755,6 +787,13 @@ _SALES = [
     (name, f"us-gaap:{name}", "2024-01-01", "2024-12-31", {})
     for name in ("SalesRevenueNet", "SalesRevenueGoodsNet", "SalesRevenueServicesNet")
 ]
+# No word of these tags is in the question, so only their printed rows answer it.
+_PROFIT = ("row", "us-gaap:ProfitLoss", "2024-01-01", "2024-12-31", {})
+_OWED = ("row", "ex:AmountsOwed", None, _YEAR_END, {})
+_PER_SHARE = [
+    (name, f"us-gaap:{name}", "2024-01-01", "2024-12-31", {})
+    for name in ("EarningsPerShareBasic", "NetIncomeLoss", "IncomeTaxExpenseBenefit")
+]
 _AGGREGATE = ("aggregate", "us-gaap:Revenues", "2024-01-01", "2024-12-31", {})
 _INCLUSIVE = ("inclusive", _REVENUE.replace("Excl", "Incl"), "2024-01-01", "2024-12-31", {})
 # Other tags that say "contract with customer" or "deferred revenue".
@@ -886,6 +925,46 @@ _NORTH_AMERICA = [
             "What was goodwill at the end of calendar year 2024?",
             [f"Goodwill {_YEAR_END}"],
         ),
+        ([_PROFIT, _SALES[0]], "What was net income?", ["row"]),
+        (
+            [_PROFIT, *_balances("PropertyPlantAndEquipmentNet", _YEAR_END)],
+            "What was net income in 2024?",
+            ["row"],
+        ),
+        # A tag that says only a part of the question does not go before a row that says it all.
+        (
+            [_PROFIT, _PER_SHARE[2], *_balances("InventoryNet", _YEAR_END)],
+            "What was net income?",
+            ["row"],
+        ),
+        (
+            [
+                _OWED,
+                *_balances(
+                    "TotalPensionAndMedicalLiabilitiesMeasuredQuarterlyRatioOfPlanAssets", _YEAR_END
+                ),
+            ],
+            "What were total liabilities?",
+            ["row"],
+        ),
+        (_PER_SHARE, "What was net loss per share in 2024?", ["EarningsPerShareBasic"]),
+        (
+            _quarters(2021, 2022, 2023, 2024),
+            "Show quarterly revenue from March 31, 2022 through March 31, 2024.",
+            ["Q1 2024", "Q4 2023", "Q3 2023", "Q2 2023", "Q1 2023", "Q4 2022"],
+        ),
+        (
+            _quarters(2021, 2022, 2023, 2024),
+            "What was the difference in quarterly revenue between March 31, 2022 "
+            "and March 31, 2024?",
+            ["Q1 2024", "Q1 2022"],
+        ),
+        (_quarters(2023, 2024), "Revenue for the F\u0130RST quarter of 2024?", ["Q1 2024"]),
+        (
+            [*_quarters(2024), ("two months", _REVENUE, "2024-09-01", "2024-10-31", {})],
+            "Revenue from \u017fep 1 to Oct 31, 2024",
+            ["two months"],
+        ),
     ],
 )
 def test_every_question_a_review_found_wrong_stays_right(
@@ -895,5 +974,5 @@ def test_every_question_a_review_found_wrong_stays_right(
     base, names = _publish(pg_conn, filings, table_rows=True)
     query = replace(base, query_text=question)
     ranked = [names[str(h.financial_fact_id)] for h in facts_lane(pg_conn, query)]
-    assert ranked[: len(first)] == first
-    assert names[_answer(pg_conn, query, top_k)[0]] == first[0]
+    assert ranked[: len(first)] == first or (first == ["row"] and "row" not in ranked)
+    assert names[_answer(pg_conn, query, top_k)[0].split()[-1]] == first[0]

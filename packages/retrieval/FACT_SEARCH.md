@@ -10,8 +10,11 @@ REST `periods` filter accepts exact indexed keys (`YYYY-MM-DD` or
 month labels. An instant does not match a duration ending that day.
 
 For ranking, PostgreSQL splits XBRL names, stems English words and counts
-distinct matches in the concept and label. One matching word is sufficient. No
-provider, migration or index rebuild is needed to query an existing index.
+distinct matches in the concept and label. A fact is found when its tag has at
+least one word of the question. “Net”, “gross”, “total”, “other”, “current” and
+“noncurrent” count for the score, but none of them finds a tag on its own: “net
+income” does not ask for net sales. A fact is also found by its literal cell text.
+No provider, migration or index rebuild is needed to query an existing index.
 Passage and table search are unchanged.
 
 Facts are ranked by one score, which is a sum:
@@ -27,7 +30,8 @@ Facts are ranked by one score, which is a sum:
   beside another dimension, where filers add it to a named segment;
 - one point when the literal cell text matches, and one when the period ends on
   a date in the question. A date range must also match the start, within 14
-  days; a balance matches either end of the range;
+  days; a balance matches either end of the range. A period that ends within a range
+  of more than a year gets a quarter of a point;
 - half a point each for the year, the fiscal quarter, the length of the
   period (in months or weeks; a balance at the fiscal year end
   counts as annual, if it is in a year the question names) and the filing date.
@@ -42,7 +46,8 @@ date may omit the year (“January 1 to June 30, 2024”). They are two dates, n
 range, when the first is the last day of a month and the second at most a year
 later, or when the question asks for a change or comparison (“How did revenue
 change from … to …”) and names no other period. A range of more than a year names
-every year in it. A quarter
+every year in it, and full years unless the question names another length, as in
+“quarterly revenue from … to …”. A quarter
 keeps the year named beside it, so “Q1 2024 vs Q3-2023” does not favor
 Q3 2024. A year alone favors the full year. A period belongs to the year of
 the day 15 days before its end, because 52-week years can end in early January;
@@ -71,8 +76,8 @@ years, then quarters, then other lengths; the newest filing; concept and
 dimensions; and last the item id.
 
 These are ranking heuristics, not proof that a value answers the question.
-There is no synonym expansion beyond EPS, R&D, SG&A, “net sales” (revenue),
-“United States” and some standard tags. Each tag is matched under
+There is no synonym expansion beyond EPS (also “net income per share” and “net loss
+per share”), R&D, SG&A, “net sales” (revenue), “United States” and some standard tags. Each tag is matched under
 several names by the same rule, and the best match counts: its own words; for four
 kinds of tag the plain name (revenue, cost of revenue, deferred revenue, and the
 metric without “at carrying value”); and for revenue and deferred revenue the name
@@ -101,7 +106,11 @@ decides which fact takes each of those places, because every other lane sees a
 fact only as a bare number. On equal fused scores a fact precedes text. A table row matches the lexical and the tables lane
 with the same text, so for a short question rows could fill every place:
 therefore each row in the context follows at least as many facts, while the
-facts lane has any left. The same choice is made before `fused_top_k` cuts the
+facts lane has any left. There is one exception, for a metric that the issuer
+does not tag but prints: when the best fact is only a partial match, one row that has
+every word of the question goes first. A match is partial when it covers less than a
+quarter of the tag's words, or at most half of them while the question has another word
+that some tag of the issuer has. The same choice is made before `fused_top_k` cuts the
 list, so a small `top_k` keeps the best facts too. With `top_k=1` a passage that
 two lanes rank first can still take the only place. The trace keeps the fused
 ranks. The original cell,

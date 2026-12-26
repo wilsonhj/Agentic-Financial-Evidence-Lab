@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -118,6 +119,12 @@ def test_weeks_name_a_length_and_never_a_metric(question: str, days: list[int]) 
         ),
         ("Revenue from January 1 to June 30, 2024 versus Q1 2023", [_H1], [182]),
         ("Comparable revenue from January 1 to June 30, 2024", [_H1], [182]),
+        # The length of more than a year counts only when the question names no other.
+        ("Quarterly revenue from 2022-03-31 to 2024-03-31", ["2022-03-31/2024-03-31"], [91]),
+        (
+            "Difference in quarterly revenue between March 31, 2022 and March 31, 2024",
+            *(["2022-03-31", "2024-03-31"], [91]),
+        ),
     ],
 )
 def test_a_change_between_two_dates_is_not_one_period(
@@ -127,7 +134,24 @@ def test_a_change_between_two_dates_is_not_one_period(
     assert inputs is not None and (inputs.periods, inputs.days) == (periods, days)
 
 
+@pytest.mark.parametrize(
+    "question,plain",
+    [
+        ("Revenue for the F\u0130RST quarter of 2024?", "Revenue for the FIRST quarter of 2024?"),
+        ("Revenue for the f\u0131rst quarter of 2024", "Revenue for the first quarter of 2024"),
+        ("Revenue from \u017fep 1 to Oct 31, 2024", "Revenue from sep 1 to Oct 31, 2024"),
+        ("Revenue, 13 wee\u212as, 2024", "Revenue, 13 weeKs, 2024"),
+    ],
+)
+def test_letters_that_match_ascii_without_case_are_read_as_ascii(question: str, plain: str) -> None:
+    inputs, expected = fact_inputs(question), fact_inputs(plain)
+    assert inputs is not None and expected is not None
+    assert replace(inputs, literal=plain) == expected
+    assert inputs.literal == question
+
+
 _PIECES = [
+    *("F\u0130RST quarter ", "\u017fep 1 to ", "\u0130", "\u0131", "\u017f", "\u212a"),
     *("March 31 to ", "change ", "revenue from contracts with customers "),
     *(" ", "\t\n", "'", "’", "-", "–", ",", "0", "2", "20", "2024", "2024 ", "a", "and ", ", and"),
     *("and", " and", "fy", "FY ", "FY 2023 ", "FY '", "fiscal ", "fiscal year ", "q1", "Q1 "),

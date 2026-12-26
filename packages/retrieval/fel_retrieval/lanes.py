@@ -89,6 +89,8 @@ class LaneCandidate:
     financial_fact_id: str | None = None
     table_id: str | None = None
     table_row_index: int | None = None
+    # A fact that says only some of the question's words.
+    partial: bool = False
 
 
 # Provenance columns selected by every lane, in a fixed order the row mapper
@@ -165,6 +167,7 @@ def _row_to_candidate(
         financial_fact_id,
         table_id,
         table_row_index,
+        *partial,
     ) = row
     return LaneCandidate(
         item_id=str(item_id),
@@ -179,6 +182,7 @@ def _row_to_candidate(
         financial_fact_id=None if financial_fact_id is None else str(financial_fact_id),
         table_id=None if table_id is None else str(table_id),
         table_row_index=None if table_row_index is None else int(table_row_index),
+        partial=any(partial),
     )
 
 

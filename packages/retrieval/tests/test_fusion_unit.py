@@ -245,18 +245,21 @@ def test_a_table_row_never_precedes_as_many_facts() -> None:
         _cand(f"fact{n}", LANE_FACTS, n, kind="fact", financial_fact_id=f"f{n}") for n in (1, 2)
     ]
     text = _cand("text", LANE_DENSE, 1)
-    result = fuse(
-        {
-            LANE_DENSE: [text],
-            LANE_LEXICAL: [replace(text, lane=LANE_LEXICAL), *rows(LANE_LEXICAL)],
-            LANE_FACTS: facts,
-            LANE_TABLES: rows(LANE_TABLES),
-        },
-        fused_top_k=9,
-    )
+    lanes = {
+        LANE_DENSE: [text],
+        LANE_LEXICAL: [replace(text, lane=LANE_LEXICAL), *rows(LANE_LEXICAL)],
+        LANE_FACTS: facts,
+        LANE_TABLES: rows(LANE_TABLES),
+    }
+    result = fuse(lanes, fused_top_k=9)
     # A row's text matches two lanes, so the fused order puts every row first.
     assert [c.item_id for c in result.candidates][-2:] == ["fact1", "fact2"]
     assert result.context_ids(9) == ["fact1", "row1", "text", "fact2", "row2", "row3", "row4"]
+    # A fact that says only a part of the question lets one row that says it all go first.
+    lanes[LANE_FACTS] = [replace(fact, partial=True) for fact in facts]
+    for budget in (1, 9):
+        partial = fuse(lanes, fused_top_k=budget).context_ids(9)
+        assert partial == ["row1", "text", "fact1", "row2", "fact2", "row3", "row4"][:budget]
 
 
 # --- Reranker hook ---------------------------------------------------------
