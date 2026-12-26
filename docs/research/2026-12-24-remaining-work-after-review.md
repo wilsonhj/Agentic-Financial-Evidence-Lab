@@ -65,7 +65,7 @@ The verified top-tier defects from the 2026-11-13 review are no longer live:
 | C4 iXBRL `xbrli:divide` collapsing to the last measure | `parser.py` tracks numerator and denominator separately | [#444](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/444) / [#411](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/issues/411) closed |
 | H4 unredacted retrieval/run failure text | `workflow.py` stores `redact_error_text(...)`; probe: `postgres://user:pass@host/db` and `Authorization: Token abc123` redact | [#445](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/445) / [#412](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/issues/412) closed |
 | H5(a)/(b) missing SEC acceptance and publication times | `publication.py` derives `accepted_at` / `public_at`; discovery and restatement order by those instants | [#417](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/417), [#461](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/461), [#475](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/475) |
-| H6 `reader-smoke` deployment mode | Documented intended fixture mode in the original review | n/a |
+| H6 `reader-smoke` deployment mode | Intended design risk: unlike offline `fixture`, `reader-smoke` uses HTTP and mock authentication on a separately authorized target with a matching storage marker. It does not require loopback. | [Deployment guard contract](deployment-guard-contract.md#api-policy) |
 | H8 typed members (partial) | `parser.py` now captures `xbrldi:typedmember` | [#502](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/502) |
 | H10 generation usage on contract errors (partial) | `generation.py` attaches usage when `GenerationContractError` is raised | later retrieval hardening |
 | H10 retrieval lane cutoff | `lanes.py` filters `GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= as_of` | [#417](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/417) / [#461](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/461) |
@@ -93,7 +93,7 @@ These were re-checked on `0e8c0d3`.
 | H7 gzip overshoot | `workers/src/fel_workers/http.py` still reads `response.iter_bytes()`. |
 | H8 residual parser fidelity | No `ix:exclude` handling; heading-contained facts still take `section_index` from the section stack before `_close_heading`; `xbrl.py` still catches `InvalidOperation` only. Typed members are now captured. |
 | H9 canonicalization | Probe: `canonical_json({"a": MappingProxyType({"b": 1})})` raises `CanonicalizationError: cannot canonicalize mappingproxy`. |
-| H10 remaining seams | `openai_structured.py` still requires `usage["input_tokens_details"]`; `embed_drafts` still calls `provider.embed(...)` once; `build_comparability_key` still joins raw `field=value` with `\|`. An illegal generation `scale` still raises `ValueError` from `NumericTuple.__post_init__`, which is outside the `GenerationContractError` usage-preserving handler. |
+| H10 remaining seams | `openai_structured.py` still requires `usage["input_tokens_details"]`; the single `provider.embed(...)` call in `embed_drafts` is already tracked in [#487](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/issues/487); `build_comparability_key` still joins raw `field=value` with `\|`. An illegal generation `scale` still raises `ValueError` from `NumericTuple.__post_init__`, which is outside the `GenerationContractError` usage-preserving handler. |
 | H11 web trust boundary | `proxy.ts` matcher still omits `/api/telemetry`. |
 | H12 retrieval gate | `evals/harness/retrieval_gate.py` builds `LaneQuery` without `entity_id`, so lane SQL does not add `ri.entity_id = %s`. `temporal_ok` still compares candidate `published_at`. Zero-answerable fail-closed behavior was not re-executed in this pass. |
 
@@ -158,8 +158,8 @@ are open.
 1. Integration lead: reconcile `STATUS.md` and `workstreams.yaml` with GitHub,
    including the merged packages listed above and the #446/#477 close decisions.
 2. Register remaining verified findings that have no open issue: H1 extraction
-   spend and retrieval RBAC, H3, C5, H7, residual H8, H9, remaining H10, H11,
-   and H12.
+   spend and retrieval RBAC, H3, C5, H7, residual H8, H9, H10 (excluding
+   embedding batching, already tracked in #487), H11, and H12.
 3. Keep shared-path work (`db/migrations/**`, `.github/**`) behind
    `contract-change` and the applicable ADR rule.
 4. Do not treat this note as merge or dispatch authorization.
