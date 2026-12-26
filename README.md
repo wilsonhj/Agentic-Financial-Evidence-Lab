@@ -19,7 +19,27 @@ PostgreSQL and live providers when you need the complete data path.
 > structured-extraction foundations are implemented mock-first, while financial
 > modeling and forecasting remain roadmap work.
 
-![Financial Evidence Lab — System Architecture & Trust Boundaries](./docs/architecture/assets/system-overview.svg)
+## Watch the app in action
+
+Both silent walkthroughs use synthetic data. Select a screenshot to open the
+captioned MP4, or [try the same steps locally](#try-the-ui-in-five-minutes).
+
+### [Trace a restatement in the Evidence Reader (28 seconds)](./docs/development/demos/filing-restatement.mp4?raw=true)
+
+Open the original 10-Q and load related filings. Follow the highlighted
+passages to see why the 10-Q/A revised net income from $86.4 million to
+$79.5 million.
+
+[![The amended 10-Q highlights the $79.5 million net income figure beside the extracted amount, unit, and reporting period.](./docs/development/demos/filing-restatement.png)](./docs/development/demos/filing-restatement.mp4?raw=true)
+
+### [Resolve a source conflict in the Earnings Update Desk (32 seconds)](./docs/development/demos/retention-review.mp4?raw=true)
+
+CloudMetric reports 108% net retention in its filing and 109% on its earnings
+call. Compare the quotes, record why you chose the filing, and approve both
+guidance ranges. The session preview shows the chosen source and keeps the
+figures unchanged.
+
+[![The Update Desk shows CloudMetric’s 108% filing quote and 109% earnings call quote together and flags the difference for human review.](./docs/development/demos/retention-review.png)](./docs/development/demos/retention-review.mp4?raw=true)
 
 ## What works today
 
@@ -76,6 +96,8 @@ For a database-backed setup, see
 [`docs/development/local.md`](./docs/development/local.md).
 
 ## How the system fits together
+
+![Financial Evidence Lab — System Architecture & Trust Boundaries](./docs/architecture/assets/system-overview.svg)
 
 ```mermaid
 flowchart LR
