@@ -68,16 +68,21 @@ jobs:
             '.[] | select(.user.login == "github-actions[bot]") | {path, line, body}' \
             > pr-review/earlier-comments.jsonl
 
-      # `opus` means the newest Opus that the CLI knows, so take the newest CLI
-      # rather than the older one that the pinned action installs.
-      - name: Install the latest Claude Code
+      # Update the version and linux-x64 checksum together from the release
+      # manifest. Do not execute the installer or an unverified download.
+      - name: Verify the Claude Code binary
         env:
           GH_TOKEN: ""
+          VERSION: "2.1.358"
+          SHA256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- latest
-          "$HOME/.local/bin/claude" --version
-          echo "CLAUDE_CLI=$HOME/.local/bin/claude" >> "$GITHUB_ENV"
+          cli="$RUNNER_TEMP/claude"
+          curl -fsSL --retry 3 -o "$cli" \
+            "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude"
+          printf '%s  %s\n' "$SHA256" "$cli" | sha256sum --check -
+          chmod +x "$cli"
+          echo "CLAUDE_CLI=$cli" >> "$GITHUB_ENV"
 
       - name: Review
         id: review
@@ -133,7 +138,22 @@ jobs:
           RESULT: ${{ steps.review.outputs.structured_output }}
         run: |
           set -euo pipefail
-          jq -er --arg sha "${HEAD_SHA:0:7}" \
-            '"**Claude review: \(.verdict)** (advisory, `\($sha)`)\n\n\(.summary)"' \
-            <<< "$RESULT" > "$RUNNER_TEMP/summary.md"
-          gh pr comment "$PR" --edit-last --create-if-none --body-file "$RUNNER_TEMP/summary.md"
+          # Never edit a deployment notice or another workflow's comment.
+          marker='<!-- fel:claude-review -->'
+          payload=$(jq -ce --arg sha "${HEAD_SHA:0:7}" --arg marker "$marker" '
+            select(.verdict == "BLOCK" or .verdict == "INCOMPLETE" or
+                   .verdict == "NOTES" or .verdict == "PASS") |
+            select(.summary | type == "string" and test("\\S")) |
+            {body: "\($marker)\n**Claude review: \(.verdict)** (advisory, `\($sha)`)\n\n\(.summary)"}
+          ' <<< "$RESULT")
+          id=$(gh api "repos/$GH_REPO/issues/$PR/comments?per_page=100" --paginate --jq \
+            '.[] | select(.user.login == "github-actions[bot]" and
+              (.body | startswith("<!-- fel:claude-review -->\n"))) | .id' | tail -n 1)
+          if [ "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" != "$HEAD_SHA" ]; then
+            exit 0
+          fi
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" --input - --silent <<< "$payload"
+          else
+            gh api --method POST "repos/$GH_REPO/issues/$PR/comments" --input - --silent <<< "$payload"
+          fi
