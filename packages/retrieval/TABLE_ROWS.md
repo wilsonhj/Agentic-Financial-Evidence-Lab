@@ -23,7 +23,8 @@ the table's section and compares cell text ignoring layout whitespace.
 corrupt evidence. `UNANCHORED_TABLE_ROW` means the row has no usable or
 unambiguous span, as for empty rows. Within one table,
 verified array rows must have disjoint slices in body order. Both sides of a
-conflict are rejected; explicit legacy references and facts can share a slice.
+conflict are rejected as `ROW_ORDER_CONFLICT`, which stops keyword publication.
+Explicit legacy references and facts can share a slice.
 There is no text search fallback. Dedicated row spans are not indexed again
 as passages, even if the stored row is malformed.
 

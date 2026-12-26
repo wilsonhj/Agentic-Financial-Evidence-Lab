@@ -127,6 +127,29 @@ def test_changed_canonical_text_cannot_publish_without_the_row(
         build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
 
 
+def test_duplicate_row_offsets_block_keyword_publication(
+    pg_conn: Any, evidence_helpers: Any
+) -> None:
+    corpus, version, store = _ingest(
+        pg_conn,
+        evidence_helpers,
+        b"<p>Summary</p><table><tr><td>Total 5</td></tr><tr><td>Total 5</td></tr></table>",
+        datetime(2023, 9, 1, 14, tzinfo=UTC),
+        str(uuid4()),
+    )
+    moved = pg_conn.execute(
+        "UPDATE source_spans SET start_char = 16, end_char = 23 "
+        "WHERE document_version_id = %s AND start_char = 8",
+        (version,),
+    )
+    assert moved.rowcount == 1
+    with pytest.raises(IndexBuildError, match="ROW_ORDER_CONFLICT"):
+        build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+    assert not pg_conn.execute(
+        "SELECT id FROM retrieval_index_versions WHERE corpus_version_id = %s", (corpus,)
+    ).fetchall()
+
+
 def test_row_displaced_into_another_section_cannot_publish(
     pg_conn: Any, evidence_helpers: Any
 ) -> None:

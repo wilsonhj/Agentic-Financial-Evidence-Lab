@@ -285,7 +285,7 @@ def build_items(
         conflicts = _conflicting_anchors(rows)
         for draft in rows:
             if draft.source_anchor in conflicts:
-                code = "UNANCHORED_TABLE_ROW"
+                code = "ROW_ORDER_CONFLICT"
                 reason = f"{draft.source_anchor} overlaps or is out of order"
             elif max_row_bytes is not None and len(draft.content.encode("utf-8")) > max_row_bytes:
                 code = "TABLE_ROW_TOO_LARGE"

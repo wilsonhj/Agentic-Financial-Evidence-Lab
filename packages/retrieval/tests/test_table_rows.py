@@ -145,8 +145,8 @@ def test_repeated_rows_need_ordered_disjoint_slices(starts: tuple[int, int]) -> 
         ("table_row", 3),
     ]
     assert {(r.code, r.table_row_index) for r in result.rejections} == {
-        ("UNANCHORED_TABLE_ROW", 0),
-        ("UNANCHORED_TABLE_ROW", 1),
+        ("ROW_ORDER_CONFLICT", 0),
+        ("ROW_ORDER_CONFLICT", 1),
     }
 
 
