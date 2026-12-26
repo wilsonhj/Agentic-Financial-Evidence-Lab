@@ -18,7 +18,7 @@ name: Claude review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions: {}
 
@@ -38,15 +38,17 @@ jobs:
     name: Claude review (advisory)
     if: >-
       !github.event.pull_request.draft &&
+      (github.event.action != 'edited' || github.event.changes.base) &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.type == 'User' &&
       github.event.sender.type == 'User'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # On the job, so that a skipped run does not cancel a review in progress.
+    # On the job, so that a skipped run does not cancel a review in progress. A
+    # re-run waits its turn: it may be for an older commit.
     concurrency:
       group: claude-review-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     permissions:
       contents: read
       pull-requests: write
@@ -54,7 +56,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -68,13 +69,15 @@ jobs:
       - name: Collect the diff and earlier review comments
         run: |
           set -euo pipefail
-          # Re-running an old job keeps its old commit.
-          if [ "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" != "$HEAD_SHA" ]; then
+          # Re-running an old job keeps its old commit and base, so ask for both.
+          refs=$(gh pr view "$PR" --json headRefOid,baseRefOid --jq '"\(.headRefOid) \(.baseRefOid)"')
+          read -r head base <<< "$refs"
+          if [ "$head" != "$HEAD_SHA" ]; then
             echo "::error::$HEAD_SHA is no longer the head of this pull request"
             exit 1
           fi
           mkdir pr-review
-          git diff "$BASE_SHA...$HEAD_SHA" > pr-review/changes.diff
+          git diff "$base...$HEAD_SHA" > pr-review/changes.diff
           gh api --paginate "repos/$GH_REPO/pulls/$PR/comments" --jq \
             '.[] | select(.user.login == "github-actions[bot]") | {path, line, body}' \
             > pr-review/earlier-comments.jsonl
@@ -97,6 +100,7 @@ jobs:
 
       - name: Review
         id: review
+        timeout-minutes: 15
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -144,9 +148,11 @@ jobs:
             --max-turns 80
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["BLOCK","INCOMPLETE","NOTES","PASS"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}'
 
+      # A failed review must not leave the verdict on an earlier commit standing.
       - name: Post the summary
+        if: ${{ !cancelled() }}
         env:
-          RESULT: ${{ steps.review.outputs.structured_output }}
+          RESULT: ${{ steps.review.outputs.structured_output || '{"verdict":"INCOMPLETE","summary":"The review of this commit failed. See the workflow run."}' }}
         run: |
           set -euo pipefail
           # Never edit a deployment notice or another workflow's comment.
