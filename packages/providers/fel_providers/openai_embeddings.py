@@ -37,6 +37,16 @@ class OpenAIEmbeddingError(RuntimeError):
         self.code = code
         self.usage = usage
 
+    @property
+    def is_transient(self) -> bool:
+        """Allow an explicit resume after reconciliation, never an automatic retry."""
+        status = self.usage.status_code if self.usage else None
+        return self.code in {"transport_error", "deadline_exceeded"} or (
+            self.code == "http_error"
+            and status is not None
+            and (status in (408, 429) or 500 <= status < 600)
+        )
+
 
 def _pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
@@ -59,6 +69,7 @@ class OpenAIEmbeddingProvider:
     on the safe exception; callers must reconcile, not blindly retry the call.
     """
 
+    provider = "openai"
     dimensions = 512
 
     def __init__(
@@ -91,12 +102,17 @@ class OpenAIEmbeddingProvider:
         ):
             raise OpenAIEmbeddingError("invalid_configuration")
         self._api_key = api_key
-        self.model = model
+        self._model = model
         self._price = price_per_million_tokens
         self._sink = usage_sink
         self._transport = transport
         self._timeout = timeout_seconds
         self._max_response_bytes = max_response_bytes
+
+    @property
+    def model(self) -> str:
+        """Read-only: an index build pins it once for all its batches."""
+        return self._model
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if type(texts) is not list or len(texts) > 64:

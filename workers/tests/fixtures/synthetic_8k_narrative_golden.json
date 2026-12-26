@@ -1,6 +1,6 @@
 {
   "_note": "Golden expectations for the SYNTHETIC stress fixture synthetic_8k_narrative.html; regenerate ONLY on an intentional parser/normalizer version bump via workers/tests/fixtures/regen_parser_goldens.py (workflow in that module's docstring).",
-  "parser_version": "fel-parser/1.1.0",
+  "parser_version": "fel-parser/1.2.0",
   "normalizer_version": "fel-xbrl/1.1.0",
   "golden_entity_id": "00000000-0000-4000-8000-0000000000e1",
   "golden_version_id": "00000000-0000-4000-8000-0000000000d1",
@@ -9,7 +9,7 @@
   "text_hash": "sha256:ec7b5e8d5c128b8d8e9a6c59da530d9258645fccb50dadc8f5ad248d52b50c69",
   "sections": [
     {
-      "id": "a6145591-3392-5eaf-affe-1bfbd09c1958",
+      "id": "add957bc-67e8-5c42-b373-05024ee1bfba",
       "parent_id": null,
       "heading": "(document)",
       "heading_path": [
@@ -20,8 +20,8 @@
       "end_char": 60
     },
     {
-      "id": "81e33123-3f1a-5122-90a3-59c122744ff4",
-      "parent_id": "a6145591-3392-5eaf-affe-1bfbd09c1958",
+      "id": "16f9ca76-9a5e-5fb8-ab54-36bc6bea2206",
+      "parent_id": "add957bc-67e8-5c42-b373-05024ee1bfba",
       "heading": "Synthetic Stress Corporation",
       "heading_path": [
         "(document)",
@@ -32,8 +32,8 @@
       "end_char": 184
     },
     {
-      "id": "5ecf7049-7476-5af6-a4a7-c81b1fb3de5c",
-      "parent_id": "81e33123-3f1a-5122-90a3-59c122744ff4",
+      "id": "3f9a7145-597e-506f-a862-2fa3c836ae75",
+      "parent_id": "16f9ca76-9a5e-5fb8-ab54-36bc6bea2206",
       "heading": "Item 2.02. Results of Operations",
       "heading_path": [
         "(document)",
@@ -45,8 +45,8 @@
       "end_char": 217
     },
     {
-      "id": "8cbdd529-9e78-5c49-8b3b-089c6ae356a0",
-      "parent_id": "5ecf7049-7476-5af6-a4a7-c81b1fb3de5c",
+      "id": "d273dde4-abaf-50a5-8abf-09bc9b373151",
+      "parent_id": "3f9a7145-597e-506f-a862-2fa3c836ae75",
       "heading": "Preliminary, unaudited highlights",
       "heading_path": [
         "(document)",
@@ -59,8 +59,8 @@
       "end_char": 418
     },
     {
-      "id": "033c438f-371e-5a19-a471-38546c7eaf60",
-      "parent_id": "81e33123-3f1a-5122-90a3-59c122744ff4",
+      "id": "a52a28dc-f1b2-504f-8a70-757c58688e22",
+      "parent_id": "16f9ca76-9a5e-5fb8-ab54-36bc6bea2206",
       "heading": "Item 9.01. Exhibits",
       "heading_path": [
         "(document)",
@@ -74,29 +74,43 @@
   ],
   "spans": [
     {
-      "id": "d8181806-308e-5aa7-a9f6-2e89cc85ed1c",
-      "section_id": "81e33123-3f1a-5122-90a3-59c122744ff4",
+      "id": "cf035c4c-8d78-5bdf-89c1-1333f0ce83de",
+      "section_id": "d273dde4-abaf-50a5-8abf-09bc9b373151",
+      "start_char": 365,
+      "end_char": 396,
+      "text_hash": "sha256:879130cd1ebd3b69e7e2869aa0c931ad663a0ca1b4e29904b46acf23d7a3b3c3"
+    },
+    {
+      "id": "aca7a931-60ce-5571-a875-b6ee0384fa32",
+      "section_id": "d273dde4-abaf-50a5-8abf-09bc9b373151",
+      "start_char": 397,
+      "end_char": 417,
+      "text_hash": "sha256:030531dafd06f44da52dd181bde83ad90a0ed482253b356772d94b7e7eb7e0f4"
+    },
+    {
+      "id": "15f02ba1-6eb9-5f46-bc9f-1f89edff2f8d",
+      "section_id": "16f9ca76-9a5e-5fb8-ab54-36bc6bea2206",
       "start_char": 89,
       "end_char": 183,
       "text_hash": "sha256:82cf8c77c2b385b3e485b8f171cd4c5077e648a75c79d7b953fc18a37db449fe"
     },
     {
-      "id": "dd46ca01-9e77-5079-8a1c-bedf956932b1",
-      "section_id": "8cbdd529-9e78-5c49-8b3b-089c6ae356a0",
+      "id": "c87f9818-2641-5589-bdce-4649dd2890c0",
+      "section_id": "d273dde4-abaf-50a5-8abf-09bc9b373151",
       "start_char": 251,
       "end_char": 364,
       "text_hash": "sha256:8a199e57989eeb6e7240cd9ca2c40e88e4f09bc1d8b2cd51aad1c9e570081390"
     },
     {
-      "id": "b31381bf-0abc-50ff-92bb-24534720c3ab",
-      "section_id": "033c438f-371e-5a19-a471-38546c7eaf60",
+      "id": "92a35547-466a-577d-8fc9-5f796c9a6440",
+      "section_id": "a52a28dc-f1b2-504f-8a70-757c58688e22",
       "start_char": 438,
       "end_char": 496,
       "text_hash": "sha256:06c680eeb0492864357594ff58d9084c9c8e4bfb07496ae80da593271b6eb973"
     },
     {
-      "id": "b01ebd02-3b9a-5391-a802-3fbcee066a24",
-      "section_id": "033c438f-371e-5a19-a471-38546c7eaf60",
+      "id": "cd0259a1-f4c7-58b9-a3f9-768fcc4df3a5",
+      "section_id": "a52a28dc-f1b2-504f-8a70-757c58688e22",
       "start_char": 543,
       "end_char": 604,
       "text_hash": "sha256:89c363d69aa2cc4666fe112c6288fbdc71c798f6ed1299241175ac13d1fa31e2"
@@ -104,8 +118,8 @@
   ],
   "tables": [
     {
-      "id": "47c2ff51-e5d2-5a3d-affd-2cabb0a92c4d",
-      "section_id": "8cbdd529-9e78-5c49-8b3b-089c6ae356a0",
+      "id": "e142d3fc-ef71-520b-9106-eb1844c35e9e",
+      "section_id": "d273dde4-abaf-50a5-8abf-09bc9b373151",
       "order": 0,
       "caption": null,
       "headers": [],
@@ -121,8 +135,8 @@
       ]
     },
     {
-      "id": "1cdf0f45-f50e-5855-9e5b-44b44a79b022",
-      "section_id": "033c438f-371e-5a19-a471-38546c7eaf60",
+      "id": "feaf13d4-5cfb-5f3c-8488-60c95162354b",
+      "section_id": "a52a28dc-f1b2-504f-8a70-757c58688e22",
       "order": 1,
       "caption": "Exhibit index (synthetic)",
       "headers": [

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -28,10 +29,33 @@ def effective_chunker_config(
     return config
 
 
+# The filing parser derives every span ID from this namespace: ordinary spans
+# from their version and range, table rows from their table and body index.
+_INGESTION_NAMESPACE = uuid.uuid5(
+    uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion"
+)
+
+
 def _approx_tokens(text: str) -> int:
     # Deterministic stand-in until a tokenizer is authorized (no new deps).
     parts = text.split()
     return len(parts)
+
+
+def _conflicting_anchors(rows: list[RetrievalItemDraft]) -> set[str]:
+    """Reject both sides of any overlap or inversion in one table's verified body rows."""
+    conflicts: set[str] = set()
+    latest_end = 0
+    for row in rows:
+        if row.start_char < latest_end:
+            conflicts.add(row.source_anchor)
+        latest_end = max(latest_end, row.end_char)
+    earliest_start = latest_end
+    for row in reversed(rows):
+        if row.end_char > earliest_start:
+            conflicts.add(row.source_anchor)
+        earliest_start = min(earliest_start, row.start_char)
+    return conflicts
 
 
 def build_items(
@@ -39,6 +63,7 @@ def build_items(
     *,
     index_version_id: str,
     chunker_config: Mapping[str, Any] | None = None,
+    max_row_bytes: int | None = None,
 ) -> BuildResult:
     """Return accepted drafts + rejection diagnostics; identical inputs → identical IDs."""
     config = effective_chunker_config(chunker_config)
@@ -49,6 +74,8 @@ def build_items(
     document_version_id = str(corpus["document_version_id"])
     canonical_text = str(corpus["canonical_text"])
     form = str(corpus["form"]) if corpus.get("form") is not None else None
+
+    from_filing_parser = str(corpus.get("parser_version")).startswith("fel-parser/")
 
     items: list[RetrievalItemDraft] = []
     rejections: list[Rejection] = []
@@ -66,6 +93,21 @@ def build_items(
                 Rejection(
                     code=code,
                     reason=f"passage span {passage.source_span_id} failed re-verify",
+                    kind="passage",
+                    source_span_id=passage.source_span_id,
+                )
+            )
+            continue
+        # A truncated tables_meta.rows leaves a row span outside the positions
+        # that the chunker knows. Never publish it as prose.
+        name = f"{document_version_id}|span|{passage.start_char}|{passage.end_char}"
+        if from_filing_parser and passage.source_span_id != str(
+            uuid.uuid5(_INGESTION_NAMESPACE, name)
+        ):
+            rejections.append(
+                Rejection(
+                    code="UNEXPLAINED_SPAN",
+                    reason=f"unexplained passage span {passage.source_span_id}",
                     kind="passage",
                     source_span_id=passage.source_span_id,
                 )
@@ -161,6 +203,7 @@ def build_items(
             )
         )
 
+    derived_rows: dict[str, list[RetrievalItemDraft]] = {}
     for row in table_row_candidates(corpus):
         if (
             row.source_span_id is None
@@ -180,12 +223,16 @@ def build_items(
                 )
             )
             continue
-        code = verify_span_slice(
-            canonical_text,
-            start_char=row.start_char,
-            end_char=row.end_char,
-            expected_content=row.content,
-            expected_hash=row.text_hash,
+        # Check the stored slice first: changed text also breaks the comparisons.
+        code = (
+            verify_span_slice(
+                canonical_text,
+                start_char=row.start_char,
+                end_char=row.end_char,
+                expected_content=row.content,
+                expected_hash=row.text_hash,
+            )
+            or row.defect
         )
         if code is not None:
             rejections.append(
@@ -208,7 +255,10 @@ def build_items(
             table_id=row.table_id,
             table_row_index=row.table_row_index,
         )
-        items.append(
+        # Only parser-derived anchors must follow body order. Explicit references
+        # and inline facts can legitimately share a row's canonical slice.
+        target = derived_rows.setdefault(row.table_id, []) if row.from_cells else items
+        target.append(
             RetrievalItemDraft(
                 id=item_id(index_version_id, "table_row", anchor, digest),
                 index_version_id=index_version_id,
@@ -230,6 +280,29 @@ def build_items(
                 form=form,
             )
         )
+
+    for rows in derived_rows.values():
+        conflicts = _conflicting_anchors(rows)
+        for draft in rows:
+            if draft.source_anchor in conflicts:
+                code = "ROW_ORDER_CONFLICT"
+                reason = f"{draft.source_anchor} overlaps or is out of order"
+            elif max_row_bytes is not None and len(draft.content.encode("utf-8")) > max_row_bytes:
+                code = "TABLE_ROW_TOO_LARGE"
+                reason = f"{draft.source_anchor} exceeds {max_row_bytes} UTF-8 bytes"
+            else:
+                items.append(draft)
+                continue
+            rejections.append(
+                Rejection(
+                    code=code,
+                    reason=reason,
+                    kind="table_row",
+                    table_id=draft.table_id,
+                    table_row_index=draft.table_row_index,
+                    source_span_id=draft.source_span_id,
+                )
+            )
 
     items.sort(key=lambda item: (item.kind, item.source_anchor, item.start_char, item.id))
     rejections.sort(
