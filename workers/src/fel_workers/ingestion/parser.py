@@ -94,7 +94,9 @@ _ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(
 )
 _CELLS = ("td", "th")
 _ROW_GROUPS = ("tbody", "thead", "tfoot")
-_BLOCKS = _ENDS_PARAGRAPH | {*_CELLS, *_ROW_GROUPS, "template"}
+# The end tag of a block ends nothing outside one of these.
+_SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
+_BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template"}
 # Start tag -> the open elements of the same list or table that it ends.
 _ENDS_ITEM = {"li": ("li",), **dict.fromkeys(("dd", "dt"), ("dd", "dt"))}
 _ENDS_TABLE_PART = {
@@ -318,6 +320,7 @@ class _FilingHTMLParser(HTMLParser):
         self._bounds_at: list[int] = []  # The same without <address>, <div> and <p>.
         self._visibility_at: list[int] = []  # Those that set a visibility.
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
+        self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide or show text.
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         # iXBRL header (hidden resources) state.
@@ -384,9 +387,12 @@ class _FilingHTMLParser(HTMLParser):
         unseen = max(map(self._innermost, _UNSEEN_TAGS))
         if tag in _ENDS_PARAGRAPH and self._innermost("p") > unseen:
             self._close_element("p")
-        # Only an item that no other block separates from the new one ends here.
+        # Only an item that no other block separates from the new one ends here. A
+        # browser would reopen a formatting element in the new item, so one that
+        # hides text keeps the old item open.
         bound = self._bounds_at[-1] if self._bounds_at else -1
-        if bound > unseen and self._open[bound].tag in _ENDS_ITEM.get(tag, ()):
+        styled = bool(self._styled_at) and self._styled_at[-1] > bound
+        if bound > unseen and not styled and self._open[bound].tag in _ENDS_ITEM.get(tag, ()):
             self._close_from(bound)
         table = max(unseen, self._innermost("table"))
         for name in _ENDS_TABLE_PART.get(tag, ()):
@@ -409,6 +415,8 @@ class _FilingHTMLParser(HTMLParser):
                     self._bounds_at.append(index)
             elif tag not in _FORMATTING_TAGS:
                 self._inline_at.append(index)
+            elif left_out or own is not None:
+                self._styled_at.append(index)
             if own is not None:
                 self._visibility_at.append(index)
             self._open.append(_OpenElement(tag, self._pos, left_out, own))
@@ -427,7 +435,7 @@ class _FilingHTMLParser(HTMLParser):
         if index < 0:
             return
         within = max(self._innermost("template"), self._innermost("table"))
-        cell = max(within, *map(self._innermost, ("caption", *_CELLS)))
+        cell = max(within, *map(self._innermost, _SCOPES))
         if tag not in _BLOCKS:
             bound = self._blocks_at[-1] if self._blocks_at else -1
         elif tag == "table":
@@ -447,12 +455,14 @@ class _FilingHTMLParser(HTMLParser):
     def _end_formatting(self, index: int) -> None:
         """End one element while the blocks inside it stay open.
 
-        As in a browser, the other inline elements inside it end too.
+        As in a browser, the inline elements inside it end too, except other
+        formatting elements.
         """
-        self._close_from(self._blocks_at[-1] + 1)
         ended = []
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())
+        if self._styled_at and self._styled_at[-1] == index:
+            self._styled_at.pop()
         for i in (*ended, index):
             self._record_hidden(self._open[i])
             self._open_at[self._open[i].tag].pop()
@@ -469,6 +479,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._bounds_at,
                 self._visibility_at,
                 self._inline_at,
+                self._styled_at,
             ):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()

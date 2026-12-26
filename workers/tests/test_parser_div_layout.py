@@ -296,6 +296,11 @@ def test_optional_end_tags_bound_what_is_hidden(html: str, texts: list[str]) -> 
         "<span hidden><div>Draft</span></div>",
         "<div><b hidden><table><tr><td><p>x</p></b><p>Draft</p></td></tr></table></b></div>",
         "<div><table><tr><td hidden>Draft</div><p>secret figure</p></td></tr></table></div>",
+        "<div><b><p><i hidden>Draft</b> secret</i></p></div>",
+        "<dl><dd><b hidden>x<dd>Draft</dd></b></dd></dl>",
+        "<b><p><object hidden>Draft</b> secret</object></p>",
+        "<b><button hidden>Draft</b> secret</button>",
+        "<div><object hidden>Draft</div> secret</object></div>",
         "<table><tr><td hidden><table><tr></td><td><p>Draft</p></table><p>x</p></td></tr></table>",
     ],
 )
