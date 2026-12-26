@@ -1,0 +1,2237 @@
+{
+  "mcp-citation": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-citation/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpCitation",
+    "description": "A span-level citation (design contract §7.1). start_char/end_char are Unicode code-point offsets into FEL's canonical text for parser_version; text_hash is sha256 of canonical_text[start_char:end_char] encoded as UTF-8. document_content_hash addresses the raw SEC bytes at source_url. reader_url is optional and is emitted only when a public, scope-preserving reader is deployed; when present it carries span, document_version_id, as_of and corpus_version_id. text is untrusted filing content.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "span_id",
+      "accession",
+      "form",
+      "company",
+      "document_id",
+      "document_version_id",
+      "parser_version",
+      "section_path",
+      "start_char",
+      "end_char",
+      "offset_unit",
+      "text",
+      "text_hash",
+      "document_content_hash",
+      "source_url",
+      "filing_date",
+      "accepted_at",
+      "public_at",
+      "public_at_basis",
+      "timestamp_precision",
+      "untrusted_source_text"
+    ],
+    "properties": {
+      "span_id": { "type": "string", "format": "uuid" },
+      "accession": { "type": "string", "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$" },
+      "form": { "type": ["string", "null"] },
+      "company": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entity_id", "cik", "ticker", "name"],
+        "properties": {
+          "entity_id": { "type": "string", "format": "uuid" },
+          "cik": { "type": "string", "pattern": "^[0-9]{10}$" },
+          "ticker": { "type": ["string", "null"] },
+          "name": { "type": "string", "minLength": 1 }
+        }
+      },
+      "document_id": { "type": "string", "format": "uuid" },
+      "document_version_id": { "type": "string", "format": "uuid" },
+      "parser_version": { "type": "string", "minLength": 1 },
+      "section_path": { "type": "array", "items": { "type": "string" } },
+      "start_char": { "type": "integer", "minimum": 0 },
+      "end_char": { "type": "integer", "minimum": 0 },
+      "offset_unit": { "const": "unicode_code_point" },
+      "text": { "type": "string" },
+      "text_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+      "document_content_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+      "source_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+      "filing_date": { "type": "string", "format": "date" },
+      "accepted_at": {
+        "type": ["string", "null"],
+        "format": "date-time",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+      },
+      "public_at": {
+        "type": ["string", "null"],
+        "format": "date-time",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+        "description": "Instant the filing became public, the visibility instant (ADR-0034 decision 4, Amendment 1). Strict mode shows a document only when public_at <= effective_as_of."
+      },
+      "public_at_basis": {
+        "type": ["string", "null"],
+        "enum": ["acceptance", "next_session_open", null],
+        "x-fel-open-enum": false,
+        "description": "acceptance: public_at equals accepted_at. next_session_open: the filing date is later than the Eastern date of acceptance, so public_at is 06:00 America/New_York on the filing date, the earliest it could have been public."
+      },
+      "timestamp_precision": {
+        "type": "string",
+        "enum": ["second", "approximate"],
+        "description": "second: accepted_at and public_at are verified instants. approximate: the self-hosted approximate mode was used and nothing is guaranteed (design contract §6.2)."
+      },
+      "reader_url": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https://[^?#]+\\?(?=(?:[^#]*&)?span=)(?=(?:[^#]*&)?document_version_id=)(?=(?:[^#]*&)?as_of=)(?=(?:[^#]*&)?corpus_version_id=)[^#]*$",
+        "description": "Scoped web reader deep link. Omitted while the public reader is guarded (PUBLIC_AUTH_NOT_READY)."
+      },
+      "untrusted_source_text": { "const": true }
+    },
+    "allOf": [
+      {
+        "if": { "properties": { "timestamp_precision": { "const": "second" } } },
+        "then": {
+          "properties": {
+            "accepted_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+            },
+            "public_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+            },
+            "public_at_basis": { "enum": ["acceptance", "next_session_open"] }
+          }
+        }
+      }
+    ]
+  },
+  "mcp-error": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-error/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpError",
+    "description": "Structured tool-execution error returned with isError: true (design contract §7.5). JSON-RPC protocol errors stay JSON-RPC errors. not_found is deliberately uninformative: one fixed message and recovery text, no field and no retry hint, identical for missing and hidden evidence. Messages never contain filing text or facts about hidden documents.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["error"],
+    "properties": {
+      "error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message", "retryable", "recovery"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "not_found",
+              "invalid_input",
+              "cursor_expired",
+              "pin_unavailable",
+              "rate_limited",
+              "overloaded",
+              "deadline_exceeded",
+              "unavailable",
+              "integrity_error"
+            ],
+            "x-fel-open-enum": false
+          },
+          "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "retryable": { "type": "boolean" },
+          "retry_after_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+          "field": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "invalid_input: the offending input field (JSON pointer or dotted path) and constraint in message. pin_unavailable: the pin name."
+          },
+          "recovery": { "type": "string", "minLength": 1, "maxLength": 500 }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "code": { "const": "not_found" } } },
+            "then": {
+              "properties": {
+                "retryable": { "const": false },
+                "message": { "const": "No visible evidence matches this reference." },
+                "recovery": {
+                  "const": "Check the identifier, or search within the current context."
+                }
+              },
+              "not": {
+                "anyOf": [{ "required": ["field"] }, { "required": ["retry_after_seconds"] }]
+              }
+            }
+          },
+          {
+            "if": { "properties": { "code": { "const": "invalid_input" } } },
+            "then": {
+              "properties": { "retryable": { "const": false } },
+              "required": ["field"],
+              "not": { "required": ["retry_after_seconds"] }
+            }
+          },
+          {
+            "if": { "properties": { "code": { "const": "cursor_expired" } } },
+            "then": {
+              "properties": { "retryable": { "const": false } },
+              "not": { "required": ["retry_after_seconds"] }
+            }
+          },
+          {
+            "if": { "properties": { "code": { "const": "pin_unavailable" } } },
+            "then": {
+              "properties": { "retryable": { "const": false } },
+              "required": ["field"],
+              "not": { "required": ["retry_after_seconds"] }
+            }
+          },
+          {
+            "if": { "properties": { "code": { "const": "rate_limited" } } },
+            "then": {
+              "properties": { "retryable": { "const": true } },
+              "required": ["retry_after_seconds"]
+            }
+          },
+          {
+            "if": { "properties": { "code": { "const": "overloaded" } } },
+            "then": {
+              "properties": { "retryable": { "const": true } },
+              "required": ["retry_after_seconds"]
+            }
+          },
+          {
+            "if": { "properties": { "code": { "const": "deadline_exceeded" } } },
+            "then": { "properties": { "retryable": { "const": true } } }
+          },
+          {
+            "if": { "properties": { "code": { "const": "unavailable" } } },
+            "then": {
+              "properties": { "retryable": { "const": true } },
+              "required": ["retry_after_seconds"]
+            }
+          },
+          {
+            "if": { "properties": { "code": { "const": "integrity_error" } } },
+            "then": {
+              "properties": { "retryable": { "const": false } },
+              "not": { "required": ["retry_after_seconds"] }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "mcp-evidence-context": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpEvidenceContext",
+    "description": "The resolved point-in-time context of one MCP response (design contract §6.3): cutoff, timestamp mode, corpus/index/parser/verifier pins, the selected document version where one applies, and frozen cursor filters. The context and evidence replay byte-identically when the caller supplies effective_as_of and applicable pins. The only exemptions are live_status and expiring cursor token bytes, not context, evidence, ordering or page boundaries.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "effective_as_of",
+      "timestamp_mode",
+      "temporal_guarantee",
+      "corpus_version_id",
+      "index_version_id",
+      "parser_version",
+      "verifier_version",
+      "document_version_id",
+      "filters"
+    ],
+    "properties": {
+      "effective_as_of": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+        "description": "The cutoff instant actually used."
+      },
+      "timestamp_mode": { "type": "string", "enum": ["strict", "approximate"] },
+      "temporal_guarantee": {
+        "type": "string",
+        "enum": ["strict", "none"],
+        "description": "strict under timestamp_mode strict; none under approximate, whose results are excluded from temporal acceptance evidence."
+      },
+      "corpus_version_id": { "type": "string", "format": "uuid" },
+      "index_version_id": {
+        "type": ["string", "null"],
+        "format": "uuid",
+        "description": "The resolved index used by search_filings. Null for tools that do not use an index, independent of index publication or rebuild. get_corpus_status validates and echoes an explicitly supplied available index pin; omitted stays null. Unknown, unpublished, retired or incompatible explicit pins return pin_unavailable, never a fallback."
+      },
+      "parser_version": {
+        "type": ["string", "null"],
+        "description": "Parser version of the selected document version; null when the response spans several document versions (each Citation carries its own)."
+      },
+      "verifier_version": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[a-z0-9][a-z0-9.-]*$",
+        "description": "Fixed deterministic-v1 for every non-verification tool. verify_claim resolves its requested verifier pin, or deterministic-v1 when omitted; unavailable pins return pin_unavailable, never a fallback or latest verifier."
+      },
+      "document_version_id": {
+        "type": ["string", "null"],
+        "format": "uuid",
+        "description": "The selected document version where one applies, else null."
+      },
+      "filters": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Filters frozen into this context's cursors. A cursor used with different filters returns invalid_input.",
+        "properties": {
+          "company": { "type": "string" },
+          "companies": { "type": "array", "items": { "type": "string" } },
+          "forms": { "type": "array", "items": { "type": "string" } },
+          "periods": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+              "description": "Period key, as search_filings received it."
+            }
+          },
+          "concept": { "type": "string" },
+          "period": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+            "description": "Period key, as get_financial_facts received it."
+          },
+          "document_id": { "type": "string", "format": "uuid" },
+          "section": { "type": "string" }
+        }
+      }
+    },
+    "allOf": [
+      {
+        "if": { "properties": { "timestamp_mode": { "const": "strict" } } },
+        "then": { "properties": { "temporal_guarantee": { "const": "strict" } } }
+      },
+      {
+        "if": { "properties": { "timestamp_mode": { "const": "approximate" } } },
+        "then": { "properties": { "temporal_guarantee": { "const": "none" } } }
+      }
+    ]
+  },
+  "mcp-get-citation-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-get-citation-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpGetCitationInput",
+    "description": "Input of get_citation: span_id, or document_version_id with start_char and end_char. A stale, hidden or nonexistent reference returns the same not_found.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "span_id": { "type": "string", "format": "uuid" },
+      "document_version_id": { "type": "string", "format": "uuid" },
+      "start_char": { "type": "integer", "minimum": 0 },
+      "end_char": { "type": "integer", "minimum": 0 },
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      }
+    },
+    "oneOf": [
+      {
+        "required": ["span_id"],
+        "not": {
+          "anyOf": [
+            { "required": ["document_version_id"] },
+            { "required": ["start_char"] },
+            { "required": ["end_char"] }
+          ]
+        }
+      },
+      {
+        "required": ["document_version_id", "start_char", "end_char"],
+        "not": { "required": ["span_id"] }
+      }
+    ]
+  },
+  "mcp-get-citation-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-get-citation-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpGetCitationOutput",
+    "description": "Output of get_citation: one Citation whose text hash was recomputed from canonical text. A mismatch is integrity_error, never a returned citation. Every output carries evidence_context and coverage_note (design contract §7).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["evidence_context", "coverage_note", "citation", "hash_verified"],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "index_version_id": {
+                "type": "null",
+                "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+              },
+              "verifier_version": {
+                "const": "deterministic-v1",
+                "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "citation": { "$ref": "https://contracts.fel.dev/schemas/mcp-citation/v1" },
+      "hash_verified": { "const": true }
+    }
+  },
+  "mcp-get-corpus-status-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-get-corpus-status-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpGetCorpusStatusInput",
+    "description": "Input of get_corpus_status.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      },
+      "index_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Optional retrieval index pin to validate and echo in evidence_context. Omitted stays null, independent of active indexes. An unknown, unpublished, retired or corpus-incompatible explicit pin returns pin_unavailable, never a fallback. Current index inventory belongs only to live_status."
+      }
+    }
+  },
+  "mcp-get-corpus-status-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-get-corpus-status-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpGetCorpusStatusOutput",
+    "description": "Output of get_corpus_status: coverage, coverage_note and evidence_context replay byte-identically. live_status describes the server at request time and is labeled replayable: false. Expiring cursor token bytes in paginated tools are also exempt from replay (design contract §6.3, §12.4). An explicit available index pin is validated and echoed; an omitted index pin stays null, independent of active indexes.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["evidence_context", "coverage_note", "coverage", "live_status"],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "verifier_version": {
+                "const": "deterministic-v1",
+                "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "coverage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["effective_as_of", "issuers", "date_range", "timestamp_precision_mix"],
+        "properties": {
+          "effective_as_of": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+            "description": "Equals evidence_context.effective_as_of."
+          },
+          "issuers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "company",
+                "visible_filing_count",
+                "first_filing_date",
+                "last_filing_date"
+              ],
+              "properties": {
+                "company": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["entity_id", "cik", "ticker", "name"],
+                  "properties": {
+                    "entity_id": { "type": "string", "format": "uuid" },
+                    "cik": { "type": "string", "pattern": "^[0-9]{10}$" },
+                    "ticker": { "type": ["string", "null"] },
+                    "name": { "type": "string", "minLength": 1 }
+                  }
+                },
+                "visible_filing_count": { "type": "integer", "minimum": 0 },
+                "first_filing_date": { "type": ["string", "null"], "format": "date" },
+                "last_filing_date": { "type": ["string", "null"], "format": "date" }
+              }
+            }
+          },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+              }
+            }
+          },
+          "timestamp_precision_mix": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["second", "date"],
+            "description": "Visible document counts by stored documents.timestamp_precision.",
+            "properties": {
+              "second": { "type": "integer", "minimum": 0 },
+              "date": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      },
+      "live_status": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replayable",
+          "observed_at",
+          "active_corpus_version_id",
+          "retained_corpus_versions",
+          "active_index_version_id",
+          "retained_index_versions",
+          "verifier_versions",
+          "known_limitations"
+        ],
+        "properties": {
+          "replayable": { "const": false },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          },
+          "active_corpus_version_id": { "type": ["string", "null"], "format": "uuid" },
+          "retained_corpus_versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "status", "published_at"],
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "status": { "type": "string", "minLength": 1 },
+                "published_at": {
+                  "type": ["string", "null"],
+                  "format": "date-time",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                }
+              }
+            }
+          },
+          "active_index_version_id": { "type": ["string", "null"], "format": "uuid" },
+          "retained_index_versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "status", "published_at", "corpus_version_id"],
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "status": { "type": "string", "minLength": 1 },
+                "published_at": {
+                  "type": ["string", "null"],
+                  "format": "date-time",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                },
+                "corpus_version_id": { "type": "string", "format": "uuid" }
+              }
+            }
+          },
+          "verifier_versions": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "known_limitations": {
+            "type": "array",
+            "description": "Limitations stated at request time. Always includes the two residual uncertainties of ADR-0034 Amendment 1: next_session_open is the earliest a filing could have been public, and intraday dissemination delay is treated as zero.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["code", "text"],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$",
+                  "x-fel-open-enum": true
+                },
+                "text": { "type": "string", "minLength": 1, "maxLength": 1000 }
+              }
+            },
+            "allOf": [
+              {
+                "contains": {
+                  "properties": { "code": { "const": "public_at_next_session_open_is_earliest" } }
+                }
+              },
+              {
+                "contains": {
+                  "properties": { "code": { "const": "intraday_dissemination_delay_assumed_zero" } }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "mcp-get-financial-facts-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-get-financial-facts-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpGetFinancialFactsInput",
+    "description": "Input of get_financial_facts: filing-native XBRL facts for one company. Company-facts snapshots are never served (design contract §4 P10).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["company", "limit"],
+    "properties": {
+      "company": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "Company identifier: entity_id, ten-digit CIK, ticker or name."
+      },
+      "concept": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "period": {
+        "type": "string",
+        "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+        "description": "Period key: YYYY-MM-DD for an instant, or YYYY-MM-DD/YYYY-MM-DD (start/end) for a duration. Returns only facts whose period_key equals it. A date that is not on the calendar, or an end before its start, returns invalid_input."
+      },
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+      "cursor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048,
+        "description": "Opaque cursor from a previous page. Bound to the evidence_context that created it and valid for at most 15 minutes (design contract §7.4)."
+      },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      }
+    }
+  },
+  "mcp-get-financial-facts-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-get-financial-facts-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpGetFinancialFactsOutput",
+    "description": "Output of get_financial_facts. Values are decimal strings. restated_by and duplicate_of name only facts whose documents are also visible. Every output carries evidence_context and coverage_note (design contract §7).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["evidence_context", "coverage_note", "facts", "next_cursor"],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "index_version_id": {
+                "type": "null",
+                "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+              },
+              "verifier_version": {
+                "const": "deterministic-v1",
+                "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "facts": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fact_id",
+            "concept",
+            "label",
+            "value",
+            "unit",
+            "scale",
+            "period",
+            "period_key",
+            "dimensions",
+            "reported_or_derived",
+            "citation",
+            "restated_by",
+            "duplicate_of"
+          ],
+          "properties": {
+            "fact_id": { "type": "string", "format": "uuid" },
+            "concept": { "type": "string", "minLength": 1 },
+            "label": { "type": ["string", "null"] },
+            "value": { "type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$" },
+            "unit": { "type": "string", "minLength": 1 },
+            "scale": {
+              "type": "integer",
+              "enum": [0, 3, 6, 9],
+              "description": "Base-ten exponent applied to value: one of the verify_claim scales (NUMERIC_SCALE_EXPONENTS). A stored fact with any other scale is served re-expressed exactly at scale 0 (value times ten to the stored scale), and verify_claim compares a claim with that same served tuple, so value, unit, scale and period_key copy into verify_claim unchanged."
+            },
+            "period_key": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+              "description": "period as one string: period.instant for an instant, period.start/period.end for a duration. This is the value verify_claim numeric.period, get_financial_facts period and search_filings periods take."
+            },
+            "period": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "instant", "start", "end"],
+              "properties": {
+                "type": { "type": "string", "enum": ["instant", "duration"] },
+                "instant": { "type": ["string", "null"], "format": "date" },
+                "start": { "type": ["string", "null"], "format": "date" },
+                "end": { "type": ["string", "null"], "format": "date" }
+              },
+              "description": "An instant carries only instant; a duration carries only start and end."
+            },
+            "dimensions": { "type": "object", "additionalProperties": { "type": "string" } },
+            "reported_or_derived": { "type": "string", "enum": ["reported", "derived"] },
+            "citation": { "$ref": "https://contracts.fel.dev/schemas/mcp-citation/v1" },
+            "restated_by": { "type": "array", "items": { "type": "string", "format": "uuid" } },
+            "duplicate_of": { "type": ["string", "null"], "format": "uuid" }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "period": { "properties": { "type": { "const": "instant" } } } }
+              },
+              "then": {
+                "properties": {
+                  "period": {
+                    "properties": {
+                      "instant": { "type": "string" },
+                      "start": { "type": "null" },
+                      "end": { "type": "null" }
+                    }
+                  },
+                  "period_key": {
+                    "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": { "period": { "properties": { "type": { "const": "duration" } } } }
+              },
+              "then": {
+                "properties": {
+                  "period": {
+                    "properties": {
+                      "instant": { "type": "null" },
+                      "start": { "type": "string" },
+                      "end": { "type": "string" }
+                    }
+                  },
+                  "period_key": {
+                    "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "next_cursor": {
+        "type": ["string", "null"],
+        "maxLength": 2048,
+        "description": "Opaque cursor for the next page, or null on the last page. The token is bound to this evidence_context and frozen filters and expires within 15 minutes. Expiring token bytes are exempt from byte-identical replay; evidence, context, ordering and page boundaries remain stable. Expired tokens return cursor_expired; a different context returns invalid_input."
+      }
+    }
+  },
+  "mcp-list-filings-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-list-filings-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpListFilingsInput",
+    "description": "Input of list_filings: one company's filings visible at the cutoff.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["company", "limit"],
+    "properties": {
+      "company": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "Company identifier: entity_id, ten-digit CIK, ticker or name."
+      },
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "forms": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 ./-]*$"
+        }
+      },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+      "cursor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048,
+        "description": "Opaque cursor from a previous page. Bound to the evidence_context that created it and valid for at most 15 minutes (design contract §7.4)."
+      },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      }
+    }
+  },
+  "mcp-list-filings-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-list-filings-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpListFilingsOutput",
+    "description": "Output of list_filings: filing metadata visible at effective_as_of. Every output carries evidence_context and coverage_note (design contract §7).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["evidence_context", "coverage_note", "filings", "next_cursor"],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "index_version_id": {
+                "type": "null",
+                "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+              },
+              "verifier_version": {
+                "const": "deterministic-v1",
+                "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "filings": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity_id",
+            "accession",
+            "form",
+            "filing_date",
+            "accepted_at",
+            "public_at",
+            "public_at_basis",
+            "timestamp_precision",
+            "period_end",
+            "document_id",
+            "document_version_id",
+            "source_url",
+            "content_hash",
+            "amends"
+          ],
+          "properties": {
+            "entity_id": { "type": "string", "format": "uuid" },
+            "accession": { "type": "string", "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$" },
+            "form": { "type": ["string", "null"] },
+            "filing_date": { "type": "string", "format": "date" },
+            "accepted_at": {
+              "type": ["string", "null"],
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+            },
+            "public_at": {
+              "type": ["string", "null"],
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+              "description": "Instant the filing became public, the visibility instant (ADR-0034 decision 4, Amendment 1). Strict mode shows a document only when public_at <= effective_as_of."
+            },
+            "public_at_basis": {
+              "type": ["string", "null"],
+              "enum": ["acceptance", "next_session_open", null],
+              "x-fel-open-enum": false,
+              "description": "acceptance: public_at equals accepted_at. next_session_open: the filing date is later than the Eastern date of acceptance, so public_at is 06:00 America/New_York on the filing date, the earliest it could have been public."
+            },
+            "timestamp_precision": {
+              "type": "string",
+              "enum": ["second", "approximate"],
+              "description": "second: accepted_at and public_at are verified instants. approximate: the self-hosted approximate mode was used and nothing is guaranteed (design contract §6.2)."
+            },
+            "period_end": { "type": ["string", "null"], "format": "date" },
+            "document_id": { "type": "string", "format": "uuid" },
+            "document_version_id": { "type": "string", "format": "uuid" },
+            "source_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+            "content_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+            "amends": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "string", "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$" }
+              ],
+              "description": "Accession this filing amends, when that filing is also visible; else null."
+            }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "timestamp_precision": { "const": "second" } } },
+              "then": {
+                "properties": {
+                  "accepted_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                  },
+                  "public_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                  },
+                  "public_at_basis": { "enum": ["acceptance", "next_session_open"] }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "next_cursor": {
+        "type": ["string", "null"],
+        "maxLength": 2048,
+        "description": "Opaque cursor for the next page, or null on the last page. The token is bound to this evidence_context and frozen filters and expires within 15 minutes. Expiring token bytes are exempt from byte-identical replay; evidence, context, ordering and page boundaries remain stable. Expired tokens return cursor_expired; a different context returns invalid_input."
+      }
+    }
+  },
+  "mcp-read-filing-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-read-filing-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpReadFilingInput",
+    "description": "Input of read_filing: one bounded section chunk of a visible filing. Exactly one of document_id or accession.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "document_id": { "type": "string", "format": "uuid" },
+      "accession": { "type": "string", "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$" },
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "section": {
+        "description": "Exact section ID, or a heading path from the outline. For duplicate paths the first section in document order wins; use the ID to select a later occurrence.",
+        "oneOf": [
+          { "type": "string", "format": "uuid" },
+          {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+          }
+        ]
+      },
+      "cursor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048,
+        "description": "Opaque cursor from a previous page. Bound to the evidence_context that created it and valid for at most 15 minutes (design contract §7.4)."
+      },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      }
+    },
+    "oneOf": [
+      { "required": ["document_id"], "not": { "required": ["accession"] } },
+      { "required": ["accession"], "not": { "required": ["document_id"] } }
+    ]
+  },
+  "mcp-read-filing-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-read-filing-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpReadFilingOutput",
+    "description": "Output of read_filing: one bounded chunk of canonical text with its spans as Citations, and the section outline on the first page only. Every output carries evidence_context and coverage_note (design contract §7).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "evidence_context",
+      "coverage_note",
+      "document",
+      "section",
+      "chunk",
+      "spans",
+      "outline",
+      "next_cursor"
+    ],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "index_version_id": {
+                "type": "null",
+                "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+              },
+              "verifier_version": {
+                "const": "deterministic-v1",
+                "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "document": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "document_id",
+          "document_version_id",
+          "parser_version",
+          "company",
+          "accession",
+          "form",
+          "filing_date",
+          "accepted_at",
+          "public_at",
+          "public_at_basis",
+          "timestamp_precision",
+          "source_url",
+          "document_content_hash"
+        ],
+        "properties": {
+          "document_id": { "type": "string", "format": "uuid" },
+          "document_version_id": { "type": "string", "format": "uuid" },
+          "parser_version": { "type": "string", "minLength": 1 },
+          "company": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["entity_id", "cik", "ticker", "name"],
+            "properties": {
+              "entity_id": { "type": "string", "format": "uuid" },
+              "cik": { "type": "string", "pattern": "^[0-9]{10}$" },
+              "ticker": { "type": ["string", "null"] },
+              "name": { "type": "string", "minLength": 1 }
+            }
+          },
+          "accession": { "type": "string", "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$" },
+          "form": { "type": ["string", "null"] },
+          "filing_date": { "type": "string", "format": "date" },
+          "accepted_at": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+          },
+          "public_at": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+            "description": "Instant the filing became public, the visibility instant (ADR-0034 decision 4, Amendment 1). Strict mode shows a document only when public_at <= effective_as_of."
+          },
+          "public_at_basis": {
+            "type": ["string", "null"],
+            "enum": ["acceptance", "next_session_open", null],
+            "x-fel-open-enum": false,
+            "description": "acceptance: public_at equals accepted_at. next_session_open: the filing date is later than the Eastern date of acceptance, so public_at is 06:00 America/New_York on the filing date, the earliest it could have been public."
+          },
+          "timestamp_precision": {
+            "type": "string",
+            "enum": ["second", "approximate"],
+            "description": "second: accepted_at and public_at are verified instants. approximate: the self-hosted approximate mode was used and nothing is guaranteed (design contract §6.2)."
+          },
+          "source_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+          "document_content_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "timestamp_precision": { "const": "second" } } },
+            "then": {
+              "properties": {
+                "accepted_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                },
+                "public_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                },
+                "public_at_basis": { "enum": ["acceptance", "next_session_open"] }
+              }
+            }
+          }
+        ]
+      },
+      "section": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["section_id", "heading_path", "start_char", "end_char"],
+        "properties": {
+          "section_id": { "type": "string", "format": "uuid" },
+          "heading_path": { "type": "array", "items": { "type": "string" } },
+          "start_char": { "type": "integer", "minimum": 0 },
+          "end_char": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "chunk": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["start_char", "end_char", "offset_unit", "text", "untrusted_source_text"],
+        "properties": {
+          "start_char": { "type": "integer", "minimum": 0 },
+          "end_char": { "type": "integer", "minimum": 0 },
+          "offset_unit": { "const": "unicode_code_point" },
+          "text": { "type": "string" },
+          "untrusted_source_text": { "const": true }
+        }
+      },
+      "spans": {
+        "type": "array",
+        "items": { "$ref": "https://contracts.fel.dev/schemas/mcp-citation/v1" }
+      },
+      "outline": {
+        "description": "Section outline on the first page; null on later pages.",
+        "oneOf": [
+          { "type": "null" },
+          {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["section_id", "heading_path", "ord"],
+              "properties": {
+                "section_id": { "type": "string", "format": "uuid" },
+                "heading_path": { "type": "array", "items": { "type": "string" } },
+                "ord": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        ]
+      },
+      "next_cursor": {
+        "type": ["string", "null"],
+        "maxLength": 2048,
+        "description": "Opaque cursor for the next page, or null on the last page. The token is bound to this evidence_context and frozen filters and expires within 15 minutes. Expiring token bytes are exempt from byte-identical replay; evidence, context, ordering and page boundaries remain stable. Expired tokens return cursor_expired; a different context returns invalid_input."
+      }
+    }
+  },
+  "mcp-resolve-company-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-resolve-company-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpResolveCompanyInput",
+    "description": "Input of resolve_company: find companies by ticker, CIK or name.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["query"],
+    "properties": {
+      "query": { "type": "string", "minLength": 1, "maxLength": 500 },
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      }
+    }
+  },
+  "mcp-resolve-company-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-resolve-company-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpResolveCompanyOutput",
+    "description": "Output of resolve_company. Coverage is computed under the visibility predicate: only filings visible at effective_as_of count. Every output carries evidence_context and coverage_note (design contract §7).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["evidence_context", "coverage_note", "matches"],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "index_version_id": {
+                "type": "null",
+                "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+              },
+              "verifier_version": {
+                "const": "deterministic-v1",
+                "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "matches": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["company", "coverage"],
+          "properties": {
+            "company": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["entity_id", "cik", "ticker", "name"],
+              "properties": {
+                "entity_id": { "type": "string", "format": "uuid" },
+                "cik": { "type": "string", "pattern": "^[0-9]{10}$" },
+                "ticker": { "type": ["string", "null"] },
+                "name": { "type": "string", "minLength": 1 }
+              }
+            },
+            "coverage": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "first_visible_filing",
+                "last_visible_filing",
+                "visible_forms",
+                "visible_filing_count"
+              ],
+              "properties": {
+                "first_visible_filing": {
+                  "oneOf": [
+                    { "type": "null" },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "accession",
+                        "form",
+                        "filing_date",
+                        "accepted_at",
+                        "public_at",
+                        "public_at_basis"
+                      ],
+                      "properties": {
+                        "accession": {
+                          "type": "string",
+                          "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$"
+                        },
+                        "form": { "type": ["string", "null"] },
+                        "filing_date": { "type": "string", "format": "date" },
+                        "accepted_at": {
+                          "type": ["string", "null"],
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                        },
+                        "public_at": {
+                          "type": ["string", "null"],
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                          "description": "Instant the filing became public, the visibility instant (ADR-0034 decision 4, Amendment 1). Strict mode shows a document only when public_at <= effective_as_of."
+                        },
+                        "public_at_basis": {
+                          "type": ["string", "null"],
+                          "enum": ["acceptance", "next_session_open", null],
+                          "x-fel-open-enum": false,
+                          "description": "acceptance: public_at equals accepted_at. next_session_open: the filing date is later than the Eastern date of acceptance, so public_at is 06:00 America/New_York on the filing date, the earliest it could have been public."
+                        }
+                      }
+                    }
+                  ]
+                },
+                "last_visible_filing": {
+                  "oneOf": [
+                    { "type": "null" },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "accession",
+                        "form",
+                        "filing_date",
+                        "accepted_at",
+                        "public_at",
+                        "public_at_basis"
+                      ],
+                      "properties": {
+                        "accession": {
+                          "type": "string",
+                          "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$"
+                        },
+                        "form": { "type": ["string", "null"] },
+                        "filing_date": { "type": "string", "format": "date" },
+                        "accepted_at": {
+                          "type": ["string", "null"],
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+                        },
+                        "public_at": {
+                          "type": ["string", "null"],
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                          "description": "Instant the filing became public, the visibility instant (ADR-0034 decision 4, Amendment 1). Strict mode shows a document only when public_at <= effective_as_of."
+                        },
+                        "public_at_basis": {
+                          "type": ["string", "null"],
+                          "enum": ["acceptance", "next_session_open", null],
+                          "x-fel-open-enum": false,
+                          "description": "acceptance: public_at equals accepted_at. next_session_open: the filing date is later than the Eastern date of acceptance, so public_at is 06:00 America/New_York on the filing date, the earliest it could have been public."
+                        }
+                      }
+                    }
+                  ]
+                },
+                "visible_forms": { "type": "array", "items": { "type": "string" } },
+                "visible_filing_count": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "mcp-search-filings-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-search-filings-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpSearchFilingsInput",
+    "description": "Input of search_filings: keyword search over the lexical, facts and tables lanes with rank fusion.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["query", "top_k"],
+    "properties": {
+      "query": { "type": "string", "minLength": 1, "maxLength": 500 },
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "companies": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Company identifier: entity_id, ten-digit CIK, ticker or name."
+        }
+      },
+      "forms": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 ./-]*$"
+        }
+      },
+      "periods": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 12,
+        "uniqueItems": true,
+        "description": "Period keys. Restricts results to items whose period_key is listed, so passages and table rows without a period key are excluded.",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+          "description": "Period key: YYYY-MM-DD for an instant, or YYYY-MM-DD/YYYY-MM-DD (start/end) for a duration. A date that is not on the calendar, or an end before its start, returns invalid_input."
+        }
+      },
+      "top_k": { "type": "integer", "minimum": 1, "maximum": 20 },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      },
+      "index_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Retrieval index version to search. Omitted prefers the corpus's latest ready keyword index, then its active or latest published index. An unknown, unpublished, retired or incompatible pin returns pin_unavailable, never a fallback."
+      }
+    }
+  },
+  "mcp-search-filings-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-search-filings-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpSearchFilingsOutput",
+    "description": "Output of search_filings: ranked passages, each with a Citation and its lane contributions. Every output carries evidence_context and coverage_note (design contract §7).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["evidence_context", "coverage_note", "results"],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "index_version_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "The resolved published index used for this search; replay supplies this pin."
+              },
+              "verifier_version": {
+                "const": "deterministic-v1",
+                "description": "Fixed v1 context marker for non-verification tools; never the active or latest verifier."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "results": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rank", "kind", "period_key", "fused_score", "lanes", "citation"],
+          "properties": {
+            "rank": { "type": "integer", "minimum": 1 },
+            "kind": { "type": "string", "enum": ["passage", "table_row", "fact"] },
+            "period_key": {
+              "type": ["string", "null"],
+              "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+              "description": "For a fact hit, the fact period_key (the value verify_claim numeric.period and get_financial_facts period take); null for passages and table rows."
+            },
+            "fused_score": { "type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$" },
+            "lanes": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["lane", "lane_rank", "rrf_contribution"],
+                "properties": {
+                  "lane": {
+                    "type": "string",
+                    "enum": ["lexical", "facts", "tables"],
+                    "x-fel-open-enum": true
+                  },
+                  "lane_rank": { "type": "integer", "minimum": 1 },
+                  "rrf_contribution": { "type": "string", "pattern": "^-?[0-9]+(\\.[0-9]+)?$" }
+                }
+              }
+            },
+            "citation": { "$ref": "https://contracts.fel.dev/schemas/mcp-citation/v1" }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "kind": { "const": "fact" } } },
+              "then": { "properties": { "period_key": { "type": "string" } } },
+              "else": { "properties": { "period_key": { "type": "null" } } }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "mcp-verification-report": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-verification-report/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpVerificationReport",
+    "description": "Deterministic verification of one claim against cited spans (design contract §7.2). Integrity checks run per citation in front of the unchanged deterministic rules. A reference that does not resolve within the visible evidence set (missing or hidden) yields exactly {index, checks: {visible: false, hash_valid: null, quote_found: null}, reason: not_found, edge_status: irrelevant} and nothing else, so hidden and nonexistent spans are byte-identical. Citations are named by request position only. claim_status never takes derived in v1, and semantic entailment is never evaluated.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "verifier",
+      "claim_status",
+      "citations",
+      "semantic_entailment",
+      "entailment_method",
+      "quote_normalization"
+    ],
+    "properties": {
+      "verifier": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[a-z0-9][a-z0-9.-]*$",
+        "description": "Verifier identity, e.g. deterministic-v1. Equals evidence_context.verifier_version."
+      },
+      "claim_status": {
+        "type": "string",
+        "enum": ["supported", "partially_supported", "contradicted", "unsupported"],
+        "x-fel-open-enum": false,
+        "description": "A function of citations, fixed by allOf below. Any failed integrity check (reason not null: not_found, hash_mismatch or quote_not_found) makes the claim unsupported, even when another citation has a contradictory edge. Otherwise classify_claim folds the edges: any contradictory -> contradicted; every edge entailed -> supported; otherwise at least one entailed or partial edge -> partially_supported; every edge irrelevant -> unsupported."
+      },
+      "citations": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "items": { "oneOf": [{ "$ref": "#/$defs/notVisible" }, { "$ref": "#/$defs/visible" }] }
+      },
+      "semantic_entailment": { "const": "not_evaluated" },
+      "entailment_method": { "const": "lexical-coverage-v1" },
+      "quote_normalization": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Versioned whitespace normalization applied before the quote_found check."
+      }
+    },
+    "$defs": {
+      "notVisible": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "checks", "reason", "edge_status"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0, "maximum": 9 },
+          "checks": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["visible", "hash_valid", "quote_found"],
+            "properties": {
+              "visible": { "const": false },
+              "hash_valid": { "const": null },
+              "quote_found": { "const": null }
+            }
+          },
+          "reason": { "const": "not_found" },
+          "edge_status": { "const": "irrelevant" }
+        }
+      },
+      "visible": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "checks", "reason", "edge_status", "numeric_checks"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0, "maximum": 9 },
+          "checks": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["visible", "hash_valid", "quote_found"],
+            "properties": {
+              "visible": { "const": true },
+              "hash_valid": { "type": "boolean" },
+              "quote_found": {
+                "type": ["boolean", "null"],
+                "description": "null when the request gave no quote."
+              }
+            }
+          },
+          "reason": {
+            "type": ["string", "null"],
+            "enum": ["hash_mismatch", "quote_not_found", null],
+            "x-fel-open-enum": false,
+            "description": "The first failed integrity check, or null when all passed."
+          },
+          "edge_status": {
+            "type": "string",
+            "enum": ["entailed", "partial", "contradictory", "irrelevant"],
+            "x-fel-open-enum": false
+          },
+          "numeric_checks": {
+            "oneOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "unit", "period", "sign", "scale"],
+                "description": "Five orthogonal exact-Decimal numeric checks (verification.validate_numeric).",
+                "properties": {
+                  "value": { "type": "boolean" },
+                  "unit": { "type": "boolean" },
+                  "period": { "type": "boolean" },
+                  "sign": { "type": "boolean" },
+                  "scale": { "type": "boolean" }
+                }
+              }
+            ],
+            "description": "Present when the request supplied numeric and the cited evidence has a numeric tuple; else null."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": { "checks": { "properties": { "hash_valid": { "const": false } } } }
+            },
+            "then": {
+              "properties": {
+                "reason": { "const": "hash_mismatch" },
+                "edge_status": { "const": "irrelevant" }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "checks": {
+                  "properties": {
+                    "hash_valid": { "const": true },
+                    "quote_found": { "const": false }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "reason": { "const": "quote_not_found" },
+                "edge_status": { "const": "irrelevant" }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "checks": {
+                  "properties": {
+                    "hash_valid": { "const": true },
+                    "quote_found": { "enum": [true, null] }
+                  }
+                }
+              }
+            },
+            "then": { "properties": { "reason": { "const": null } } }
+          }
+        ]
+      }
+    },
+    "allOf": [
+      {
+        "$comment": "An integrity failure on any citation makes the claim unsupported.",
+        "if": {
+          "properties": {
+            "citations": {
+              "contains": {
+                "properties": { "reason": { "type": "string" } },
+                "required": ["reason"]
+              }
+            }
+          }
+        },
+        "then": { "properties": { "claim_status": { "const": "unsupported" } } }
+      },
+      {
+        "$comment": "No integrity failure and a contradictory edge: contradicted.",
+        "if": {
+          "properties": {
+            "citations": {
+              "items": { "properties": { "reason": { "const": null } } },
+              "contains": {
+                "properties": { "edge_status": { "const": "contradictory" } },
+                "required": ["edge_status"]
+              }
+            }
+          }
+        },
+        "then": { "properties": { "claim_status": { "const": "contradicted" } } }
+      },
+      {
+        "$comment": "No integrity failure and every edge entailed: supported. Conversely, supported requires every edge entailed.",
+        "if": {
+          "properties": {
+            "citations": {
+              "items": {
+                "properties": {
+                  "reason": { "const": null },
+                  "edge_status": { "const": "entailed" }
+                }
+              }
+            }
+          }
+        },
+        "then": { "properties": { "claim_status": { "const": "supported" } } },
+        "else": { "properties": { "claim_status": { "not": { "const": "supported" } } } }
+      },
+      {
+        "$comment": "No integrity failure and every edge irrelevant: unsupported.",
+        "if": {
+          "properties": {
+            "citations": {
+              "items": {
+                "properties": {
+                  "reason": { "const": null },
+                  "edge_status": { "const": "irrelevant" }
+                }
+              }
+            }
+          }
+        },
+        "then": { "properties": { "claim_status": { "const": "unsupported" } } }
+      },
+      {
+        "$comment": "No integrity failure, no contradictory edge, a supporting edge and a non-entailed edge: partially_supported.",
+        "if": {
+          "properties": {
+            "citations": {
+              "items": {
+                "properties": {
+                  "reason": { "const": null },
+                  "edge_status": { "enum": ["entailed", "partial", "irrelevant"] }
+                }
+              },
+              "allOf": [
+                {
+                  "contains": {
+                    "properties": { "edge_status": { "enum": ["entailed", "partial"] } },
+                    "required": ["edge_status"]
+                  }
+                },
+                {
+                  "contains": {
+                    "properties": { "edge_status": { "enum": ["partial", "irrelevant"] } },
+                    "required": ["edge_status"]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "then": { "properties": { "claim_status": { "const": "partially_supported" } } }
+      }
+    ]
+  },
+  "mcp-verify-claim-input": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-verify-claim-input/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpVerifyClaimInput",
+    "description": "Input of verify_claim: one claim, the spans cited for it, and an optional numeric tuple. Sign is derived from numeric.value, never supplied.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["claim", "citations"],
+    "properties": {
+      "claim": { "type": "string", "minLength": 1, "maxLength": 2000 },
+      "citations": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "items": {
+          "description": "A span reference with an optional verbatim quote.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["span_id"],
+              "properties": {
+                "span_id": { "type": "string", "format": "uuid" },
+                "quote": { "type": "string", "minLength": 1, "maxLength": 1000 }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["document_version_id", "start_char", "end_char"],
+              "properties": {
+                "document_version_id": { "type": "string", "format": "uuid" },
+                "start_char": { "type": "integer", "minimum": 0 },
+                "end_char": { "type": "integer", "minimum": 0 },
+                "quote": { "type": "string", "minLength": 1, "maxLength": 1000 }
+              }
+            }
+          ]
+        }
+      },
+      "numeric": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value", "unit", "scale", "period"],
+        "properties": {
+          "concept": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^-?(?:0*(?=[1-9][0-9]*(?:\\.[0-9]+)?$)(?:[0-9]\\.?){1,34}|0+(?:\\.(?=[0-9])0*(?:[1-9][0-9]{0,33})?)?)$",
+            "description": "Finite decimal string without exponent, at most 34 significant digits (the engine's Decimal precision)."
+          },
+          "unit": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "scale": {
+            "type": "integer",
+            "enum": [0, 3, 6, 9],
+            "description": "Base-ten exponent applied to value: one of NUMERIC_SCALE_EXPONENTS in fel_retrieval.generation."
+          },
+          "period": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:/[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))?$",
+            "description": "Period key: YYYY-MM-DD for an instant, or YYYY-MM-DD/YYYY-MM-DD (start/end, as XBRL reports them) for a duration. Copy it from a fact's period_key. It is compared exactly with the period key of the fact behind the cited span. A date that is not on the calendar, or an end before its start, returns invalid_input."
+          }
+        }
+      },
+      "as_of": {
+        "description": "Point-in-time cutoff (design contract §6.1). An ISO-8601 instant with an explicit offset, or a date meaning 00:00 America/New_York on that date. Naive datetimes are rejected. The server converts to UTC before enforcing both bounds: 1994-01-01T00:00:00Z through the request time, inclusive. Omitted means the request time. The instant used is echoed as evidence_context.effective_as_of.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})|1993-12-31T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?-[0-9]{2}:[0-9]{2})$"
+          },
+          {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(199[4-9]|[2-9][0-9]{3})-[0-9]{2}-[0-9]{2}$"
+          }
+        ]
+      },
+      "timestamp_mode": {
+        "type": "string",
+        "enum": ["strict", "approximate"],
+        "default": "strict",
+        "description": "strict (the default and the only hosted mode) shows a document only when its verified public_at (the instant it became public) is at or before the cutoff. approximate is self-hosted only and carries no temporal guarantee (design contract §6.2)."
+      },
+      "corpus_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Corpus version to read. Omitted resolves to the active version; an unknown, unpublished or retired pin returns pin_unavailable, never a fallback."
+      },
+      "verifier_version": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9][a-z0-9.-]*$",
+        "description": "Verifier version to use. Omitted resolves to deterministic-v1, never a latest verifier. An unavailable pin returns pin_unavailable, never a fallback."
+      }
+    }
+  },
+  "mcp-verify-claim-output": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://contracts.fel.dev/schemas/mcp-verify-claim-output/v1",
+    "x-fel-version": "1.0.0",
+    "title": "McpVerifyClaimOutput",
+    "description": "Output of verify_claim: the verification report. Every output carries evidence_context and coverage_note (design contract §7).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["evidence_context", "coverage_note", "report"],
+    "properties": {
+      "evidence_context": {
+        "allOf": [
+          { "$ref": "https://contracts.fel.dev/schemas/mcp-evidence-context/v1" },
+          {
+            "properties": {
+              "index_version_id": {
+                "type": "null",
+                "description": "This tool does not use an index. It stays null even if an index is published or rebuilt."
+              }
+            }
+          }
+        ]
+      },
+      "coverage_note": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "issuers", "forms", "date_range"],
+        "description": "What was searched: issuers, forms and date range under the visibility predicate. An empty result reads 'no matching evidence in the visible indexed corpus', never a claim that a company did not disclose something (design contract §7).",
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "issuers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "description": "Issuers in scope, as CIKs."
+          },
+          "forms": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "date_range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Earliest visible public_at in scope, or null when nothing is visible."
+              },
+              "to": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$",
+                "description": "Latest visible public_at in scope, never after effective_as_of; null when nothing is visible."
+              }
+            }
+          }
+        }
+      },
+      "report": { "$ref": "https://contracts.fel.dev/schemas/mcp-verification-report/v1" }
+    }
+  }
+}

@@ -21,6 +21,7 @@ COPY scripts/runtime/ scripts/runtime/
 COPY packages/providers/ packages/providers/
 COPY packages/ontology/ packages/ontology/
 COPY packages/retrieval/ packages/retrieval/
+COPY packages/mcp-server/ packages/mcp-server/
 COPY workers/ workers/
 COPY apps/api/ apps/api/
 

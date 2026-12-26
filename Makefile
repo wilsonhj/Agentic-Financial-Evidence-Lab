@@ -45,19 +45,19 @@ install-py: ## Create .venv and install the Python toolchain (interpreter from .
 
 format: ## Auto-format all sources
 	pnpm run format
-	$(PY)/black apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/ontology packages/calculation-engine scripts
+	$(PY)/black apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/mcp-server packages/ontology packages/calculation-engine scripts
 
 format-check: ## Verify formatting without writing
 	pnpm run format:check
-	$(PY)/black --check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/ontology packages/calculation-engine scripts
+	$(PY)/black --check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/mcp-server packages/ontology packages/calculation-engine scripts
 
 lint: ## Lint all sources
 	pnpm run lint
-	$(PY)/ruff check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/ontology packages/calculation-engine scripts
+	$(PY)/ruff check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/mcp-server packages/ontology packages/calculation-engine scripts
 
 typecheck: ## Run static type checks
 	pnpm run typecheck
-	$(PY)/mypy apps/api/app workers/src evals/graders packages/providers/fel_providers packages/retrieval/fel_retrieval packages/retrieval-evals/fel_retrieval_evals packages/ontology/fel_ontology packages/calculation-engine/fel_calculation_engine scripts/db
+	$(PY)/mypy apps/api/app workers/src evals/graders packages/providers/fel_providers packages/retrieval/fel_retrieval packages/retrieval-evals/fel_retrieval_evals packages/mcp-server/fel_mcp packages/ontology/fel_ontology packages/calculation-engine/fel_calculation_engine scripts/db
 
 test: test-js test-py ## Run all unit tests
 
@@ -78,7 +78,7 @@ db-check: ## Fail if migrations are pending or an applied file changed
 	$(PY)/python scripts/db/migrate.py --check
 
 security: ## Run static + dependency security scans
-	$(PY)/bandit -q -r apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/ontology packages/calculation-engine scripts -c pyproject.toml
+	$(PY)/bandit -q -r apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/mcp-server packages/ontology packages/calculation-engine scripts -c pyproject.toml
 	$(PY)/pip-audit -r requirements-dev.txt
 	node scripts/audit-bulk.mjs
 

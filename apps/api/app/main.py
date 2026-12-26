@@ -9,15 +9,17 @@ are delivered by their milestone packages against the frozen contracts.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import HTTPException, RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.routing import Route
 
 from app import __version__
+from app.config import settings
 from app.corpus import router as corpus_router
 from app.db import close_pools, open_pool
 from app.extraction import router as extraction_router
@@ -44,7 +46,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Own the database connection pool for the process's lifetime (#191)."""
     open_pool()
     try:
-        yield
+        async with AsyncExitStack() as stack:
+            if mcp_app is not None:
+                await stack.enter_async_context(mcp_app.router.lifespan_context(mcp_app))
+            yield
     finally:
         close_pools()
 
@@ -58,6 +63,15 @@ app.include_router(corpus_router)
 app.include_router(reader_router)
 app.include_router(retrieval_router)
 app.include_router(extraction_router)
+
+mcp_app = None
+if settings().mcp_enabled:
+    from fel_mcp.runtime import http_app
+
+    mcp_app = http_app()
+    # Mount alone redirects a POST to /mcp/. Serve the canonical endpoint directly.
+    app.router.routes.append(Route("/mcp", endpoint=mcp_app))
+    app.mount("/mcp", mcp_app)
 
 
 def _envelope(
