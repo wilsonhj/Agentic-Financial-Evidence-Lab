@@ -22,7 +22,8 @@ Facts are ranked by one score, which is a sum:
   question names it, or minus one when it does not. A consolidated amount
   therefore precedes its segments unless the question names a segment. The
   first word alone of an issuer's own member does not name it, because it is
-  often the brand. The standard “operating segments” member costs only 0.1
+  often the brand; nor do two words that begin three or more of its members.
+  The issuer's name itself is not available to this query. The standard “operating segments” member costs only 0.1
   beside another dimension, where filers add it to a named segment;
 - one point when the literal cell text matches or an exact date or ISO
   `start/end` pair matches;

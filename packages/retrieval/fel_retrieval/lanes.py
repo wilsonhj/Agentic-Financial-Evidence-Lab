@@ -292,6 +292,8 @@ def facts_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
         return []
     clauses, params = _filter_clauses(query, kind="fact")
     sql = ranked_facts_sql(_PROVENANCE_COLUMNS, " AND ".join(clauses))
+    # Compiling this long statement takes about a second, several times its run time.
+    conn.execute("SET jit = off")
     return _ranked_hits(conn, LANE_FACTS, sql, [*astuple(inputs), *params, query.top_k])
 
 

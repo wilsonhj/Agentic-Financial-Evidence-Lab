@@ -74,6 +74,7 @@ _WEEK_WORDS = {"thirteen": 13, "twenty six": 26, "thirty nine": 39, "fifty two":
 _ANNUAL = re.compile(
     r"\b(?:annual(?:ly)?|years?[ -]end(?:ed|ing)?|full[ -]year|fiscal year)\b", re.IGNORECASE
 )
+_CAMEL = re.compile(r"([a-z])(?=[A-Z][a-z])")
 _DAYS = {"three": 91, "3": 91, "six": 182, "6": 182, "nine": 273, "9": 273}
 _ORDINALS = ("first", "second", "third", "fourth")
 # Words about the period or the document, never about the metric.
@@ -199,8 +200,11 @@ def fact_inputs(text: str) -> FactInputs | None:
         days = [365]  # a year on its own asks for the whole year
 
     words = _NOT_METRIC.sub(" ", rest)
-    # Also accept a pasted XBRL name; keep "iPhone" whole as well.
-    split = re.sub(r"([a-z])(?=[A-Z][a-z])", r"\1 ", words)
+    # Also accept a pasted XBRL name. Two parts among other words are more often a
+    # company, and "GameStop" or "MetLife" must not ask for games or life insurance.
+    parts = 1 if len(words.split()) == 1 else 2
+    split = " ".join(w for w in words.split() if len(_CAMEL.findall(w)) >= parts)
+    split = _CAMEL.sub(r"\1 ", split)
     found_words = re.findall(r"\b[a-z]{2,99}[0-9]?\b", f"{words} {split}".lower())
     return FactInputs(
         literal=literal,
@@ -237,6 +241,12 @@ for _tag, _plain in (
 ):
     _CONCEPT = f"regexp_replace({_CONCEPT}, '{_tag}', '{_plain}')"
 _MEMBER = "regexp_replace(regexp_replace(axis.member, '^.*:', ''), 'Member$', '')"
+_OWN_MEMBER = "axis.member !~ '^(us-gaap|srt|country):'"
+_LEAD = "substring(split.name from '^\\S+ \\S+')"
+_BRAND = (
+    f"CASE WHEN {_LEAD} IN (SELECT lead FROM brands) THEN {_LEAD} "
+    "ELSE split_part(split.name, ' ', 1) END"
+)
 _WHOLE_MEMBER = f"CASE axis.member WHEN 'country:US' THEN 'UnitedStates' ELSE {_MEMBER} END"
 
 
@@ -272,6 +282,14 @@ WITH q AS MATERIALIZED (
         AND ff.source_span_id = ri.source_span_id
     CROSS JOIN q
     WHERE {where}
+), brands AS MATERIALIZED (
+    SELECT {_LEAD} AS lead
+    FROM (SELECT DISTINCT axis.member
+          FROM (SELECT DISTINCT dimensions FROM scope) d
+          CROSS JOIN LATERAL jsonb_each_text(d.dimensions) axis(name, member)
+          WHERE {_OWN_MEMBER}) axis
+    CROSS JOIN LATERAL (SELECT {_words(_MEMBER)} AS name) split
+    GROUP BY 1 HAVING count(*) >= 3
 ), named AS MATERIALIZED (
     SELECT n.concept, n.label, n.dimensions, m.hits,
            m.hits + m.hits::numeric / GREATEST(cardinality(m.words), 1)
@@ -295,15 +313,16 @@ WITH q AS MATERIALIZED (
                        AND (SELECT count(*) FROM jsonb_object_keys(n.dimensions)) > 1 THEN -0.1
                    WHEN s.said = '{{}}' THEN -1
                    -- The first word of an issuer's own member is often its brand:
-                   -- "Elastic revenue" does not ask for Elastic Cloud.
-                   WHEN s.said <@ t.first AND cardinality(t.words) > 1
-                       AND axis.member !~ '^(us-gaap|srt|country):' THEN -1
+                   -- "Elastic revenue" does not ask for Elastic Cloud. So are two
+                   -- words that begin several members, such as Berkshire Hathaway.
+                   WHEN s.said <@ t.brand AND cardinality(t.words) > 1
+                       AND {_OWN_MEMBER} THEN -1
                    ELSE cardinality(s.said)::numeric / cardinality(t.words)
                END), 0) AS fit
         FROM jsonb_each_text(n.dimensions) axis(name, member)
         CROSS JOIN LATERAL (SELECT {_words(_MEMBER)} AS name) split
         CROSS JOIN LATERAL (SELECT {_lexemes("split.name")} AS words,
-                                   {_lexemes("split_part(split.name, ' ', 1)")} AS first,
+                                   {_lexemes(_BRAND)} AS brand,
                                    {_lexemes(_WHOLE_MEMBER)} AS whole) t
         CROSS JOIN LATERAL (
             SELECT ARRAY(SELECT unnest(t.words) INTERSECT SELECT unnest(m.others)) AS said

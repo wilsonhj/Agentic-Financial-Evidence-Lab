@@ -472,6 +472,26 @@ def test_an_operating_segment_tag_does_not_hide_the_segment(pg_conn: Any) -> Non
     assert ask("Retail goodwill at December 31, 2025")[0] == "goodwill retail"
 
 
+def test_the_issuers_own_name_is_not_a_segment(pg_conn: Any) -> None:
+    def segment(member: str) -> dict[str, str]:
+        return {"us-gaap:StatementBusinessSegmentsAxis": f"ex:{member}Member"}
+
+    facts = [
+        (name, _REVENUE, "2025-01-01", "2025-12-31", segment(name) if name else {})
+        for name in (
+            "",
+            *("AcmeHoldingsEnergy", "AcmeHoldingsInsurance", "AcmeHoldingsFinance"),
+            *("ProfessionalServicesAndOther", "VideoGames"),
+        )
+    ]
+    ask = _search(pg_conn, {"2026-02-15": facts})
+    assert ask("Acme Holdings revenue in 2025")[0] == ""
+    assert ask("Acme Holdings Energy revenue in 2025")[0] == "AcmeHoldingsEnergy"
+    assert ask("Professional services revenue in 2025")[0] == "ProfessionalServicesAndOther"
+    assert ask("GameStop revenue in 2025")[0] == ""
+    assert ask("Video games revenue in 2025")[0] == "VideoGames"
+
+
 def test_compared_quarters_keep_their_own_year(pg_conn: Any) -> None:
     facts = [
         ("Q1 2023", _REVENUE, "2023-01-01", "2023-03-31", {}),
