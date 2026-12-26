@@ -28,8 +28,10 @@ Facts are ranked by one score, which is a sum:
 
 **Dates are hints, never filters.** “Due 2030” names an instrument, “filed
 February 15, 2025” a filing, “2020 to 2024” and “since 2021” every year in the
-range, and “December 31, 2024 and 2023” both dates. A year alone favors the
-full year. An impossible date such as February 31 returns nothing. Use
+range, and “December 31, 2024 and 2023” both dates. “January 1 to June 30,
+2024” with full dates also asks for that length. A quarter keeps the year named
+beside it, so “Q1 2024 vs Q3 2023” does not favor Q3 2024. A year alone favors
+the full year. An impossible date such as February 31 returns nothing. Use
 `LaneQuery.periods` to filter.
 
 The fiscal year and quarter numbers come from the month in which the issuer's
@@ -62,7 +64,10 @@ ranks. Answer context prefers a fact over a table row and a table row over
 a passage for the same versioned span. Distinct fact IDs sharing a printed
 number retain separate slots, since their periods or dimensions can differ.
 Only redundant representations are marked `duplicate_source_span`; a distinct
-fact outside the budget is marked `beyond_context_budget`. The original cell,
+fact outside the budget is marked `beyond_context_budget`. Fused ranks decide
+where facts stand among passages and tables; the facts lane's own order then
+decides which fact takes each of those places, because every other lane sees a
+fact only as a bare number. The trace keeps the fused ranks. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.
 

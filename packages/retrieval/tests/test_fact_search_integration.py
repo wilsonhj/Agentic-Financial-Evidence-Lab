@@ -5,24 +5,28 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 import pytest
 
-from fel_providers import MockEmbeddingProvider
+from fel_providers import MockEmbeddingProvider, MockStructuredLLMProvider
 from fel_retrieval import (
     LaneQuery,
     build_index,
     content_sha256,
+    dense_lane,
     facts_lane,
     fuse,
     lexical_lane,
     make_index_version_spec,
     publish_index_version,
 )
+from fel_retrieval.generation import ContextItem, StructuredClaimGenerator
 
 _CUTOFF = datetime(2025, 3, 1, tzinfo=UTC)
+_DAY = timedelta(days=1)
 _SEGMENT = {"us-gaap:StatementBusinessSegmentsAxis": "ex:NorthAmericaMember"}
 _CELLS = [
     ("1,009", "us-gaap:Goodwill", None, None, "2024-10-31", {}),
@@ -302,8 +306,10 @@ _FILINGS = {
 }
 
 
-def _search(conn: Any, filings: dict[str, Any], as_of: str = "2026-06-01") -> Any:
-    """Index ``filings`` ({published: facts}); return question -> ranked fact names."""
+def _publish(
+    conn: Any, filings: dict[str, Any], as_of: str = "2026-06-01"
+) -> tuple[LaneQuery, dict[str, str]]:
+    """Index ``filings`` ({published: facts}); return a base query and fact names."""
     corpus, issuer = _id(), _id()
     conn.execute(
         "INSERT INTO corpus_versions (id, label, status) VALUES (%s, %s, 'draft')",
@@ -329,6 +335,12 @@ def _search(conn: Any, filings: dict[str, Any], as_of: str = "2026-06-01") -> An
         entity_id=issuer,
         corpus_version_id=corpus,
     )
+    return base, names
+
+
+def _search(conn: Any, filings: dict[str, Any], as_of: str = "2026-06-01") -> Any:
+    """Index ``filings``; return question -> ranked fact names."""
+    base, names = _publish(conn, filings, as_of)
     return lambda question: [
         names[str(h.financial_fact_id)]
         for h in facts_lane(conn, replace(base, query_text=question))
@@ -355,6 +367,10 @@ def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None
         "Revenue for the three months ended June 30, 2024": ["revenue 2024 Q2"],
         "Revenue for the six months ended June 30, 2024": ["revenue 2024 6M"],
         "Revenue for the nine months ended September 30, 2024": ["revenue 2024 9M"],
+        "Revenue from January 1, 2024 to June 30, 2024": ["revenue 2024 6M"],
+        "Revenue between January 1, 2024 and September 30, 2024": ["revenue 2024 9M"],
+        "Revenue from 2024-01-01 to 2024-06-30": ["revenue 2024 6M"],
+        "Revenue from April 1, 2024 to June 30, 2024": ["revenue 2024 Q2"],
         # The consolidated amount, unless the question names a segment.
         "EMEA revenue in 2024": ["EMEA 2024"],
         "How much was iPhone revenue in 2024?": ["iPhone 2024"],
@@ -384,6 +400,95 @@ def test_quarter_numbers_follow_the_reported_fiscal_year(pg_conn: Any) -> None:
     assert ask("Q1 revenue") == ask("Q3 revenue") == ["Q4", "Q3", "Q2", "Q1"]
 
 
+@pytest.mark.parametrize(
+    "starts,fiscal_2024",
+    [
+        # 52/53 weeks to the Saturday nearest January 31: named by its first year.
+        (("2023-01-29", "2024-02-04", "2025-02-02", "2026-02-01"), [1, 0]),
+        # To January 31, or to the last Sunday in January: named by its last year.
+        (("2023-02-01", "2024-02-01", "2025-02-01", "2026-02-01"), [0, 1]),
+        (("2023-01-30", "2024-01-29", "2025-01-27", "2026-01-26"), [0, 1]),
+    ],
+)
+def test_a_year_that_ends_in_january_can_have_two_names(
+    pg_conn: Any, starts: tuple[str, ...], fiscal_2024: list[int]
+) -> None:
+    facts = []
+    for number, (start, following) in enumerate(pairwise(map(date.fromisoformat, starts))):
+        quarter, end = start + timedelta(days=182), start + timedelta(days=272)
+        facts.append((f"year {number}", _REVENUE, str(start), str(following - _DAY), {}))
+        facts.append((f"Q3 {number}", _REVENUE, str(quarter), str(end), {}))
+    ask = _search(pg_conn, {"2026-03-15": facts})
+    # The more likely reading comes first and the other one follows at once.
+    assert ask("Net sales in fiscal 2024")[:2] == [f"year {n}" for n in fiscal_2024]
+    assert ask("Third-quarter fiscal 2024 net sales")[:2] == [f"Q3 {n}" for n in fiscal_2024]
+
+
+def test_an_operating_segment_tag_does_not_hide_the_segment(pg_conn: Any) -> None:
+    axis, items = "us-gaap:StatementBusinessSegmentsAxis", "srt:ConsolidationItemsAxis"
+    retail, operating = {axis: "ex:RetailMember"}, {items: "us-gaap:OperatingSegmentsMember"}
+    eliminated = {items: "us-gaap:IntersegmentEliminationMember"}
+    year = (_REVENUE, "2025-01-01", "2025-12-31")
+    facts = [
+        ("total", *year, {}),
+        ("all segments", *year, operating),
+        ("retail", *year, retail | operating),
+        ("retail eliminated", *year, retail | eliminated),
+        ("goodwill", "us-gaap:Goodwill", None, "2025-12-31", {}),
+        ("goodwill segments", "us-gaap:Goodwill", None, "2025-12-31", operating),
+        ("goodwill retail", "us-gaap:Goodwill", None, "2025-12-31", retail | operating),
+    ]
+    ask = _search(pg_conn, {"2026-02-15": facts})
+    assert ask("Retail revenue in 2025")[0] == "retail"
+    assert ask("Revenue in 2025")[0] == "total"
+    assert ask("Goodwill at December 31, 2025")[0] == "goodwill"
+    assert ask("Retail goodwill at December 31, 2025")[0] == "goodwill retail"
+
+
+def test_compared_quarters_keep_their_own_year(pg_conn: Any) -> None:
+    facts = [
+        ("Q1 2023", _REVENUE, "2023-01-01", "2023-03-31", {}),
+        ("Q3 2023", _REVENUE, "2023-07-01", "2023-09-30", {}),
+        ("FY 2023", _REVENUE, "2023-01-01", "2023-12-31", {}),
+        ("Q1 2024", _REVENUE, "2024-01-01", "2024-03-31", {}),
+        ("Q3 2024", _REVENUE, "2024-07-01", "2024-09-30", {}),
+    ]
+    ask = _search(pg_conn, {"2025-02-15": facts})
+    assert ask("Compare Q1 2024 vs Q3 2023 revenue")[:2] == ["Q1 2024", "Q3 2023"]
+    assert ask("Compare Q1 2023 vs Q3 2024 revenue")[:2] == ["Q3 2024", "Q1 2023"]
+
+
+def _answer(conn: Any, query: LaneQuery) -> list[str]:
+    """Cells cited by the claims generated from all four lanes, in order."""
+    [vector] = MockEmbeddingProvider(512).embed([query.query_text])
+    query = replace(query, query_vector=vector)
+    lanes = {"dense": dense_lane, "lexical": lexical_lane, "facts": facts_lane}
+    fused = fuse({name: lane(conn, query) for name, lane in lanes.items()}, fused_top_k=100)
+    by_id = {c.item_id: c for c in fused.candidates}
+    context = []
+    for item_id in fused.context_ids(10):
+        hit = by_id[item_id]
+        [text] = conn.execute(
+            "SELECT content FROM retrieval_items WHERE id = %s", (item_id,)
+        ).fetchone()
+        context.append(
+            ContextItem(item_id, hit.kind, text, hit.source_span_id, hit.document_version_id)
+        )
+    result = StructuredClaimGenerator(MockStructuredLLMProvider()).generate(
+        query.query_text, context, as_of=query.as_of.isoformat()
+    )
+    return [citation.quote for claim in result.claims for citation in claim.citations]
+
+
+def test_other_lanes_do_not_reorder_facts_in_the_answer(
+    pg_conn: Any, index: tuple[LaneQuery, dict[str, str]]
+) -> None:
+    base, _ = index
+    # To the dense lane both amounts are bare numbers, and it prefers the total here.
+    question = "Example's North America goodwill balance at 2024-10-31?"
+    assert _answer(pg_conn, replace(base, query_text=question))[0] == "3,120"
+
+
 def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any) -> None:
     def goodwill(name: str) -> tuple[Any, ...]:
         return (name, "us-gaap:Goodwill", None, "2024-12-31", {})
@@ -392,12 +497,19 @@ def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any) -> None:
         "2025-02-15": [goodwill("original"), *(goodwill(f"rounded {i}") for i in range(5))],
         "2025-03-15": [goodwill("restated")],
     }
-    for as_of, first in (("2025-04-01", "restated"), ("2025-03-01", "original")):
-        ask = _search(pg_conn, filings, as_of)
+    question = "Goodwill at December 31, 2024"
+    for as_of, first, cell in (
+        ("2025-04-01", "restated", "1007"),
+        ("2025-03-01", "original", "1001"),
+    ):
+        base, names = _publish(pg_conn, filings, as_of)
         pg_conn.execute(
             "UPDATE financial_facts r SET duplicate_of = c.id FROM financial_facts c "
             "WHERE c.document_version_id = r.document_version_id AND c.value = '1001' "
             "AND r.value BETWEEN '1002' AND '1006'"
         )
-        assert ask("Goodwill at December 31, 2024")[0] == first
-    assert "restated" not in ask("Goodwill at December 31, 2024")
+        query = replace(base, query_text=question)
+        found = [names[str(h.financial_fact_id)] for h in facts_lane(pg_conn, query)]
+        assert found[0] == first
+        assert _answer(pg_conn, query)[0] == cell
+    assert "restated" not in found

@@ -13,40 +13,47 @@ from datetime import date
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 _MAX_YEAR = 2099
 
-# Short forms with no word that an XBRL name could share.
-_SHORT_FORMS = (
+# The parser first makes every run of white space one space. Patterns must match
+# single spaces: two adjacent repetitions of one character backtrack for seconds.
+_SHORT_FORMS = (  # no word of these could match an XBRL name
     (re.compile(r"\bEPS\b", re.IGNORECASE), "earnings per share"),
-    (re.compile(r"\bR\s?&\s?D\b", re.IGNORECASE), "research and development"),
-    (re.compile(r"\bSG\s?&\s?A\b", re.IGNORECASE), "selling general and administrative"),
+    (re.compile(r"\bR ?& ?D\b", re.IGNORECASE), "research and development"),
+    (re.compile(r"\bSG ?& ?A\b", re.IGNORECASE), "selling general and administrative"),
+    (re.compile(r"\bnet sales\b", re.IGNORECASE), "revenue"),
     # "us" is an English stop word, so the country needs a word of its own.
-    (re.compile(r"\bUnited States\b|\bU\.S\.(?!\w)|\bUS\b(?!\s+GAAP)"), "UnitedStates"),
+    (re.compile(r"\bUnited States\b|\bU\.S\.(?!\w)|\bUS\b(?! GAAP)"), "UnitedStates"),
     # "Class B" is one name: neither letter would survive on its own.
-    (re.compile(r"\b(class|level|series)\s+([a-z0-9])\b", re.IGNORECASE), r"\1\2"),
+    (re.compile(r"\b(class|level|series) ([a-z0-9])\b", re.IGNORECASE), r"\1\2"),
     # "FY24" and "Q3'24".
     (
-        re.compile(r"\b(fy|fiscal(?: year)?|q[1-4])\s*['’‘‐‑–-]?\s*(\d{2})(?![\w-])", re.I),
+        re.compile(r"\b(fy|fiscal(?: year)?|q[1-4]) ?['’‘‐‑–-]? ?(\d{2})(?![\w-])", re.I),
         r"\1 20\2",
     ),
 )
 _DATE = re.compile(
     r"\b(?:(\d{4}-\d{2}-\d{2})(?:/(\d{4}-\d{2}-\d{2}))?|"
-    r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
-    r"(\d{1,2}),?\s+(\d{4}))\b"
-    r"((?:(?:\s*(?:,|and|&|or|vs\.?|versus|with))+\s*(?:19|20)\d{2}\b(?!-))*)",
+    r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? "
+    r"(\d{1,2}),? (\d{4}))\b"
+    r"((?:(?: ?(?:,|and|&|or|vs\.?|versus|with))+ ?(?:19|20)\d{2}\b(?!-))*)",
     re.IGNORECASE,
 )
-_Y = r"(?:fy\s*['’‘‐‑–-]?\s*|fiscal\s+(?:year\s+)?)?((?:19|20)\d{2})"
-_RANGE = re.compile(rf"\b{_Y}\s*(?:to|through|thru|until|and|[-‐‑–—])\s*{_Y}\b", re.IGNORECASE)
-_SPANNING = re.compile(r"\b(?:from|between)\s+$", re.IGNORECASE)
-_SINCE = re.compile(rf"\bsince\s+{_Y}\b", re.IGNORECASE)
+_TO = r"(?:to|through|thru|until|[-‐‑–—])"
+_DATE_RANGE = re.compile(rf" ?(?:{_TO}|(and)) ?", re.IGNORECASE)
+_Y = r"(?:fy ?['’‘‐‑–-]? ?|fiscal (?:year )?)?((?:19|20)\d{2})"
+_RANGE = re.compile(rf"\b{_Y} ?(?:{_TO}|(and)) ?{_Y}\b", re.IGNORECASE)
+_SPANNING = re.compile(r"\b(?:from|between) $", re.IGNORECASE)
+_SINCE = re.compile(rf"\bsince {_Y}\b", re.IGNORECASE)
 _YEAR = re.compile(r"\b(?:fy|q[1-4])?((?:19|20)\d{2})\b", re.IGNORECASE)
-_DUE = re.compile(r"\bdue\s+(?:in\s+)?((?:19|20)\d{2})\b", re.IGNORECASE)
-_FILED = re.compile(r"\bfil(?:ed|ing)(?:\s+(?:date|dated|on|of|in))*\s*$", re.IGNORECASE)
-_FILED_YEAR = re.compile(r"\bfiled\s+in\s+((?:19|20)\d{2})\b", re.IGNORECASE)
+_DUE = re.compile(r"\bdue (?:in )?((?:19|20)\d{2})\b", re.IGNORECASE)
+_FILED = re.compile(r"\bfil(?:ed|ing)(?: (?:date|dated|on|of|in)){0,3} ?$", re.IGNORECASE)
+_FILED_YEAR = re.compile(r"\bfiled in ((?:19|20)\d{2})\b", re.IGNORECASE)
 
 _FISCAL = re.compile(r"\bfy(?=\b|\d)|\bfiscal\b", re.IGNORECASE)
-_QUARTER_NUMBER = re.compile(
-    r"\bq([1-4])(?=\b|\d{4})|\b(first|second|third|fourth) quarter\b", re.I
+_Q = r"(?:q([1-4])|(first|second|third|fourth)[ -]quarter)"
+_QUARTER_NUMBER = re.compile(rf"\b{_Q}(?=\b|\d{{4}})", re.IGNORECASE)
+# A quarter beside its own year: "Q1 2024", "third quarter of fiscal 2025", "2024 Q1".
+_QUARTER_YEAR = re.compile(
+    rf"\b(?:{_Q},? ?(?:(?:of|in|for) )?(?:the )?{_Y}|{_Y}[ -]?{_Q})\b", re.IGNORECASE
 )
 _QUARTER = re.compile(r"\bquarter(?:s|ly)?\b", re.IGNORECASE)
 _LENGTH = re.compile(
@@ -54,6 +61,9 @@ _LENGTH = re.compile(
     r"(?=(?:and (?:three|six|nine|twelve|3|6|9|12)[ -])?months?\b)",
     re.IGNORECASE,
 )
+_W = r"(?:\d{1,2}|thirteen|twenty[ -]six|thirty[ -]nine|fifty[ -](?:two|three))"
+_WEEKS = re.compile(rf"\b({_W})[ -](?=(?:and {_W}[ -])?weeks?\b)", re.IGNORECASE)
+_WEEK_WORDS = {"thirteen": 13, "twenty six": 26, "thirty nine": 39, "fifty two": 52}
 _ANNUAL = re.compile(
     r"\b(?:annual(?:ly)?|years?[ -]end(?:ed|ing)?|full[ -]year|fiscal year)\b", re.IGNORECASE
 )
@@ -61,9 +71,10 @@ _DAYS = {"three": 91, "3": 91, "six": 182, "6": 182, "nine": 273, "9": 273}
 _ORDINALS = ("first", "second", "third", "fourth")
 # Words about the period or the document, never about the metric.
 _NOT_METRIC = re.compile(
-    r"\b(?:fy|q[1-4]|(?:first|second|third|fourth)(?= quarter)|quarter(?:s|ly)?|fiscal|"
+    r"\b(?:fy|q[1-4]|(?:first|second|third|fourth)(?=[ -]quarter)|quarter(?:s|ly)?|fiscal|"
     r"annual(?:ly)?|years?[ -]end(?:ed|ing)?|years?|"
-    r"(?:three|six|nine|twelve)(?=[ -](?:and \w+[ -])?months?)|months?|ended|ending|"
+    r"(?:three|six|nine|twelve)(?=[ -](?:and \w+[ -])?months?)|months?|"
+    rf"{_W}(?=[ -](?:and {_W}[ -])?weeks?)|weeks?|ended|ending|"
     r"balance sheet|income statement|cash flow statement|filed|filing|reported?|company)\b",
     re.IGNORECASE,
 )
@@ -78,9 +89,13 @@ class FactInputs:
     periods: list[str]  # "YYYY-MM-DD" or "YYYY-MM-DD/YYYY-MM-DD"
     years: list[int]
     fiscal: bool
-    quarters: list[int]
+    quarters: list[str]  # "2024Q1", or "Q1" when no year is named
     days: list[int]
     filed: list[str]  # "YYYY-MM-DD" or "YYYY"
+
+
+def _quarter(number: str, word: str) -> int:
+    return int(number) if number else _ORDINALS.index(word.lower()) + 1
 
 
 def fact_inputs(text: str) -> FactInputs | None:
@@ -91,12 +106,15 @@ def fact_inputs(text: str) -> FactInputs | None:
     """
     text = text[:4000].replace("\x00", " ")
     literal = text if len(text) <= 512 else ""
+    text = " ".join(text.split())
     for pattern, replacement in _SHORT_FORMS:
         text = pattern.sub(replacement, text)
 
     periods: list[str] = []
     filed: list[str] = []
     years: list[int] = []
+    days: list[int] = []
+    previous: tuple[re.Match[str], date] | None = None
     try:
         for found in _DATE.finditer(text):
             iso, interval_end, month, day, year, more = found.groups()
@@ -108,9 +126,20 @@ def fact_inputs(text: str) -> FactInputs | None:
             else:
                 first = date(int(year), _MONTHS.index(month.lower()) + 1, int(day))
                 key = first.isoformat()
-            if _FILED.search(text[: found.start()]):
+            if _FILED.search(text[max(0, found.start() - 40) : found.start()]):
                 filed.append(key)
                 continue
+            if previous and first > previous[1]:
+                before, start = previous
+                joined = _DATE_RANGE.fullmatch(text, before.end(), found.start())
+                opened = _SPANNING.search(text[max(0, before.start() - 10) : before.start()])
+                if joined and (opened or not joined[1]):
+                    # "January 1 to June 30" asks for that length, not for the
+                    # quarter that ends on the same day.
+                    length = (first - start).days + 1
+                    days.append(length if length <= 380 else 365)
+                    years.extend(range(start.year, first.year))
+            previous = (found, first)
             periods.append(key)
             years.append(int(key[-10:-6]))
             # "December 31, 2024 and 2023" names the same day in both years.
@@ -130,19 +159,29 @@ def fact_inputs(text: str) -> FactInputs | None:
     named = re.search("[a-zA-Z]{2}", rest) is not None
     if named:
         for found in _RANGE.finditer(rest):
-            start, end = int(found[1]), int(found[2])
-            joined = re.search(r"\band\b", found[0], re.IGNORECASE)
-            if not joined or _SPANNING.search(rest[: found.start()]):
-                years.extend(range(start, end + 1))
+            opened = _SPANNING.search(rest[max(0, found.start() - 10) : found.start()])
+            if opened or not found[2]:
+                years.extend(range(int(found[1]), int(found[3]) + 1))
         for since in _SINCE.findall(rest):
             years.extend(range(int(since), _MAX_YEAR + 1))
         years.extend(int(year) for year in _YEAR.findall(rest))
 
-    quarters = [
-        int(number) if number else _ORDINALS.index(word.lower()) + 1
-        for number, word in _QUARTER_NUMBER.findall(rest)
-    ]
-    days = [_DAYS.get(length.lower(), 365) for length in _LENGTH.findall(rest)]
+    numbers = {_quarter(*found) for found in _QUARTER_NUMBER.findall(rest)}
+    pairs = {
+        (int(after or before), _quarter(q or r, word or name))
+        for q, word, after, before, r, name in _QUARTER_YEAR.findall(rest)
+    }
+    # "Q1 and Q3 2024" and "Q1 2024 vs 2023": what stands alone goes with every other.
+    paired_years = {year for year, _ in pairs}
+    paired_numbers = {number for _, number in pairs}
+    pairs |= {(y, n) for y in years for n in numbers if y not in paired_years}
+    pairs |= {(y, n) for y in years for n in numbers if n not in paired_numbers}
+    quarters = [f"{y}Q{n}" for y, n in sorted(pairs)] or [f"Q{n}" for n in sorted(numbers)]
+    if not days:
+        days = [_DAYS.get(length.lower(), 365) for length in _LENGTH.findall(rest)]
+        for weeks in _WEEKS.findall(rest):
+            number = weeks.lower().replace("-", " ")
+            days.append(7 * (int(number) if number.isdigit() else _WEEK_WORDS.get(number, 53)))
     if not days and (quarters or _QUARTER.search(rest)):
         days = [91]
     elif not days and (_ANNUAL.search(rest) or _FISCAL.search(rest) or (years and not periods)):
@@ -158,7 +197,7 @@ def fact_inputs(text: str) -> FactInputs | None:
         periods=list(dict.fromkeys(periods)),
         years=sorted(set(years)),
         fiscal=bool(quarters or _FISCAL.search(rest)),
-        quarters=sorted(set(quarters)),
+        quarters=quarters,
         days=sorted(set(days)),
         filed=filed,
     )
@@ -177,10 +216,10 @@ def _lexemes(text: str) -> str:
     return f"tsvector_to_array(to_tsvector('english', {text}))"
 
 
-# Four standard tags hide the plain name that filers print beside the number.
+# Some standard tags hide the plain name that filers print beside the number.
 _CONCEPT = "regexp_replace(n.concept, '^.*:', '')"
 for _tag, _plain in (
-    ("^RevenueFromContractWithCustomer(In|Ex)cludingAssessedTax$", "Revenue"),
+    ("^(RevenueFromContractWithCustomer(In|Ex)cludingAssessedTax|SalesRevenueNet)$", "Revenue"),
     ("^CostOfGoodsAndServicesSold$", "CostOfRevenue"),
     ("^ContractWithCustomerLiability", "DeferredRevenue"),
     ("AtCarryingValue$", ""),
@@ -203,7 +242,7 @@ WITH q AS MATERIALIZED (
     SELECT plainto_tsquery('english', %s) AS query,
            tsvector_to_array(to_tsvector('english', %s)) AS terms,
            %s::text[] AS periods, %s::int[] AS years, %s::bool AS fiscal,
-           %s::int[] AS quarters, %s::int[] AS days, %s::text[] AS filed
+           %s::text[] AS quarters, %s::int[] AS days, %s::text[] AS filed
 ), scope AS MATERIALIZED (
     SELECT {", ".join(columns)}, ri.entity_id,
            ff.concept, ff.label, ff.dimensions, ff.unit, ff.period_start,
@@ -237,6 +276,10 @@ WITH q AS MATERIALIZED (
     CROSS JOIN LATERAL (
         SELECT COALESCE(sum(CASE
                    WHEN t.whole && m.others THEN 1
+                   -- Filers often add this to a segment's own axis, where it says
+                   -- nothing new. Alone it is a sum before eliminations.
+                   WHEN axis.member = 'us-gaap:OperatingSegmentsMember'
+                       AND (SELECT count(*) FROM jsonb_object_keys(n.dimensions)) > 1 THEN -0.1
                    WHEN s.said = '{{}}' THEN -1
                    -- The first word of an issuer's own member is often its brand:
                    -- "Elastic revenue" does not ask for Elastic Cloud.
@@ -256,8 +299,15 @@ WITH q AS MATERIALIZED (
 ), fiscal AS MATERIALIZED (
     -- The month in which most of an issuer's reported full years end. Moving an
     -- end date back 15 days puts 52/53-week year ends in the usual month.
-    SELECT entity_id, mode() WITHIN GROUP (ORDER BY extract(month FROM ends - 15)) AS month
-    FROM scope WHERE length BETWEEN 350 AND 380 GROUP BY entity_id
+    -- A year that starts on Sunday or Monday, February 2 to 4, follows the retail
+    -- calendar, and retailers name it by its first year: the one ended
+    -- 2026-01-31 is fiscal 2025. Other issuers name a year by its last.
+    SELECT entity_id,
+           mode() WITHIN GROUP (ORDER BY extract(month FROM ends - 15))
+               FILTER (WHERE length >= 350) AS month,
+           avg((to_char(period_start, 'MMDD') BETWEEN '0202' AND '0204'
+                AND extract(isodow FROM period_start) IN (7, 1))::int) > 0.05 AS retail
+    FROM scope WHERE length BETWEEN 77 AND 380 GROUP BY entity_id
 ), matched AS MATERIALIZED (
     SELECT s.*, n.fit
     FROM scope s
@@ -269,8 +319,11 @@ WITH q AS MATERIALIZED (
         + CASE WHEN p.ends = ANY(q.periods) OR p.starts || '/' || p.ends = ANY(q.periods)
                THEN 1 ELSE 0 END
         + CASE WHEN CASE WHEN q.fiscal THEN COALESCE(p.fiscal_year, p.year) ELSE p.year END
-               = ANY(q.years) THEN 0.5 ELSE 0 END
-        + CASE WHEN p.quarter = ANY(q.quarters) THEN 0.5 ELSE 0 END
+               = ANY(q.years) THEN 0.5
+               WHEN q.fiscal AND p.other_year = ANY(q.years) THEN 0.25 ELSE 0 END
+        + CASE WHEN 'Q' || p.quarter = ANY(q.quarters)
+                    OR p.fiscal_year || 'Q' || p.quarter = ANY(q.quarters) THEN 0.5
+               WHEN p.other_year || 'Q' || p.quarter = ANY(q.quarters) THEN 0.25 ELSE 0 END
         + CASE WHEN EXISTS (SELECT 1 FROM unnest(q.days) x WHERE abs(s.length - x) <= 14)
                     OR s.length IS NULL AND 365 = ANY(q.days) AND p.quarter = 4
                THEN 0.5 ELSE 0 END
@@ -280,13 +333,18 @@ WITH q AS MATERIALIZED (
     CROSS JOIN q
     LEFT JOIN fiscal f ON f.entity_id = s.entity_id
     CROSS JOIN LATERAL (
+        SELECT extract(year FROM s.ends - 15)::int
+                   + (extract(month FROM s.ends - 15) > f.month)::int AS ending
+    ) y
+    CROSS JOIN LATERAL (
         SELECT to_char(s.period_start, 'YYYY-MM-DD') AS starts,
                to_char(s.ends, 'YYYY-MM-DD') AS ends,
                to_char(s.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS filed,
                extract(year FROM s.ends - 15)::int AS year,
-               extract(year FROM s.ends - 15)::int
-                   + (extract(month FROM s.ends - 15) > f.month)::int
-                   AS fiscal_year,
+               y.ending - (f.month = 1 AND f.retail)::int AS fiscal_year,
+               -- Only the filing's cover states the name, and it is not stored, so
+               -- the other reading of a year that ends in January comes second.
+               CASE WHEN f.month = 1 THEN y.ending - (NOT f.retail)::int END AS other_year,
                CASE (extract(month FROM s.ends - 15) - f.month + 12)::int %% 12
                    WHEN 0 THEN 4 WHEN 3 THEN 1 WHEN 6 THEN 2 WHEN 9 THEN 3 END AS quarter
     ) p

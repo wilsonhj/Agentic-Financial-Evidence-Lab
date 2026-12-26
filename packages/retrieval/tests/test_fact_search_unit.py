@@ -1,0 +1,102 @@
+"""Question parsing for the facts lane: period hints and bounded run time."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from fel_retrieval.fact_search import fact_inputs
+
+
+@pytest.mark.parametrize(
+    "question,quarters",
+    [
+        ("Compare Q1 2024 vs Q3 2023 revenue", ["2023Q3", "2024Q1"]),
+        ("Compare Q1 2023 vs Q3 2024 revenue", ["2023Q1", "2024Q3"]),
+        ("Revenue in 2024 Q1, 2023 Q3", ["2023Q3", "2024Q1"]),
+        ("Third quarter of fiscal 2025 revenue", ["2025Q3"]),
+        ("Q1 and Q3 2024 revenue", ["2024Q1", "2024Q3"]),
+        ("Q1 2024 vs 2023 revenue", ["2023Q1", "2024Q1"]),
+        ("In 2024, what was Q2 revenue?", ["2024Q2"]),
+        ("Q2 revenue", ["Q2"]),
+        ("First-quarter 2024 revenue", ["2024Q1"]),
+    ],
+)
+def test_each_quarter_keeps_its_own_year(question: str, quarters: list[str]) -> None:
+    inputs = fact_inputs(question)
+    assert inputs is not None and inputs.quarters == quarters
+
+
+@pytest.mark.parametrize(
+    "question,days,years",
+    [
+        ("Revenue from January 1, 2024 to June 30, 2024", [182], [2024]),
+        ("Revenue between 2024-01-01 and 2024-06-30", [182], [2024]),
+        ("Revenue 2024-01-01 through 2024-09-30", [274], [2024]),
+        ("Revenue from January 1, 2021 to December 31, 2023", [365], [2021, 2022, 2023]),
+        # Two dates that no word joins into a range.
+        ("Goodwill at June 30, 2024 and June 30, 2023", [], [2023, 2024]),
+        ("Goodwill at January 1, 2024 and June 30, 2024", [], [2024]),
+    ],
+)
+def test_a_date_range_asks_for_its_own_length(
+    question: str, days: list[int], years: list[int]
+) -> None:
+    inputs = fact_inputs(question)
+    assert inputs is not None and (inputs.days, inputs.years) == (days, years)
+
+
+@pytest.mark.parametrize(
+    "question,days",
+    [
+        ("Net sales for the 13 weeks ended November 1, 2025", [91]),
+        ("Net sales for the thirteen and thirty-nine weeks ended November 1, 2025", [91, 273]),
+        ("Net sales for the fifty-two weeks ended January 31, 2026", [364]),
+        ("Net sales, 12-week quarter", [84]),
+    ],
+)
+def test_weeks_name_a_length_and_never_a_metric(question: str, days: list[int]) -> None:
+    inputs = fact_inputs(question)
+    assert inputs is not None and inputs.days == days
+    assert inputs.terms.split()[0] == "revenue" and "week" not in inputs.terms
+
+
+_PIECES = [
+    *(" ", "\t\n", "'", "’", "-", "–", ",", "0", "2", "20", "2024", "2024 ", "a", "and ", ", and"),
+    *("and", " and", "fy", "FY ", "FY 2023 ", "FY '", "fiscal ", "fiscal year ", "q1", "Q1 "),
+    *("Q1 2024 ", "2024 Q1 ", "first quarter ", "filed ", "filed on ", "filed in 2024 "),
+    *("due ", "due in 2030 ", "since ", "since 1900 ", "from ", "between ", "1900 to 2099 "),
+    *("jan ", "January 1, 2024 ", "January 1, 2024 to ", "January 1, 2024 and ", "2024-01-01"),
+    *("2024-01-01/", "2024-01-01 to ", "three ", "three and six months ", "13 weeks ", "13 "),
+    *("fifty two ", "first-", "net sales "),
+    *("class ", "US ", "R & D"),
+    *("aB", "Aa", "vs. ", "&", "or ", "to ", "ended ", "Revenue "),
+]
+_ENDS = ["", "202X", "2023 to FY 202X", " January 1, 2024", " months", "!"]
+
+
+def test_the_longest_question_is_parsed_in_bounded_time() -> None:
+    gap = " " * 1988
+    slowest, slowest_question = 0.0, ""
+    questions = [f"Revenue FY{gap}2023 to FY{gap}202X"]
+    questions += [
+        start + (piece * 4000)[: 4000 - len(start) - len(end)] + end
+        for piece in _PIECES
+        for start in ("", "Revenue from FY 2023 ")
+        for end in _ENDS
+    ]
+    questions += [
+        f"Revenue {a * (1900 // len(a))}2023{b * (1900 // len(b))}202X"
+        for a in _PIECES
+        for b in _PIECES
+    ]
+    for question in questions:
+        start_time = time.process_time()
+        fact_inputs(question)
+        taken = time.process_time() - start_time
+        if taken > slowest:
+            slowest, slowest_question = taken, question
+    print(f"slowest {slowest * 1000:.1f} ms of {len(questions)}: {slowest_question[:60]!r}")
+    # Ordinary time is a few milliseconds; the margin is for a busy host.
+    assert slowest < 0.5, slowest_question[:200]
