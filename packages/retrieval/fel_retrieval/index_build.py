@@ -392,6 +392,7 @@ def hnsw_search(
 ) -> list[str]:
     """Approximate top-k item ids via the cosine HNSW index (``<=>``)."""
     conn.execute("SET hnsw.ef_search = 100")
+    conn.execute("SET hnsw.iterative_scan = relaxed_order")  # filtered query (ADR-0006)
     rows = conn.execute(
         "SELECT retrieval_item_id FROM retrieval_embeddings "
         "WHERE index_version_id = %s "
