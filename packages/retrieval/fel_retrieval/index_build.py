@@ -21,7 +21,7 @@ partial single-active unique index never sees two active rows.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -157,6 +157,17 @@ def _current_status(conn: DBConnection, spec: IndexVersionSpec) -> str | None:
         ),
     ).fetchone()
     return None if row is None else str(row[0])
+
+
+_WITHOUT_ITEMS = """
+    SELECT cvd.document_version_id
+    FROM retrieval_index_versions v
+    JOIN corpus_version_documents cvd ON cvd.corpus_version_id = v.corpus_version_id
+    WHERE v.id = %s AND NOT EXISTS (
+        SELECT FROM retrieval_items i
+        WHERE i.index_version_id = v.id AND i.document_version_id = cvd.document_version_id
+    )
+"""
 
 
 def _count_items(conn: DBConnection, index_version_id: str) -> int:
@@ -444,8 +455,12 @@ def publish_index_version(
     index_version_id: str,
     *,
     activate: bool = True,
+    without_items: Collection[str] = (),
 ) -> None:
     """Atomically ready (and optionally activate) a ``building`` version.
+
+    Every document version of the corpus must have items. To publish without the
+    evidence of some of them, name their ids in ``without_items``.
 
     When activating, the current active version is superseded first, inside the
     same transaction, so the single-active partial unique index is never
@@ -469,6 +484,15 @@ def publish_index_version(
                 raise IndexBuildError("Publish keyword indexes with activate=False.")
         elif _count_items(conn, index_version_id) != _count_embeddings(conn, index_version_id):
             raise IndexBuildError(f"index version {index_version_id} has missing embeddings")
+        # Counts cannot show a document whose staging was rolled back or refused.
+        empty = {
+            str(id_) for (id_,) in conn.execute(_WITHOUT_ITEMS, (index_version_id,)).fetchall()
+        }
+        if missing := sorted(empty.difference(without_items)):
+            raise IndexBuildError(
+                f"index version {index_version_id} has no items for document versions "
+                + ", ".join(missing)
+            )
         if activate:
             conn.execute(
                 "UPDATE retrieval_index_versions "
@@ -514,11 +538,12 @@ def build_and_publish(
     corpus: Mapping[str, Any],
     provider: EmbeddingProvider,
     activate: bool = True,
+    without_items: Collection[str] = (),
 ) -> BuildOutcome:
     """Convenience: build then publish, unless the version was already ready."""
     outcome = build_index(conn, spec=spec, corpus=corpus, provider=provider)
     if outcome.status == "building":
-        publish_index_version(conn, spec.id, activate=activate)
+        publish_index_version(conn, spec.id, activate=activate, without_items=without_items)
         return BuildOutcome(
             index_version_id=outcome.index_version_id,
             status="ready",

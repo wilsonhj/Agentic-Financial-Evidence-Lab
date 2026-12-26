@@ -536,6 +536,66 @@ def _openai_spec(doc: Any) -> Any:
     )
 
 
+def test_publish_names_documents_without_items(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any
+) -> None:
+    import psycopg
+
+    doc = seed_document()
+    other = seed_document(corpus_version_id=doc.corpus_version_id)
+    spec = _openai_spec(doc)
+    endpoint = Endpoint()
+    build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    # A lock timeout rolls the other document's items back. The version stays
+    # `building`, and its item and embedding counts still agree.
+    with (
+        psycopg.connect(retrieval_db_url) as blocker,
+        psycopg.connect(retrieval_db_url, autocommit=True) as conn,
+    ):
+        blocker.execute(
+            "SELECT 1 FROM source_spans WHERE id = %s FOR UPDATE",
+            (other.corpus["source_spans"][0]["id"],),
+        )
+        conn.execute("SET lock_timeout = '200ms'")
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            build_index(conn, spec=spec, corpus=other.corpus, provider=endpoint.provider)
+    for activate in (True, False):
+        with pytest.raises(IndexBuildError, match=f"no items.*{other.document_version_id}") as info:
+            publish_index_version(pg_conn, spec.id, activate=activate)
+        assert doc.document_version_id not in str(info.value)
+    ready = build_and_publish(
+        pg_conn, spec=spec, corpus=other.corpus, provider=endpoint.provider, activate=False
+    )
+    assert ready.status == "ready"
+    assert pg_conn.execute(
+        "SELECT count(DISTINCT document_version_id) FROM retrieval_items "
+        "WHERE index_version_id = %s",
+        (spec.id,),
+    ).fetchone() == (2,)
+
+
+def test_document_without_items_is_published_only_when_named(
+    pg_conn: Any, seed_document: Any
+) -> None:
+    doc = seed_document()
+    empty = seed_document(corpus_version_id=doc.corpus_version_id)
+    empty.corpus.update(source_spans=[], financial_facts=[], tables=[])
+    spec = _openai_spec(doc)
+    provider = Endpoint().provider
+    build_index(pg_conn, spec=spec, corpus=empty.corpus, provider=provider)
+    with pytest.raises(IndexBuildError, match=empty.document_version_id):
+        build_and_publish(pg_conn, spec=spec, corpus=doc.corpus, provider=provider, activate=False)
+    ready = build_and_publish(
+        pg_conn,
+        spec=spec,
+        corpus=doc.corpus,
+        provider=provider,
+        activate=False,
+        without_items=[empty.document_version_id],
+    )
+    assert ready.status == "ready"
+
+
 def test_aborted_caller_transaction_releases_the_lock_and_keeps_the_error(
     pg_conn: Any, retrieval_db_url: str, seed_document: Any
 ) -> None:

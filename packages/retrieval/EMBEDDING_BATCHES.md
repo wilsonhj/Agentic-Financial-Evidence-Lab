@@ -40,6 +40,10 @@ evidence. No setting skips the text: finishing the version needs a code change
 that can embed it, then a rerun with the same document and pins.
 
 Publish only after all documents complete. Publication rejects dense indexes
-with missing embeddings. Published versions remain immutable. The offline
+with missing embeddings. It also rejects any index in which a document version
+of the corpus has no items, and lists those ids: its build may have been rolled
+back or refused, so rerun it. If a document really has no evidence, or is left
+out on purpose, name its version id in `without_items`. The keyword builder
+names the documents that are not eligible for public reads by itself. Published versions remain immutable. The offline
 tests in `tests/test_embedding_batches.py` use stubbed HTTP; they authorize
 no live calls.
