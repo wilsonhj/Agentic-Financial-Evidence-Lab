@@ -22,6 +22,7 @@ from app.extraction.models import (
     RunCreate,
 )
 from app.pagination import Order
+from app.request_types import reject_unstorable_text
 
 router = APIRouter(prefix="/v1", tags=["extraction"])
 Tenant = Annotated[TenantContext, Depends(get_tenant_context)]
@@ -54,8 +55,13 @@ async def command_body(request: Request, resource_id: UUID | str) -> Any:
         raise ValueError("Non-JSON numeric constant.")
 
     try:
-        return json.loads(
-            raw, object_pairs_hook=pairs, parse_float=finite_number, parse_constant=invalid_constant
+        return reject_unstorable_text(
+            json.loads(
+                raw,
+                object_pairs_hook=pairs,
+                parse_float=finite_number,
+                parse_constant=invalid_constant,
+            )
         )
     except (ValueError, UnicodeError, RecursionError):
         raise api_error(422, "VALIDATION_ERROR", "Request failed validation.") from None

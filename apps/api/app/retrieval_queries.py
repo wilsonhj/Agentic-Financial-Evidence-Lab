@@ -11,7 +11,7 @@ from typing import Any
 
 import psycopg
 from fastapi import Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from app.auth import TenantContext
 from app.config import settings
@@ -19,6 +19,8 @@ from app.costs import (
     reserve_query_cost,
 )
 from app.errors import api_error
+from app.extraction import receipts
+from app.request_types import RequestBody, UtcInstant
 
 TenantConnection = Callable[..., AbstractContextManager[psycopg.Connection[dict[str, Any]]]]
 
@@ -33,14 +35,14 @@ GENERATION_PROVIDER = "mock"
 GENERATION_MODEL = "mock-structured-v1"
 
 
-class CreateQuery(BaseModel):
+class CreateQuery(RequestBody):
     """Request body for creating an immutable query (contract CreateQuery)."""
 
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=4000)
     parent_query_id: uuid.UUID | None = None
-    as_of: AwareDatetime | None = None
+    as_of: UtcInstant | None = None
     corpus_version_id: uuid.UUID | None = None
     index_version_id: uuid.UUID | None = None
     lanes: list[str] | None = Field(default=None, max_length=4)
@@ -49,7 +51,7 @@ class CreateQuery(BaseModel):
     periods: list[str] | None = Field(default=None, max_length=20)
 
 
-class EvidenceFeedback(BaseModel):
+class EvidenceFeedback(RequestBody):
     """Request body for append-only evidence feedback (contract EvidenceFeedback)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -63,15 +65,23 @@ class EvidenceFeedback(BaseModel):
 _FEEDBACK_LABELS = frozenset({"relevant", "irrelevant", "duplicate", "temporally_invalid"})
 
 
+def _by_actor(ctx: TenantContext, request: dict[str, Any]) -> dict[str, Any]:
+    """Rows and costs record their author, so another member's request is another one."""
+    return {**request, "actor": str(uuid.UUID(ctx.user_id))}
+
+
 def _idempotent_replay(
-    conn: psycopg.Connection[Any], ctx: TenantContext, endpoint: str, key: str
+    conn: psycopg.Connection[Any],
+    ctx: TenantContext,
+    endpoint: str,
+    key: str,
+    request: dict[str, Any],
 ) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT response_body FROM idempotency_keys"
-        " WHERE key = %s AND org_id = %s AND endpoint = %s",
-        (key, ctx.org_id, endpoint),
-    ).fetchone()
-    return dict(row["response_body"]) if row else None
+    """Lock the key until commit; a stored result replays only for the same request."""
+    receipt = receipts.begin(
+        conn, ctx.org_id, endpoint, key, _by_actor(ctx, request), allow_bare=True
+    )
+    return receipt.body if receipt else None
 
 
 def _idempotent_store(
@@ -79,14 +89,11 @@ def _idempotent_store(
     ctx: TenantContext,
     endpoint: str,
     key: str,
+    request: dict[str, Any],
     status: int,
     body: dict[str, Any],
 ) -> None:
-    conn.execute(
-        "INSERT INTO idempotency_keys (key, org_id, endpoint, response_status, response_body)"
-        " VALUES (%s, %s, %s, %s, %s)",
-        (key, ctx.org_id, endpoint, status, json.dumps(body)),
-    )
+    receipts.save(conn, ctx.org_id, endpoint, key, _by_actor(ctx, request), status, body, {})
 
 
 def _resolve_index(conn: psycopg.Connection[Any], body: CreateQuery) -> dict[str, Any]:
@@ -208,8 +215,12 @@ def create_retrieval_feedback(
 ) -> Response:
     if body.label not in _FEEDBACK_LABELS:
         raise api_error(422, "INVALID_LABEL", "Unknown feedback label.")
+    request = {
+        "resource": str(run_id),
+        "body": body.model_dump(mode="json", exclude_none=True),
+    }
     with tenant_connection(ctx) as conn:
-        replay = _idempotent_replay(conn, ctx, "createRetrievalFeedback", idempotency_key)
+        replay = _idempotent_replay(conn, ctx, "createRetrievalFeedback", idempotency_key, request)
         if replay is not None:
             return Response(status_code=201)
         run = conn.execute("SELECT id FROM retrieval_runs WHERE id = %s", (str(run_id),)).fetchone()
@@ -239,5 +250,5 @@ def create_retrieval_feedback(
             raise api_error(
                 422, "INVALID_FEEDBACK_ITEM", "Feedback item must be a candidate of this run."
             ) from exc
-        _idempotent_store(conn, ctx, "createRetrievalFeedback", idempotency_key, 201, {})
+        _idempotent_store(conn, ctx, "createRetrievalFeedback", idempotency_key, request, 201, {})
     return Response(status_code=201)
