@@ -33,6 +33,7 @@ for the persistence layer to stamp).
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -141,6 +142,12 @@ class FusedCandidate:
         }
 
 
+def _facts_lane_rank(candidate: FusedCandidate) -> int:
+    """Rank in the facts lane; facts that only other lanes found come last."""
+    ranks = (c.lane_rank for c in candidate.contributions if c.lane == LANE_FACTS)
+    return min(ranks, default=sys.maxsize)
+
+
 @dataclass(frozen=True)
 class RetrievalDecision:
     """One trace decision (RetrievalDecision shape).
@@ -174,7 +181,12 @@ class FusionResult:
     decisions: tuple[RetrievalDecision, ...]
 
     def context_ids(self, limit: int) -> list[str]:
-        """Promote the first fact to its span's rank; keep other facts at their own ranks."""
+        """Promote the first fact to its span's rank; keep other facts at their own ranks.
+
+        The facts lane then decides which fact fills which of those ranks. It alone
+        compares metric, segment, period and restatement; to the other lanes a fact
+        is only a bare number, so their votes must not reorder facts.
+        """
         priority = {"fact": 0, "table_row": 1, "passage": 2}
         selected: dict[tuple[str, ...], FusedCandidate] = {}
         for candidate in self.candidates:
@@ -187,7 +199,9 @@ class FusionResult:
                 and candidate.financial_fact_id != previous.financial_fact_id
             ):
                 selected.setdefault((*key, candidate.financial_fact_id), candidate)
-        return [c.item_id for c in selected.values()][:limit]
+        chosen = list(selected.values())
+        facts = iter(sorted((c for c in chosen if c.kind == "fact"), key=_facts_lane_rank))
+        return [(next(facts) if c.kind == "fact" else c).item_id for c in chosen][:limit]
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -206,6 +206,28 @@ def test_context_keeps_distinct_facts_on_one_span_in_budget_order() -> None:
     assert result.context_ids(10) == ["current", "other", "prior"]
 
 
+def test_the_facts_lane_alone_orders_the_facts_in_the_context() -> None:
+    def fact(item_id: str, lane: str, rank: int) -> LaneCandidate:
+        return _cand(item_id, lane, rank, kind="fact", financial_fact_id=item_id)
+
+    result = fuse(
+        {
+            LANE_DENSE: [
+                fact("unmatched", LANE_DENSE, 1),
+                fact("original", LANE_DENSE, 2),
+                _cand("text", LANE_DENSE, 3),
+                fact("restated", LANE_DENSE, 9),
+            ],
+            LANE_FACTS: [fact("restated", LANE_FACTS, 1), fact("original", LANE_FACTS, 4)],
+        },
+        fused_top_k=4,
+    )
+    # Ranks, scores and the trace stay as fused; only the facts change places.
+    assert [c.item_id for c in result.candidates] == ["original", "restated", "unmatched", "text"]
+    assert result.context_ids(4) == ["restated", "original", "unmatched", "text"]
+    assert result.context_ids(1) == ["restated"]
+
+
 # --- Reranker hook ---------------------------------------------------------
 class _SpyReranker:
     name = "spy"
