@@ -84,6 +84,9 @@ def _logged(name: str) -> Iterator[dict[str, Any]]:
     except EvidenceReadError as exc:
         status = exc.code
         raise
+    except MCPError:
+        status = "protocol_error"
+        raise
     finally:
         _LOG.info(
             "mcp %s %s in %d ms, as_of=%s corpus=%s index=%s",
@@ -136,7 +139,7 @@ def create_server(adapter: _Adapter, *, admission: Admission) -> Server:
                 # §7.4 counts every tools/call. Never log the name: the caller chose it.
                 with _logged("unknown tool"):
                     await admission.run(ip, lambda deadline: None, started_at=started_at)
-                raise MCPError(types.INVALID_PARAMS, "Unknown tool.")
+                    raise MCPError(types.INVALID_PARAMS, "Unknown tool.")
             with _logged(params.name) as pins:
                 result = await admission.run(
                     ip,
