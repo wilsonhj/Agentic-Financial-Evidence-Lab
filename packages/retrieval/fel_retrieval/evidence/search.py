@@ -55,10 +55,11 @@ _CONCEPT_WORDS: Final = (
 )
 # Find the concepts that share a word with the query in their own statement. Inside
 # the lane query, PostgreSQL takes them for one row and compares every fact with each.
+# MATERIALIZED: it would otherwise parse the words once per fact, not per concept.
 _CONCEPTS: Final = " ".join(
     [
-        "SELECT concept FROM (SELECT DISTINCT concept FROM financial_facts",
-        "WHERE document_version_id = ANY(%s::uuid[])) used WHERE",
+        "WITH used AS MATERIALIZED (SELECT DISTINCT concept FROM financial_facts",
+        "WHERE document_version_id = ANY(%s::uuid[])) SELECT concept FROM used WHERE",
         f"tsvector_to_array({_CONCEPT_WORDS})",
         "&& tsvector_to_array(to_tsvector('english', %s))",
     ]
