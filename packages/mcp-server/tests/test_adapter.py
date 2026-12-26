@@ -13,6 +13,7 @@ import pytest
 from mcp import Client, types
 from pydantic import TypeAdapter
 
+from fel_mcp import adapter as adapter_module
 from fel_mcp.adapter import MAX_OUTPUT_BYTES, Adapter
 from fel_mcp.admission import Admission
 from fel_mcp.transport import create_server
@@ -250,11 +251,24 @@ def test_a_nested_error_names_its_own_field_and_constraint(
     assert "secret" not in error.value.message
 
 
-def test_a_malformed_identifier_is_never_returned(service, caplog):
-    result = service.get_citation.return_value
-    citation = replace(result.citation, span_id="not-a-uuid")
-    service.get_citation.return_value = replace(result, citation=citation)
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("span_id", "not-a-uuid"),
+        ("source_url", "https://not a url"),
+        ("source_url", "https://[broken"),
+        ("public_at", "2024-02-30T00:00:00Z"),
+    ],
+)
+def test_a_malformed_value_is_never_returned(service, monkeypatch, caplog, field, value):
+    def broken(result, _dump=adapter_module._wire):
+        body = _dump(result)
+        if isinstance(body, dict) and "citation" in body:
+            body["citation"][field] = value
+        return body
+
+    monkeypatch.setattr(adapter_module, "_wire", broken)
     with pytest.raises(i.EvidenceReadError) as error:
         adapter(service).call("get_citation", fixture("get_citation"), 100, NOW)
     assert error.value.code == "integrity_error"
-    assert "not-a-uuid" not in error.value.message + caplog.text
+    assert value not in error.value.message + caplog.text

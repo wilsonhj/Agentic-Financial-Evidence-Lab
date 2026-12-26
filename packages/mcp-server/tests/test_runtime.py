@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -167,3 +168,32 @@ def test_entity_ids_match_the_ones_ingestion_assigns():
     from fel_workers.ingestion.company_facts import entity_id_for_cik
 
     assert ISSUER["entity_id"] == entity_id_for_cik(ISSUER["cik"])
+
+
+def test_a_malformed_database_url_is_refused_without_quoting_it(backend_env, monkeypatch):
+    for url in (
+        "postgresql://u:s3cret/x@host/db",
+        "postgresql://u:x@s3cret@host/db",
+        "postgresql://u:s3cret@host:port/db",
+        "s3cret",
+        "",
+    ):
+        monkeypatch.setenv("FEL_MCP_DATABASE_URL", url)
+        with pytest.raises(ValueError, match="FEL_MCP_DATABASE_URL") as error:
+            runtime.Backend()
+        assert "s3cret" not in "".join(traceback.format_exception(error.value))
+
+
+def test_storage_must_be_a_named_directory(backend_env, monkeypatch, tmp_path):
+    for value in ("", str(tmp_path / "missing"), str(tmp_path / "cohort.json")):
+        monkeypatch.setenv("FEL_STORAGE_DIR", value)
+        with pytest.raises(ValueError, match="FEL_STORAGE_DIR"):
+            runtime.Backend()
+
+
+def test_http_refuses_several_worker_processes(backend_env, monkeypatch):
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    with pytest.raises(ValueError, match="WEB_CONCURRENCY"):
+        runtime.http_app()
+    monkeypatch.setenv("WEB_CONCURRENCY", "1")
+    runtime.http_app()

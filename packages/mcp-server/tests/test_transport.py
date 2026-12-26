@@ -393,11 +393,11 @@ async def test_an_upload_that_stalls_is_refused_at_the_deadline() -> None:
         assert stub.calls == 0
 
 
-async def test_unfinished_uploads_are_capped_and_give_their_place_back(
+async def test_open_requests_are_capped_and_give_their_place_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(transport, "_MAX_UPLOADS_PER_IP", 2)
-    monkeypatch.setattr(transport, "_MAX_UPLOADS", 3)
+    monkeypatch.setattr(transport, "_MAX_OPEN_PER_IP", 2)
+    monkeypatch.setattr(transport, "_MAX_OPEN", 3)
     stub = Stub()
     app = _app(stub, Admission(rpm=60))
     async with app.router.lifespan_context(app), anyio.create_task_group() as group:
@@ -439,3 +439,36 @@ async def test_the_cutoff_is_when_the_request_arrived_not_when_its_body_did() ->
         await anyio.sleep(0.05)
         assert await upload.finish() == 200
     assert stub.arrived <= started
+
+
+async def test_a_client_that_stops_reading_is_dropped() -> None:
+    app = _app(Stub(), Admission(rpm=60, timeout=0.2))
+
+    class Unread(Upload):
+        async def _send(self, message: Any) -> None:
+            await super()._send(message)
+            await anyio.sleep_forever()
+
+    async with app.router.lifespan_context(app):
+        for _ in range(transport._MAX_OPEN_PER_IP + 1):  # each one gives its place back
+            upload = Unread(app)
+            await upload.feed.send({"type": "http.request", "body": BODY, "more_body": False})
+            with anyio.fail_after(2):
+                await upload.run()
+            assert upload.status == 200
+
+
+async def test_a_request_body_has_a_size_limit() -> None:
+    app = _app(Stub(), Admission(rpm=60))
+    quotes = [{"span_id": "x" * 36, "quote": "\U0001f600" * 1000}] * 10
+    arguments = {"claim": "\U0001f600" * 2000, "citations": quotes}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app)) as http,
+    ):
+        headers = {k.decode(): v.decode() for k, v in HEADERS}
+        largest = json.dumps(request | {"params": CALL | {"arguments": arguments}})
+        assert (await http.post(URL, headers=headers, content=largest)).status_code == 200
+        padded = largest.ljust(transport._MAX_BODY_BYTES + 1)
+        assert (await http.post(URL, headers=headers, content=padded)).status_code == 413

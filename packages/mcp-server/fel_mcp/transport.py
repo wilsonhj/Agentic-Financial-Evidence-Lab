@@ -26,12 +26,18 @@ from fel_mcp.admission import Admission
 from fel_retrieval.evidence.interfaces import EvidenceReadError
 
 _LOG = logging.getLogger(__name__)
-# Requests whose body has not arrived yet. Admission counts a call only after that.
-_MAX_UPLOADS = 64
-_MAX_UPLOADS_PER_IP = 8
+# Every open HTTP request, from its headers to the end of its response. Admission (§7.4)
+# counts only the evidence read in between, so these are higher.
+_MAX_OPEN = 64
+_MAX_OPEN_PER_IP = 16
+_MAX_BODY_BYTES = 256 * 1024  # the largest valid call, with every character escaped, fits
 
 
 class _UploadTimeout(Exception):
+    pass
+
+
+class _ResponseTimeout(Exception):
     pass
 
 
@@ -196,7 +202,7 @@ class _RequestGuard:
         self.app = app
         self.security = security
         self.timeout = timeout
-        self.uploads: Counter[str] = Counter()  # event loop only, so it needs no lock
+        self.open: Counter[str] = Counter()  # event loop only, so it needs no lock
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -222,9 +228,10 @@ class _RequestGuard:
         # SDK 2.3's legacy envelope errors include Pydantic's input_value. Scrub only
         # these pre-dispatch JSON responses, leaving protocol codes and IDs intact.
         bad_request = False
+        abandoned = False
 
         async def safe_send(message: Message) -> None:
-            nonlocal bad_request
+            nonlocal bad_request, abandoned
             if message["type"] == "http.response.start" and message["status"] == 400:
                 response_headers = MutableHeaders(scope=message)
                 bad_request = response_headers.get("content-type") == "application/json"
@@ -235,26 +242,25 @@ class _RequestGuard:
                 if payload["error"]["code"] == types.INVALID_PARAMS:
                     payload["error"]["message"] = "Invalid request parameters"
                     message["body"] = json.dumps(payload).encode()
-            await send(message)
+            if abandoned:
+                raise _ResponseTimeout
+            try:
+                with anyio.fail_after(self.timeout):  # the client may have stopped reading
+                    await send(message)
+            except TimeoutError:
+                abandoned = True
+                raise _ResponseTimeout from None
 
         ip = _ip(scope)
-        if self.uploads[ip] >= _MAX_UPLOADS_PER_IP or self.uploads.total() >= _MAX_UPLOADS:
+        if self.open[ip] >= _MAX_OPEN_PER_IP or self.open.total() >= _MAX_OPEN:
             busy = Response(status_code=503, headers={"Retry-After": "1", "Connection": "close"})
             return await busy(scope, receive, send)
-        self.uploads[ip] += 1
         uploading = True
-
-        def uploaded() -> None:
-            nonlocal uploading
-            if uploading:
-                uploading = False
-                self.uploads[ip] -= 1
-                if not self.uploads[ip]:
-                    del self.uploads[ip]
 
         async def timed_receive() -> Message:
             # The SDK reads the whole body before it calls a handler, so a client that
             # stops sending would otherwise hold a connection outside every budget.
+            nonlocal uploading
             if not uploading:
                 return await receive()
             try:
@@ -262,17 +268,23 @@ class _RequestGuard:
                     message = await receive()
             except TimeoutError:
                 raise _UploadTimeout from None
-            if message["type"] != "http.request" or not message.get("more_body", False):
-                uploaded()
+            uploading = message["type"] == "http.request" and message.get("more_body", False)
             return message
 
+        self.open[ip] += 1
         try:
             await self.app(scope, timed_receive, safe_send)
         except _UploadTimeout:
             late = Response(status_code=408, headers={"Connection": "close"})
-            await late(scope, receive, send)
+            await late(scope, receive, safe_send)
+        except Exception:
+            # Returning with the response unfinished makes the server close the connection.
+            if not abandoned:
+                raise
         finally:
-            uploaded()
+            self.open[ip] -= 1
+            if not self.open[ip]:
+                del self.open[ip]
 
 
 def create_app(
@@ -288,6 +300,7 @@ def create_app(
         stateless_http=True,
         json_response=True,
         transport_security=security,
+        max_request_body_size=_MAX_BODY_BYTES,
     )
     app.router.routes.append(Route("/mcp", endpoint=server.session_manager.asgi_app))
     app.add_middleware(_RequestGuard, security=security, timeout=admission.timeout)

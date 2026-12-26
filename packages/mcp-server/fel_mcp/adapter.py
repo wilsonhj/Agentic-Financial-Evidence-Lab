@@ -33,9 +33,24 @@ _INPUTS = {
     tool.name: Draft202012Validator(tool.input_schema, format_checker=FormatChecker())
     for tool in TOOLS
 }
+
+
+def _is_uri(value: object) -> bool:
+    if not isinstance(value, str):
+        return True  # the schema's "type" reports it
+    return bool(re.fullmatch(r"[!-~]+", value) and urlsplit(value).hostname)
+
+
+def _is_date_time(value: object) -> bool:
+    return not isinstance(value, str) or datetime.fromisoformat(value).tzinfo is not None
+
+
+# jsonschema ignores these two formats unless optional packages are installed.
+_FORMATS = FormatChecker()
+_FORMATS.checks("uri", ValueError)(_is_uri)
+_FORMATS.checks("date-time", ValueError)(_is_date_time)
 _OUTPUTS = {
-    tool.name: Draft202012Validator(tool.output_schema, format_checker=FormatChecker())
-    for tool in TOOLS
+    tool.name: Draft202012Validator(tool.output_schema, format_checker=_FORMATS) for tool in TOOLS
 }
 _RESOURCES = {"filings": ("read_filing", "accession"), "spans": ("get_citation", "span_id")}
 # §7.3 caps a result at 20k tokens. Results on real filings measured at least 2.4 bytes

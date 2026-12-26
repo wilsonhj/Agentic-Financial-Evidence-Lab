@@ -33,6 +33,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 from starlette.applications import Starlette
 
@@ -106,10 +107,16 @@ class Backend:
         self.service = import_module("fel_retrieval.evidence.service").EvidenceService
         cohort = json.loads(Path(os.environ["FEL_MCP_COHORT_FILE"]).read_text(encoding="utf8"))
         self.companies = _companies(cohort)
-        self.store = CanonicalFiles(Path(os.environ["FEL_STORAGE_DIR"]))
+        # An empty value would mean the working directory, which is "/" in the image.
+        storage = os.environ["FEL_STORAGE_DIR"]
+        if not storage or not Path(storage).is_dir():
+            raise ValueError("FEL_STORAGE_DIR must name a directory.")
+        self.store = CanonicalFiles(Path(storage))
         self.cursors = CursorCodec(bytes.fromhex(os.environ["FEL_MCP_CURSOR_KEY"]), _now)
+        url = os.environ["FEL_MCP_DATABASE_URL"]
+        _check_database_url(url)
         self.pool: ConnectionPool[psycopg.Connection[tuple[object, ...]]] = ConnectionPool(
-            os.environ["FEL_MCP_DATABASE_URL"],
+            url,
             min_size=0,
             max_size=16,
             open=False,
@@ -135,6 +142,20 @@ class Backend:
             yield service, DeterministicReportBuilder(service)
 
 
+def _check_database_url(url: str) -> None:
+    """The pool logs connection errors as they are, and those quote the host and port.
+
+    An unescaped "/" or "@" in a password moves part of it there.
+    """
+    try:
+        parts = conninfo_to_dict(url)
+    except psycopg.ProgrammingError:
+        parts = {}
+    names = f"{parts.get('host')}{parts.get('dbname')}"
+    if not parts or "@" in names or not re.fullmatch(r"[0-9,]*", str(parts.get("port", ""))):
+        raise ValueError("FEL_MCP_DATABASE_URL is not a valid connection string.")
+
+
 def _http_admission() -> Admission:
     # A deployment must supply its approved budgets. There is no unlimited mode.
     rpm, per_ip = int(os.environ["FEL_MCP_RPM"]), int(os.environ["FEL_MCP_PER_IP_RPM"])
@@ -147,6 +168,9 @@ def http_app() -> Starlette:
     hosts = _names("FEL_MCP_HOSTS")
     if not hosts:
         raise ValueError("FEL_MCP_HOSTS must name at least one host.")
+    # Uvicorn reads this too. Each worker would have its own copy of every limit.
+    if int(os.environ.get("WEB_CONCURRENCY") or 1) != 1:
+        raise ValueError("MCP needs WEB_CONCURRENCY=1: its limits are per process.")
     backend = Backend()
     app = create_app(
         Adapter(backend.session),
