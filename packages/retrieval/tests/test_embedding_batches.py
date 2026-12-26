@@ -33,6 +33,14 @@ MODEL = "text-embedding-3-small"
 LARGE_MODEL = "text-embedding-3-large"
 
 
+def _vector(position: int) -> list[int]:
+    """Lead with the position. Vary the direction: committed rows are permanent, and
+    thousands of parallel vectors break HNSW recall for other tests in this database."""
+    vector = [position] + [0] * 511
+    vector[1 + position % 511] = position
+    return vector
+
+
 class Endpoint:
     """Track billable inputs; identify each returned vector by its input position."""
 
@@ -64,7 +72,7 @@ class Endpoint:
                 "object": "list",
                 "model": payload["model"],
                 "data": [
-                    {"object": "embedding", "index": i, "embedding": [offset + i + 1] + [0] * 511}
+                    {"object": "embedding", "index": i, "embedding": _vector(offset + i + 1)}
                     for i in reversed(range(len(texts)))
                 ],
                 "usage": {"prompt_tokens": len(texts), "total_tokens": len(texts)},
