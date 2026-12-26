@@ -190,6 +190,22 @@ def test_context_keeps_every_fact_that_shares_one_printed_number() -> None:
     assert result.context_ids(1) == ["basic"]
 
 
+def test_context_keeps_distinct_facts_on_one_span_in_budget_order() -> None:
+    # Two periods can point to the same printed number.
+    passage = _cand("text", LANE_LEXICAL, 1, source_span_id="number")
+    row = replace(
+        passage, item_id="row", lane_rank=2, kind="table_row", table_id="t", table_row_index=1
+    )
+    other = _cand("other", LANE_LEXICAL, 3)
+    first = replace(passage, item_id="current", lane_rank=4, kind="fact", financial_fact_id="fy24")
+    second = replace(first, item_id="prior", lane_rank=5, financial_fact_id="fy23")
+    duplicate = replace(second, item_id="copy", lane_rank=6)
+    result = fuse({LANE_LEXICAL: [passage, row, other, first, second, duplicate]}, fused_top_k=10)
+    assert result.context_ids(1) == ["current"]
+    assert result.context_ids(2) == ["current", "other"]
+    assert result.context_ids(10) == ["current", "other", "prior"]
+
+
 # --- Reranker hook ---------------------------------------------------------
 class _SpyReranker:
     name = "spy"

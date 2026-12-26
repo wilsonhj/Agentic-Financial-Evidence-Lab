@@ -6,9 +6,10 @@ text never change scope. The facts lane joins pinned items to the matching
 `financial_facts` row by fact, entity, document version and source span.
 Index, corpus, publication cutoff and explicit filters still apply.
 
-For ranking, PostgreSQL splits XBRL names, stems English words and counts distinct matches in the concept and label.
-One matching word is sufficient. No provider, migration or index rebuild is
-needed to query an existing index. Passage and table search are unchanged.
+For ranking, PostgreSQL splits XBRL names, stems English words and counts
+distinct matches in the concept and label. One matching word is sufficient. No
+provider, migration or index rebuild is needed to query an existing index.
+Passage and table search are unchanged.
 
 Facts are ranked by one score, which is a sum:
 
@@ -57,11 +58,11 @@ query time, but every scoped fact is read, so cost grows with the number of
 facts of the issuer.
 
 The ranked trace retains fact, table and passage hits with their actual lane
-ranks. Answer context takes each versioned span in first-hit order, preferring
-a fact over a table row and a table row over a passage. Every fact on a span is
-kept, because one printed number can carry several facts, such as basic and
-diluted EPS. Table rows and passages left out for this reason are marked
-`duplicate_source_span`. The original cell,
+ranks. Answer context prefers a fact over a table row and a table row over
+a passage for the same versioned span. Distinct fact IDs sharing a printed
+number retain separate slots, since their periods or dimensions can differ.
+Only redundant representations are marked `duplicate_source_span`; a distinct
+fact outside the budget is marked `beyond_context_budget`. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.
 

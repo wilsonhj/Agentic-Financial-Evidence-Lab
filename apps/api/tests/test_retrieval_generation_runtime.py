@@ -18,9 +18,45 @@ from app.retrieval_pipeline import _RunUsage
 from app.retrieval_run_store import _load_context_items
 from fel_providers.interfaces import StructuredGenerationRequest, StructuredModelResult
 from fel_providers.mocks import MockStructuredLLMProvider
-from fel_retrieval import LaneCandidate
+from fel_retrieval import LaneCandidate, fuse
 from fel_retrieval.generation import ContextItem, NumericTuple, StructuredClaimGenerator
 from tests.conftest import requires_db
+
+
+@requires_db
+def test_second_period_on_same_span_is_budget_limited_not_a_duplicate(db_url: str) -> None:
+    first = LaneCandidate(
+        item_id="33333333-3333-4333-8333-333333333333",
+        lane="facts",
+        lane_rank=1,
+        raw_score="1",
+        kind="fact",
+        source_span_id="shared",
+        document_version_id="version",
+        document_id="filing",
+        financial_fact_id="fy25",
+        published_at=datetime(2025, 1, 1, tzinfo=UTC),
+    )
+    second = replace(
+        first, item_id="44444444-4444-4444-8444-444444444444", financial_fact_id="fy24", lane_rank=2
+    )
+    fusion = fuse({"facts": [first, second]}, fused_top_k=2)
+    with psycopg.connect(db_url) as conn:
+        conn.execute(
+            "CREATE TEMP TABLE retrieval_candidates AS SELECT * FROM public.retrieval_candidates "
+            "WITH NO DATA"
+        )
+        retrieval._persist_candidates(
+            conn,
+            run_id="11111111-1111-4111-8111-111111111111",
+            org_id="22222222-2222-4222-8222-222222222222",
+            candidates=fusion.candidates,
+            accepted=set(fusion.context_ids(1)),
+            lane_timings={"facts": 1},
+        )
+        assert conn.execute(
+            "SELECT rejection_code FROM retrieval_candidates WHERE NOT accepted"
+        ).fetchall() == [("beyond_context_budget",)]
 
 
 @requires_db
