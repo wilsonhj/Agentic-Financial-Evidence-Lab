@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from datetime import UTC, datetime
 from functools import partial
 from io import StringIO
 from time import monotonic
@@ -50,12 +51,16 @@ class Stub:
         if self.error is not None:
             raise self.error
 
-    def call(self, name: str, arguments: dict[str, Any], deadline: float) -> types.CallToolResult:
+    def call(
+        self, name: str, arguments: dict[str, Any], deadline: float, arrived: datetime
+    ) -> types.CallToolResult:
         self._check(deadline)
+        self.arrived = arrived
         return types.CallToolResult(content=[], structured_content={"name": name, **arguments})
 
-    def read(self, uri: str, deadline: float) -> types.ReadResourceResult:
+    def read(self, uri: str, deadline: float, arrived: datetime) -> types.ReadResourceResult:
         self._check(deadline)
+        self.arrived = arrived
         return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, text="{}")])
 
 
@@ -297,12 +302,12 @@ async def test_only_post_is_served(method: str) -> None:
 async def test_each_call_is_logged_without_its_arguments(caplog: pytest.LogCaptureFixture) -> None:
     class Pinned(Stub):
         def call(
-            self, name: str, arguments: dict[str, Any], deadline: float
+            self, name: str, arguments: dict[str, Any], deadline: float, arrived: datetime
         ) -> types.CallToolResult:
             self._check(deadline)
             return types.CallToolResult(content=[], structured_content={"evidence_context": PINS})
 
-        def read(self, uri: str, deadline: float) -> types.ReadResourceResult:
+        def read(self, uri: str, deadline: float, arrived: datetime) -> types.ReadResourceResult:
             self._check(deadline)
             text = json.dumps({"evidence_context": PINS})
             return types.ReadResourceResult(
@@ -322,3 +327,115 @@ async def test_each_call_is_logged_without_its_arguments(caplog: pytest.LogCaptu
     assert "resources/read ok" in lines[1] and "corpus-pin" in lines[1]
     assert "get_citation not_found" in lines[2]
     assert "private prompt" not in caplog.text and URIS[0] not in caplog.text
+
+
+HEADERS = [
+    (b"host", b"host.test"),
+    (b"accept", b"application/json, text/event-stream"),
+    (b"content-type", b"application/json"),
+    (b"mcp-protocol-version", b"2025-11-25"),
+]
+CALL = {"name": "get_citation", "arguments": {}}
+BODY = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": CALL}).encode()
+
+
+class Upload:
+    """One raw POST whose body arrives only when the test sends it."""
+
+    def __init__(self, app: Starlette, ip: str = "192.0.2.1") -> None:
+        self.app, self.ip = app, ip
+        self.feed, self._body = anyio.create_memory_object_stream[dict[str, Any]](10)
+        self.started = anyio.Event()
+        self.done = anyio.Event()
+        self.status = 0
+
+    async def _receive(self) -> dict[str, Any]:
+        self.started.set()
+        return await self._body.receive()
+
+    async def _send(self, message: Any) -> None:
+        if message["type"] == "http.response.start":
+            self.status = message["status"]
+            self.headers = dict(message["headers"])
+
+    async def run(self) -> None:
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/mcp",
+            "raw_path": b"/mcp",
+            "root_path": "",
+            "query_string": b"",
+            "http_version": "1.1",
+            "scheme": "https",
+            "server": ("host.test", 443),
+            "client": (self.ip, 1234),
+            "headers": HEADERS,
+        }
+        await self.app(scope, self._receive, self._send)
+        self.done.set()
+
+    async def finish(self) -> int:
+        await self.feed.send({"type": "http.request", "body": BODY, "more_body": False})
+        await self.done.wait()
+        return self.status
+
+
+async def test_an_upload_that_stalls_is_refused_at_the_deadline() -> None:
+    stub = Stub()
+    app = _app(stub, Admission(rpm=60, timeout=0.2))
+    async with app.router.lifespan_context(app):
+        stalled = Upload(app)
+        await stalled.feed.send({"type": "http.request", "body": BODY[:5], "more_body": True})
+        with anyio.fail_after(2):
+            await stalled.run()
+        assert stalled.status == 408 and stalled.headers[b"connection"] == b"close"
+        assert stub.calls == 0
+
+
+async def test_unfinished_uploads_are_capped_and_give_their_place_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(transport, "_MAX_UPLOADS_PER_IP", 2)
+    monkeypatch.setattr(transport, "_MAX_UPLOADS", 3)
+    stub = Stub()
+    app = _app(stub, Admission(rpm=60))
+    async with app.router.lifespan_context(app), anyio.create_task_group() as group:
+
+        async def start(ip: str) -> Upload:
+            upload = Upload(app, ip)
+            group.start_soon(upload.run)
+            await upload.started.wait()
+            return upload
+
+        async def refused(ip: str) -> None:
+            upload = Upload(app, ip)
+            await upload.run()
+            assert upload.status == 503 and upload.headers[b"retry-after"] == b"1"
+            assert not upload.started.is_set()
+
+        with anyio.fail_after(5):
+            first, second = await start("192.0.2.1"), await start("192.0.2.1")
+            await refused("192.0.2.1")  # this client's share
+            third = await start("192.0.2.2")
+            await refused("192.0.2.3")  # the server's share
+            assert await first.finish() == 200
+            await second.feed.send({"type": "http.disconnect"})
+            await second.done.wait()
+            assert await (await start("192.0.2.1")).finish() == 200
+            assert await (await start("192.0.2.3")).finish() == 200
+            assert await third.finish() == 200
+    assert stub.calls == 4
+
+
+async def test_the_cutoff_is_when_the_request_arrived_not_when_its_body_did() -> None:
+    stub = Stub()
+    app = _app(stub, Admission(rpm=60))
+    async with app.router.lifespan_context(app), anyio.create_task_group() as group:
+        upload = Upload(app)
+        group.start_soon(upload.run)
+        await upload.started.wait()
+        started = datetime.now(UTC)
+        await anyio.sleep(0.05)
+        assert await upload.finish() == 200
+    assert stub.arrived <= started

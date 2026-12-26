@@ -69,7 +69,7 @@ def test_a_mounted_call_reaches_the_database(monkeypatch, tmp_path):
     pytest.importorskip("fel_retrieval.evidence.service")  # the reader from #395
     cohort = [
         {
-            "entity_id": "04123235-b283-51ee-9040-0ebb8e2176ad",
+            "entity_id": "2ba01322-b01e-5485-a504-5c4a19cedc79",
             "cik": "0000000001",
             "ticker": "T",
             "name": "Issuer",

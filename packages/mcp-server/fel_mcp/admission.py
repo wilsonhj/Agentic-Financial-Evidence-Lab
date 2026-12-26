@@ -63,7 +63,7 @@ class Admission:
             raise ValueError("Admission limits must be positive and within the §7.4 ceilings.")
         self._max = max_in_flight
         self._per_ip = per_ip
-        self._timeout = timeout
+        self.timeout = timeout
         self._lock = Lock()
         self._active: Counter[str] = Counter()
         self._global = _Bucket(rpm, rpm, monotonic())
@@ -107,7 +107,7 @@ class Admission:
     async def run(
         self, ip: str, work: Callable[[float], _T], *, started_at: float | None = None
     ) -> _T:
-        deadline = (monotonic() if started_at is None else started_at) + self._timeout
+        deadline = (monotonic() if started_at is None else started_at) + self.timeout
 
         def execute() -> _T:
             # The worker owns its slot even if the caller times out or disconnects.

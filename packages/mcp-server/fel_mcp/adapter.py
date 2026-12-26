@@ -13,7 +13,11 @@ from decimal import Decimal
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from jsonschema import Draft202012Validator, FormatChecker  # type: ignore[import-untyped]
+from jsonschema import (  # type: ignore[import-untyped]
+    Draft202012Validator,
+    FormatChecker,
+    ValidationError,
+)
 from mcp import types
 
 from fel_mcp.contracts import TOOLS
@@ -29,7 +33,10 @@ _INPUTS = {
     tool.name: Draft202012Validator(tool.input_schema, format_checker=FormatChecker())
     for tool in TOOLS
 }
-_OUTPUTS = {tool.name: Draft202012Validator(tool.output_schema) for tool in TOOLS}
+_OUTPUTS = {
+    tool.name: Draft202012Validator(tool.output_schema, format_checker=FormatChecker())
+    for tool in TOOLS
+}
 _RESOURCES = {"filings": ("read_filing", "accession"), "spans": ("get_citation", "span_id")}
 # §7.3 caps a result at 20k tokens. Results on real filings measured at least 2.4 bytes
 # per token, so allow 2. This is an estimate, not a proof, for any tokenizer. Count one
@@ -99,6 +106,26 @@ def _context(raw: dict[str, Any], now: datetime, name: str) -> i.ContextRequest:
     )
 
 
+def _violation(error: ValidationError) -> ValidationError:
+    """The violated constraint inside a ``oneOf``, if only one alternative is meant."""
+    while error.validator == "oneOf":
+        branches: dict[Any, list[ValidationError]] = {}
+        for inner in error.context:
+            branches.setdefault(inner.schema_path[0], []).append(inner)
+        meant = [
+            errors
+            for errors in branches.values()
+            if not any(
+                e.validator in {"required", "additionalProperties", "type"} and not e.path
+                for e in errors
+            )
+        ]
+        if len(meant) != 1:
+            break
+        error = meant[0][0]
+    return error
+
+
 def _parse(name: str, data: dict[str, Any]) -> Any:
     try:
         json.dumps(data, ensure_ascii=False).encode()
@@ -117,6 +144,7 @@ def _parse(name: str, data: dict[str, Any]) -> Any:
             )
     error = next(_INPUTS[name].iter_errors(data), None)
     if error:
+        error = _violation(error)
         # A jsonschema error's message may contain the claim itself. Only use
         # trusted schema constants and paths, never error.message or instance data.
         path = [str(part) for part in error.absolute_path]
@@ -227,12 +255,14 @@ class Adapter:
         for kind, (_, field) in _RESOURCES.items()
     ]
 
-    def __init__(self, session: Session, *, clock: Callable[[], datetime]) -> None:
+    def __init__(self, session: Session) -> None:
         self.session = session
-        self.clock = clock
 
-    def _execute(self, name: str, args: dict[str, Any], deadline: float) -> dict[str, Any]:
-        now = self.clock()
+    def _execute(
+        self, name: str, args: dict[str, Any], deadline: float, now: datetime
+    ) -> dict[str, Any]:
+        # ``now`` is when the request arrived. Time spent waiting for a thread must not
+        # let in a filing that was not yet public then.
         request = _parse(name, args)
         context = _context(
             {k: tuple(v) if isinstance(v, list) else v for k, v in args.items()}, now, name
@@ -266,8 +296,10 @@ class Adapter:
             )
         return cast(dict[str, Any], body)
 
-    def call(self, name: str, arguments: dict[str, Any], deadline: float) -> types.CallToolResult:
-        body = self._execute(name, arguments, deadline)
+    def call(
+        self, name: str, arguments: dict[str, Any], deadline: float, arrived: datetime
+    ) -> types.CallToolResult:
+        body = self._execute(name, arguments, deadline, arrived)
         scope = body["evidence_context"]
         query = urlencode(
             {"as_of": scope["effective_as_of"], "corpus_version_id": scope["corpus_version_id"]}
@@ -282,7 +314,7 @@ class Adapter:
             structured_content=body, content=[types.TextContent(text=text), *links]
         )
 
-    def read(self, uri: str, deadline: float) -> types.ReadResourceResult:
+    def read(self, uri: str, deadline: float, arrived: datetime) -> types.ReadResourceResult:
         try:
             parts = urlsplit(uri)
             name, field = _RESOURCES[parts.netloc]
@@ -304,7 +336,7 @@ class Adapter:
                 "uri", "must identify one filing or span with a cutoff and corpus pin"
             ) from None
         arguments = {field: parts.path[1:], **query}
-        body = self._execute(name, arguments, deadline)
+        body = self._execute(name, arguments, deadline, arrived)
         text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
         _check_size(name, arguments, uri + text)  # the reply repeats the URI
         return types.ReadResourceResult(

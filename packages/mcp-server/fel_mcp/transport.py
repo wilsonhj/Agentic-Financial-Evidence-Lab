@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Any, Protocol
 
+import anyio
 from mcp import MCPError, stdio_server, types
 from mcp.server import Server, ServerRequestContext
 from mcp.server.transport_security import TransportSecuritySettings
@@ -23,6 +26,13 @@ from fel_mcp.admission import Admission
 from fel_retrieval.evidence.interfaces import EvidenceReadError
 
 _LOG = logging.getLogger(__name__)
+# Requests whose body has not arrived yet. Admission counts a call only after that.
+_MAX_UPLOADS = 64
+_MAX_UPLOADS_PER_IP = 8
+
+
+class _UploadTimeout(Exception):
+    pass
 
 
 class _Adapter(Protocol):
@@ -33,10 +43,10 @@ class _Adapter(Protocol):
     def templates(self) -> list[types.ResourceTemplate]: ...
 
     def call(
-        self, name: str, arguments: dict[str, Any], deadline: float
+        self, name: str, arguments: dict[str, Any], deadline: float, arrived: datetime
     ) -> types.CallToolResult: ...
 
-    def read(self, uri: str, deadline: float) -> types.ReadResourceResult: ...
+    def read(self, uri: str, deadline: float, arrived: datetime) -> types.ReadResourceResult: ...
 
 
 def _error(exc: EvidenceReadError) -> dict[str, Any]:
@@ -80,13 +90,17 @@ def _logged(name: str) -> Iterator[dict[str, Any]]:
         )
 
 
-def _peer(ctx: ServerRequestContext) -> tuple[str, float | None]:
+def _peer(ctx: ServerRequestContext) -> tuple[str, float, datetime]:
+    """The client, and when its request arrived on both clocks: the deadline and the cutoff."""
     # Trust the ASGI peer only, never request-supplied forwarding headers.
     request = ctx.request
     if isinstance(request, Request):
-        ip = request.client.host if request.client else "unknown"
-        return ip, request.scope.get("fel.started_at")
-    return "stdio", None
+        return _ip(request.scope), *request.scope["fel.arrived"]
+    return "stdio", monotonic(), datetime.now(UTC)
+
+
+def _ip(scope: Scope) -> str:
+    return scope["client"][0] if scope.get("client") else "unknown"
 
 
 def create_server(adapter: _Adapter, *, admission: Admission) -> Server:
@@ -112,12 +126,14 @@ def create_server(adapter: _Adapter, *, admission: Admission) -> Server:
     ) -> types.CallToolResult:
         if params.name not in schemas:
             raise MCPError(types.INVALID_PARAMS, "Unknown tool.")
-        ip, started_at = _peer(ctx)
+        ip, started_at, arrived = _peer(ctx)
         try:
             with _logged(params.name) as pins:
                 result = await admission.run(
                     ip,
-                    lambda deadline: adapter.call(params.name, params.arguments or {}, deadline),
+                    lambda deadline: adapter.call(
+                        params.name, params.arguments or {}, deadline, arrived
+                    ),
                     started_at=started_at,
                 )
                 pins.update((result.structured_content or {}).get("evidence_context", {}))
@@ -133,11 +149,13 @@ def create_server(adapter: _Adapter, *, admission: Admission) -> Server:
     async def read(
         ctx: ServerRequestContext, params: types.ReadResourceRequestParams
     ) -> types.ReadResourceResult:
-        ip, started_at = _peer(ctx)
+        ip, started_at, arrived = _peer(ctx)
         try:
             with _logged("resources/read") as pins:
                 result = await admission.run(
-                    ip, lambda deadline: adapter.read(params.uri, deadline), started_at=started_at
+                    ip,
+                    lambda deadline: adapter.read(params.uri, deadline, arrived),
+                    started_at=started_at,
                 )
                 body = result.contents[0]
                 if isinstance(body, types.TextResourceContents):
@@ -174,28 +192,32 @@ def _allowed(value: str, allowed: list[str]) -> bool:
 
 
 class _RequestGuard:
-    def __init__(self, app: ASGIApp, security: TransportSecuritySettings) -> None:
+    def __init__(self, app: ASGIApp, security: TransportSecuritySettings, timeout: float) -> None:
         self.app = app
         self.security = security
+        self.timeout = timeout
+        self.uploads: Counter[str] = Counter()  # event loop only, so it needs no lock
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
-            scope["fel.started_at"] = monotonic()
-            # Reject ambiguous headers before the SDK reads the body or logs rejected values.
-            headers = Headers(scope=scope)
-            hosts = headers.getlist("host")
-            origins = headers.getlist("origin")
-            if len(hosts) != 1 or not _allowed(hosts[0], self.security.allowed_hosts):
-                return await Response(status_code=421)(scope, receive, send)
-            if len(origins) > 1 or (
-                origins and not _allowed(origins[0], self.security.allowed_origins)
-            ):
-                return await Response(status_code=403)(scope, receive, send)
-            # A stateless server has no messages to push. An idle GET stream would hold a
-            # connection outside every §7.4 budget.
-            if scope["method"] != "POST":
-                refusal = Response(status_code=405, headers={"Allow": "POST"})
-                return await refusal(scope, receive, send)
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started_at = monotonic()
+        scope["fel.arrived"] = (started_at, datetime.now(UTC))
+        # Reject ambiguous headers before the SDK reads the body or logs rejected values.
+        headers = Headers(scope=scope)
+        hosts = headers.getlist("host")
+        origins = headers.getlist("origin")
+        if len(hosts) != 1 or not _allowed(hosts[0], self.security.allowed_hosts):
+            return await Response(status_code=421)(scope, receive, send)
+        if len(origins) > 1 or (
+            origins and not _allowed(origins[0], self.security.allowed_origins)
+        ):
+            return await Response(status_code=403)(scope, receive, send)
+        # A stateless server has no messages to push. An idle GET stream would hold a
+        # connection outside every §7.4 budget.
+        if scope["method"] != "POST":
+            refusal = Response(status_code=405, headers={"Allow": "POST"})
+            return await refusal(scope, receive, send)
 
         # SDK 2.3's legacy envelope errors include Pydantic's input_value. Scrub only
         # these pre-dispatch JSON responses, leaving protocol codes and IDs intact.
@@ -215,7 +237,42 @@ class _RequestGuard:
                     message["body"] = json.dumps(payload).encode()
             await send(message)
 
-        await self.app(scope, receive, safe_send)
+        ip = _ip(scope)
+        if self.uploads[ip] >= _MAX_UPLOADS_PER_IP or self.uploads.total() >= _MAX_UPLOADS:
+            busy = Response(status_code=503, headers={"Retry-After": "1", "Connection": "close"})
+            return await busy(scope, receive, send)
+        self.uploads[ip] += 1
+        uploading = True
+
+        def uploaded() -> None:
+            nonlocal uploading
+            if uploading:
+                uploading = False
+                self.uploads[ip] -= 1
+                if not self.uploads[ip]:
+                    del self.uploads[ip]
+
+        async def timed_receive() -> Message:
+            # The SDK reads the whole body before it calls a handler, so a client that
+            # stops sending would otherwise hold a connection outside every budget.
+            if not uploading:
+                return await receive()
+            try:
+                with anyio.fail_after(started_at + self.timeout - monotonic()):
+                    message = await receive()
+            except TimeoutError:
+                raise _UploadTimeout from None
+            if message["type"] != "http.request" or not message.get("more_body", False):
+                uploaded()
+            return message
+
+        try:
+            await self.app(scope, timed_receive, safe_send)
+        except _UploadTimeout:
+            late = Response(status_code=408, headers={"Connection": "close"})
+            await late(scope, receive, send)
+        finally:
+            uploaded()
 
 
 def create_app(
@@ -233,7 +290,7 @@ def create_app(
         transport_security=security,
     )
     app.router.routes.append(Route("/mcp", endpoint=server.session_manager.asgi_app))
-    app.add_middleware(_RequestGuard, security=security)
+    app.add_middleware(_RequestGuard, security=security, timeout=admission.timeout)
     return app
 
 

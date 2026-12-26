@@ -33,7 +33,7 @@ def test_canonical_files_bound_reads_to_store(tmp_path):
 
 
 ISSUER = {
-    "entity_id": "04123235-b283-51ee-9040-0ebb8e2176ad",
+    "entity_id": "2ba01322-b01e-5485-a504-5c4a19cedc79",
     "name": "Issuer",
     "cik": "0000000001",
     "ticker": "T",
@@ -139,12 +139,13 @@ def test_http_needs_a_client_budget_below_the_server_budget(backend_env, monkeyp
     [
         [ISSUER | {"entity_id": "id"}],
         [ISSUER | {"entity_id": ISSUER["entity_id"].upper()}],  # never equals a database ID
+        [ISSUER | {"cik": "0000000002"}],  # another issuer's filings under this name
         [ISSUER | {"cik": 1}],
         [ISSUER | {"cik": "1"}],
         [ISSUER | {"name": ""}],
         [{"entity_id": ISSUER["entity_id"]}],
         [ISSUER, ISSUER],
-        [ISSUER, ISSUER | {"entity_id": "5757c2fe-4e12-5666-b964-2ee544512fd0"}],
+        [ISSUER, ISSUER | {"entity_id": "80dd0fc7-8404-5777-a1a8-9921d9ea1a6f"}],
     ],
 )
 def test_a_bad_cohort_row_stops_startup_and_is_named(backend_env, tmp_path, rows):
@@ -160,3 +161,9 @@ def test_no_empty_cohort_or_weak_signing_key(backend_env, monkeypatch, tmp_path)
     (tmp_path / "cohort.json").write_text("[]")
     with pytest.raises(ValueError, match="cohort"):
         runtime.Backend()
+
+
+def test_entity_ids_match_the_ones_ingestion_assigns():
+    from fel_workers.ingestion.company_facts import entity_id_for_cik
+
+    assert ISSUER["entity_id"] == entity_id_for_cik(ISSUER["cik"])

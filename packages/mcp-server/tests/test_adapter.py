@@ -60,11 +60,12 @@ def adapter(service):
         service.open(deadline)
         yield service, service
 
-    return Adapter(session, clock=lambda: NOW)
+    return Adapter(session)
 
 
 @pytest.mark.anyio
 async def test_every_tool_over_sdk(service):
+    before = datetime.now(UTC)
     async with Client(create_server(adapter(service), admission=Admission(rpm=20))) as client:
         for name in CASES:
             result = await client.call_tool(name, fixture(name))
@@ -73,7 +74,7 @@ async def test_every_tool_over_sdk(service):
             assert json.loads(result.content[0].text) == result.structured_content
             request = service.resolve_context.call_args.args[0]
             assert request.require_index == (name == "search_filings")
-            assert request.request_time == NOW
+            assert before <= request.request_time <= datetime.now(UTC)
             assert request.corpus_version_id == fixture(name)["corpus_version_id"]
         assert service.build.call_args.args[0].numeric.value == Decimal("11")
         assert service.open.call_count == 8
@@ -100,7 +101,7 @@ async def test_every_tool_over_sdk(service):
 )
 def test_invalid_before_open(service, name, updates):
     with pytest.raises(i.EvidenceReadError) as exc:
-        adapter(service).call(name, fixture(name) | updates, 100)
+        adapter(service).call(name, fixture(name) | updates, 100, NOW)
     assert exc.value.code == "invalid_input"
     assert "secret" not in exc.value.message
     service.open.assert_not_called()
@@ -108,12 +109,12 @@ def test_invalid_before_open(service, name, updates):
 
 def test_links_bind_cutoff_and_corpus_and_reuse_guard(service):
     api = adapter(service)
-    reply = api.call("get_citation", fixture("get_citation"), 100)
+    reply = api.call("get_citation", fixture("get_citation"), 100, NOW)
     links = [block.uri for block in reply.content if isinstance(block, types.ResourceLink)]
     assert len(links) == 2
     for uri in links:
         service.reset_mock()
-        resource = api.read(uri, 100)
+        resource = api.read(uri, 100, NOW)
         name = "get_citation" if uri.startswith("fel://spans/") else "read_filing"
         assert json.loads(resource.contents[0].text) == fixture(name, "output")
         request = service.resolve_context.call_args.args[0]
@@ -128,7 +129,7 @@ def test_links_bind_cutoff_and_corpus_and_reuse_guard(service):
             uri + "&token=secret",
         ]:
             with pytest.raises(i.EvidenceReadError, match="uri"):
-                api.read(bad, 100)
+                api.read(bad, 100, NOW)
         service.open.assert_not_called()
 
 
@@ -149,27 +150,27 @@ def test_output_limit_counts_one_copy_of_the_evidence_and_its_links(service, cap
         service.get_citation.return_value = replace(result, citation=citation)
 
     text("")
-    spare = MAX_OUTPUT_BYTES - _size(api.call("get_citation", args, 100))
+    spare = MAX_OUTPUT_BYTES - _size(api.call("get_citation", args, 100, NOW))
     text("x" * spare)
-    reply = api.call("get_citation", args, 100)
+    reply = api.call("get_citation", args, 100, NOW)
     assert _size(reply) == MAX_OUTPUT_BYTES
     link = next(b.uri for b in reply.content[1:] if b.uri.startswith("fel://spans/"))
-    api.read(link, 100)
+    api.read(link, 100, NOW)
     text("")
     with pytest.raises(i.EvidenceReadError):
-        api.read(" " * MAX_OUTPUT_BYTES + link, 100)  # the reply repeats the caller's URI
+        api.read(" " * MAX_OUTPUT_BYTES + link, 100, NOW)  # the reply repeats the caller's URI
     text("x" * (spare + 1))
     with caplog.at_level(logging.WARNING), pytest.raises(i.EvidenceReadError) as error:
-        api.call("get_citation", args, 100)
+        api.call("get_citation", args, 100, NOW)
     assert (error.value.code, error.value.field) == ("invalid_input", "span_id")
     assert "get_citation" in caplog.text and str(MAX_OUTPUT_BYTES + 1) in caplog.text
     span = {"document_version_id": args["corpus_version_id"], "start_char": 0, "end_char": 9}
     pins = {key: args[key] for key in ("as_of", "corpus_version_id") if key in args}
     with pytest.raises(i.EvidenceReadError, match="end_char"):
-        api.call("get_citation", span | pins, 100)
+        api.call("get_citation", span | pins, 100, NOW)
     text("資料" * MAX_OUTPUT_BYTES)
     with pytest.raises(i.EvidenceReadError, match="span_id"):
-        api.read(link, 100)
+        api.read(link, 100, NOW)
 
 
 @pytest.mark.parametrize(
@@ -186,7 +187,7 @@ def test_output_limit_counts_one_copy_of_the_evidence_and_its_links(service, cap
 def test_an_oversized_result_names_the_argument_to_reduce(service, monkeypatch, name, field):
     monkeypatch.setattr("fel_mcp.adapter.MAX_OUTPUT_BYTES", 10)
     with pytest.raises(i.EvidenceReadError) as error:
-        adapter(service).call(name, fixture(name), 100)
+        adapter(service).call(name, fixture(name), 100, NOW)
     assert error.value.field == field
     assert error.value.recovery != "Correct the named field and send the request again."
 
@@ -196,7 +197,7 @@ def test_output_that_breaks_the_contract_is_logged_without_its_text(service, cap
     citation = replace(result.citation, text_hash="private text")
     service.get_citation.return_value = replace(result, citation=citation)
     with caplog.at_level(logging.ERROR), pytest.raises(i.EvidenceReadError) as error:
-        adapter(service).call("get_citation", fixture("get_citation"), 100)
+        adapter(service).call("get_citation", fixture("get_citation"), 100, NOW)
     assert error.value.code == "integrity_error"
     assert "get_citation" in caplog.text and "text_hash" in caplog.text
     assert "private text" not in caplog.text
@@ -204,19 +205,56 @@ def test_output_that_breaks_the_contract_is_logged_without_its_text(service, cap
 
 def test_invalid_request_names_constraint_not_private_input(service):
     with pytest.raises(i.EvidenceReadError) as exc:
-        adapter(service).call("verify_claim", {"claim": "never echo this"}, 100)
+        adapter(service).call("verify_claim", {"claim": "never echo this"}, 100, NOW)
     assert exc.value.field == "citations"
     assert "never echo" not in exc.value.message
     with pytest.raises(i.EvidenceReadError) as exc:
-        adapter(service).call("list_filings", {"company": "CRM", "limit": 51}, 100)
+        adapter(service).call("list_filings", {"company": "CRM", "limit": 51}, 100, NOW)
     assert "50" in exc.value.message
 
 
 def test_wire_reads_preserve_the_utc_lower_bound_and_immutable_pins(service):
     api = adapter(service)
     args = fixture("get_citation") | {"as_of": "1993-12-31T19:00:00-05:00"}
-    api.call("get_citation", args, 100)
+    api.call("get_citation", args, 100, NOW)
     assert service.resolve_context.call_args.args[0].as_of == datetime(1994, 1, 1, tzinfo=UTC)
     with pytest.raises(i.EvidenceReadError):
-        api.call("get_citation", args | {"as_of": "1993-12-31T18:59:59-05:00"}, 100)
+        api.call("get_citation", args | {"as_of": "1993-12-31T18:59:59-05:00"}, 100, NOW)
     service.open.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "name,updates,field,constraint",
+    [
+        (
+            "verify_claim",
+            {"citations": [fixture("get_citation") | {"quote": "secret" * 200}]},
+            "citations.0",
+            "oneOf",  # a citation takes no pins, so neither form of it was meant
+        ),
+        (
+            "verify_claim",
+            {"citations": [{"span_id": fixture("get_citation")["span_id"], "quote": "s" * 1001}]},
+            "citations.0.quote",
+            "maxLength 1000",
+        ),
+        ("verify_claim", {"citations": [{"span_id": "secret"}]}, "citations.0.span_id", ""),
+    ],
+)
+def test_a_nested_error_names_its_own_field_and_constraint(
+    service, name, updates, field, constraint
+):
+    with pytest.raises(i.EvidenceReadError) as error:
+        adapter(service).call(name, fixture(name) | updates, 100, NOW)
+    assert error.value.field == field and constraint in error.value.message
+    assert "secret" not in error.value.message
+
+
+def test_a_malformed_identifier_is_never_returned(service, caplog):
+    result = service.get_citation.return_value
+    citation = replace(result.citation, span_id="not-a-uuid")
+    service.get_citation.return_value = replace(result, citation=citation)
+    with pytest.raises(i.EvidenceReadError) as error:
+        adapter(service).call("get_citation", fixture("get_citation"), 100, NOW)
+    assert error.value.code == "integrity_error"
+    assert "not-a-uuid" not in error.value.message + caplog.text

@@ -5,7 +5,8 @@ Operator settings. Startup fails if a required one is missing or invalid.
 - ``FEL_MCP_DATABASE_URL``: a read-only login role, separate from the tenant API's.
 - ``FEL_STORAGE_DIR``: the root of the canonical text objects.
 - ``FEL_MCP_COHORT_FILE``: a JSON list of the served companies, each with ``entity_id``,
-  ``cik`` (10 digits), ``ticker`` (or null) and ``name``.
+  ``cik`` (10 digits), ``ticker`` (or null) and ``name``. The ID must be the one
+  ingestion derives from the CIK.
 - ``FEL_MCP_CURSOR_KEY``: at least 32 random bytes in hex, the same on every replica.
 - ``FEL_MCP_RPM``: calls per minute for the whole replica.
 - ``FEL_MCP_PER_IP_RPM`` (HTTP): calls per minute for one client address, below
@@ -29,7 +30,7 @@ from importlib import import_module
 from pathlib import Path
 from time import monotonic
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, uuid5
 
 import psycopg
 from psycopg_pool import ConnectionPool
@@ -43,6 +44,9 @@ from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.verification_report import DeterministicReportBuilder
 
 _POOL_WAIT_SECONDS = 2.0
+# How ingestion derives an entity ID (fel_workers.ingestion.company_facts). A test keeps
+# the two equal; this server does not import the workers.
+_INGESTION = uuid5(NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion")
 
 
 def _now() -> datetime:
@@ -73,8 +77,9 @@ def _companies(rows: list[dict[str, Any]]) -> dict[str, i.Company]:
         try:
             company = i.Company(**row)
             valid = (
-                str(UUID(company.entity_id)) == company.entity_id
-                and re.fullmatch(r"[0-9]{10}", company.cik)
+                re.fullmatch(r"[0-9]{10}", company.cik)
+                # A mismatch would serve one issuer's filings under another's name.
+                and company.entity_id == str(uuid5(_INGESTION, f"entity|{company.cik}"))
                 and isinstance(company.name, str)
                 and company.name.strip()
                 and (company.ticker is None or isinstance(company.ticker, str))
@@ -144,7 +149,7 @@ def http_app() -> Starlette:
         raise ValueError("FEL_MCP_HOSTS must name at least one host.")
     backend = Backend()
     app = create_app(
-        Adapter(backend.session, clock=_now),
+        Adapter(backend.session),
         admission=_http_admission(),
         allowed_hosts=hosts,
         allowed_origins=_names("FEL_MCP_ORIGINS"),
@@ -165,4 +170,4 @@ async def stdio() -> None:
     backend = Backend()
     admission = Admission(rpm=int(os.environ["FEL_MCP_RPM"]))
     with backend.pool:
-        await run_stdio(Adapter(backend.session, clock=_now), admission=admission)
+        await run_stdio(Adapter(backend.session), admission=admission)
