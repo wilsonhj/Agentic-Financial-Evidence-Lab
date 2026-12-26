@@ -26,10 +26,11 @@ from fel_mcp.admission import Admission
 from fel_retrieval.evidence.interfaces import EvidenceReadError
 
 _LOG = logging.getLogger(__name__)
-# Every open HTTP request, from its headers to the end of its response. Admission (§7.4)
-# counts only the evidence read in between, so these are higher.
-_MAX_OPEN = 64
-_MAX_OPEN_PER_IP = 16
+# Every open HTTP request, from its headers to the end of its response. These only stop
+# abuse. They sit far above admission (§7.4), whose refusals tell the client when to
+# retry, because many users share the few addresses of a hosted MCP client.
+_MAX_OPEN = 256
+_MAX_OPEN_PER_IP = 128
 _MAX_BODY_BYTES = 256 * 1024  # the largest valid call, with every character escaped, fits
 
 

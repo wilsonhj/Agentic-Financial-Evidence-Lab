@@ -455,7 +455,8 @@ async def test_the_cutoff_is_when_the_request_arrived_not_when_its_body_did() ->
     assert stub.arrived <= started
 
 
-async def test_a_client_that_stops_reading_is_dropped() -> None:
+async def test_a_client_that_stops_reading_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(transport, "_MAX_OPEN_PER_IP", 2)
     app = _app(Stub(), Admission(rpm=60, timeout=0.2))
 
     class Unread(Upload):
@@ -464,7 +465,7 @@ async def test_a_client_that_stops_reading_is_dropped() -> None:
             await anyio.sleep_forever()
 
     async with app.router.lifespan_context(app):
-        for _ in range(transport._MAX_OPEN_PER_IP + 1):  # each one gives its place back
+        for _ in range(3):  # each one gives its place back
             upload = Unread(app)
             await upload.feed.send({"type": "http.request", "body": BODY, "more_body": False})
             with anyio.fail_after(2):
