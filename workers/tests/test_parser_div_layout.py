@@ -161,6 +161,11 @@ def test_template_text_is_not_prose() -> None:
     assert _texts(_parse("<template><p>Secret.</p></template><p>Seen.</p>")) == ["Seen."]
 
 
+@pytest.mark.parametrize("tag", ["script", "style", "title", "template"])
+def test_the_text_of_an_unclosed_unseen_element_is_not_prose(tag: str) -> None:
+    assert _texts(_parse(f"<p>Seen.</p><div><{tag}>Secret words")) == ["Seen."]
+
+
 def test_inline_xbrl_header_text_is_not_prose() -> None:
     note = (
         '<ix:hidden><ix:nonNumeric name="dei:X" contextRef="c1">Secret.</ix:nonNumeric></ix:hidden>'
@@ -400,13 +405,9 @@ def test_css_comments_and_strings_do_not_change_what_a_style_hides(
     assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
 
 
-@pytest.mark.parametrize(
-    ("display", "hidden"),
-    [("block", False), ("inline !important", False), ("none", True), ("bogus", True), ("", True)],
-)
-def test_an_inline_display_overrides_the_hidden_attribute(display: str, hidden: bool) -> None:
-    html = f'<p hidden style="display:{display}">Net revenue grew.</p><p>Seen.</p>'
-    assert _texts(_parse(html)) == (["Seen."] if hidden else ["Net revenue grew.", "Seen."])
+def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
+    html = '<p hidden style="display:block">Draft.</p><p>Seen.</p>'
+    assert _texts(_parse(html)) == ["Seen."]
 
 
 def test_a_hidden_fact_is_kept_but_its_paragraph_is_not_a_passage() -> None:

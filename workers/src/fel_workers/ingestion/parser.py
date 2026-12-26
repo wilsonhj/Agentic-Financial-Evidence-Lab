@@ -107,12 +107,6 @@ _ENDS_TABLE_PART = {
 }
 # The end tag of one of these takes effect even while a block inside it is open.
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
-# A value of these overrides the hidden attribute.
-_SHOWN = frozenset(
-    "block contents flex flow-root grid inline inline-block inline-flex inline-grid inline-table"
-    " list-item table table-caption table-cell table-footer-group table-header-group table-row"
-    " table-row-group".split()
-)
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 # Neither can hold a declaration, and a "/*" inside a string opens no comment.
@@ -266,9 +260,11 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
     """Whether a browser leaves this element out, and its own visibility if it sets one.
 
     Nothing inside an element that is left out can be seen, but a descendant
-    of an invisible one can make itself visible again.
+    of an invisible one can make itself visible again. An element with the
+    hidden attribute counts as left out even if its style sets a display:
+    losing a passage is safer than citing one that a reader may not see.
     """
-    if tag in _UNSEEN_TAGS:
+    if tag in _UNSEEN_TAGS or "hidden" in attrs:
         return True, None
     style: dict[str, str] = {}
     css = _CSS_STRING_OR_COMMENT.sub("", attrs.get("style") or "")
@@ -278,9 +274,8 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
             style[name] = value
     visibility = style.get("visibility", "").removesuffix("!important")
     visibility = "visible" if visibility == "initial" else visibility
-    display = style.get("display", "").removesuffix("!important")
     return (
-        display.startswith("none") or ("hidden" in attrs and display not in _SHOWN),
+        style.get("display", "").startswith("none"),
         visibility if visibility in ("visible", "hidden", "collapse") else None,
     )
 
@@ -519,9 +514,10 @@ class _FilingHTMLParser(HTMLParser):
             self._invisible_from = None
 
     def _merge_hidden_ranges(self) -> None:
-        # These may lack an end tag. Any other element still open is a stray
-        # tag, which must not hide the rest of the filing.
-        for tag in ("p", "li", "dd", "dt"):
+        # These may lack an end tag, or show nothing up to the end without one.
+        # Any other element still open is a stray tag, which must not hide the
+        # rest of the filing.
+        for tag in ("p", "li", "dd", "dt", *_UNSEEN_TAGS):
             if self._open_at[tag]:
                 self._close_from(self._open_at[tag][0])
         text = self.canonical_text
