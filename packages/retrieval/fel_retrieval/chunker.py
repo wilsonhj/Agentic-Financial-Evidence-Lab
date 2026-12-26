@@ -43,6 +43,7 @@ class TableRowCandidate:
     content: str | None
     text_hash: str | None
     heading_path: tuple[str, ...]
+    from_cells: bool = False
 
 
 def _path(value: Any) -> tuple[str, ...]:
@@ -66,8 +67,7 @@ def passage_candidates(corpus: Mapping[str, Any]) -> list[PassageCandidate]:
     row_ids = {
         _row_span_id(str(table["id"]), index)
         for table in corpus.get("tables", [])
-        for index, row in enumerate(table.get("rows", []))
-        if isinstance(row, (list, tuple))
+        for index in range(len(table.get("rows", [])))
     }
     out: list[PassageCandidate] = []
     for span in corpus.get("source_spans", []):
@@ -174,6 +174,7 @@ def table_row_candidates(corpus: Mapping[str, Any]) -> list[TableRowCandidate]:
                     content=str(span["text"]),
                     text_hash=str(span["text_hash"]),
                     heading_path=heading or _path(span.get("heading_path")),
+                    from_cells=isinstance(row, (list, tuple)),
                 )
             )
     return out

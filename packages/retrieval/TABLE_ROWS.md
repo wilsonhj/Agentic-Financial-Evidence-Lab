@@ -16,8 +16,11 @@ Pass the stored arrays through unchanged. As for passages, supply each span's
 `text` from its stored offsets into the selected version's canonical text.
 Retrieval looks up the row ID directly, checks section and supplied document
 metadata, and compares cell text ignoring layout whitespace. It rechecks
-offsets and the hash against **unmodified** canonical text. There is no text
-search fallback. Row spans are not indexed again as passages.
+offsets and the hash against **unmodified** canonical text. Within one table,
+verified array rows must have disjoint slices in body order. Both sides of a
+conflict are rejected; explicit legacy references and facts can share a slice.
+There is no text search fallback. Dedicated row spans are not indexed again
+as passages, even if the stored row is malformed.
 
 ## Rollout
 

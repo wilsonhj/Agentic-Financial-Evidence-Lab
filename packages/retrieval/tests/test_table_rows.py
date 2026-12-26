@@ -79,6 +79,38 @@ def test_legacy_cell_lists_never_borrow_a_passage_or_crash_the_build() -> None:
     assert all(r.source_span_id is None for r in result.rejections)
 
 
+@pytest.mark.parametrize("malformed", [None, {}, 12])
+def test_malformed_row_never_republishes_a_dedicated_span_as_prose(malformed: object) -> None:
+    corpus = _corpus("<table><tr><td>Cost</td><td>12</td></tr></table>")
+    corpus["tables"][0]["rows"] = [malformed]
+    result = build_items(corpus, index_version_id=INDEX)
+    assert not result.items
+    assert [r.code for r in result.rejections] == ["UNANCHORED_TABLE_ROW"]
+
+
+@pytest.mark.parametrize("starts", [(0, 0), (4, 0), (0, 2)])
+def test_repeated_rows_need_ordered_disjoint_slices(starts: tuple[int, int]) -> None:
+    corpus = _corpus("<table>" + "<tr><td>a a</td></tr>" * 3 + "</table>")
+    assert corpus["canonical_text"] == "a a\na a\na a\n"
+    spans = sorted(corpus["source_spans"], key=lambda s: s["start_char"])
+    for span, start in zip(spans[:2], starts, strict=True):
+        text = corpus["canonical_text"][start : start + 3]
+        span.update(start_char=start, end_char=start + 3, text=text, text_hash=content_sha256(text))
+    # Explicit references and facts may legitimately share a derived row span.
+    corpus["tables"][0]["rows"] = [*corpus["tables"][0]["rows"], {"source_span_id": spans[2]["id"]}]
+    corpus["financial_facts"] = [{"id": "fact", "source_span_id": spans[2]["id"]}]
+    result = build_items(corpus, index_version_id=INDEX)
+    assert [(i.kind, i.table_row_index) for i in result.items] == [
+        ("fact", None),
+        ("table_row", 2),
+        ("table_row", 3),
+    ]
+    assert {(r.code, r.table_row_index) for r in result.rejections} == {
+        ("UNANCHORED_TABLE_ROW", 0),
+        ("UNANCHORED_TABLE_ROW", 1),
+    }
+
+
 @pytest.mark.parametrize("field", ["section_id", "document_id", "document_version_id"])
 @pytest.mark.parametrize("collection", ["source_spans", "tables"])
 def test_no_cross_scope_anchor(field: str, collection: str) -> None:

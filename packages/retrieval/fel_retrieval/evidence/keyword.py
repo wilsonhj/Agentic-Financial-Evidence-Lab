@@ -96,13 +96,13 @@ def _document(
         }
         for fact in fact_rows
     ]
-    # Raw cell arrays have no verified anchor. Preserve their row positions
-    # and let build_items record UNANCHORED_TABLE_ROW instead of guessing.
+    # The chunker verifies cell arrays by table ID and stored body-row position.
+    # Preserve legacy mappings too; unanchored rows are rejected by build_items.
     tables = [
         {
             "id": str(table),
             "section_id": str(section),
-            "rows": [item if isinstance(item, dict) else {} for item in rows],
+            "rows": rows,
         }
         for table, section, rows in conn.execute(
             "SELECT id, section_id, rows FROM tables_meta "

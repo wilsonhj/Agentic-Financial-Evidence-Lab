@@ -1828,7 +1828,9 @@ packages:
       - workers/tests/test_parser*.py
       - workers/tests/fixtures/**
       - packages/retrieval/fel_retrieval/chunker.py
+      - packages/retrieval/fel_retrieval/evidence/keyword.py
       - packages/retrieval/fel_retrieval/item_builder.py
+      - packages/retrieval/tests/evidence/test_table_rows_db.py
       - packages/retrieval/tests/test_table*.py
       - packages/retrieval/TABLE_ROWS.md
       - workers/README.md # Coordinator: link the package note.
