@@ -45,7 +45,8 @@ full verified row. A document with no remaining items still stops publication.
 Before re-ingesting, run `parse_filing(raw).reader_warning` offline for
 each filing. Stop rollout for any non-empty result and retain the previous
 corpus pin. A row sharing an existing fact or paragraph range costs no extra
-span, but a dedicated row adds one. Above 10,000 target spans the reader
+span, but a dedicated row adds one. From `fel-parser/1.3.0`, so does each
+passage of prose laid out with `<div>`. Above 10,000 target spans the reader
 returns 413 `READER_TOO_LARGE` even without siblings (ADR-0021 §3.3).
 Unpinned readers select the latest parsed version. Ingestion preserves all
 evidence and reports this warning in the job diagnostic, including on replay;

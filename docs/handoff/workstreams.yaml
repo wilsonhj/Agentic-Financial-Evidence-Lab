@@ -1854,6 +1854,7 @@ packages:
       - workers/tests/test_parser*.py
       - workers/tests/fixtures/**
       - packages/retrieval/tests/evidence/test_div_layout_db.py
+      - packages/retrieval/TABLE_ROWS.md # Reader-span note only.
   - id: FIX-NUMERIC-SIGN-PARSING
     issue: 410
     tasks: [] # Finding C3: parse_numeric drops the sign of non-dollar and U+2212 negatives.

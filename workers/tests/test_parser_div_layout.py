@@ -118,6 +118,12 @@ def test_a_fact_covering_its_whole_block_shares_the_passage() -> None:
     assert [fact.span_id for fact in parsed.facts] == [parsed.spans[0].id, parsed.spans[2].id]
 
 
+@pytest.mark.parametrize("blocks", [10_000, 10_001])
+def test_div_passages_count_towards_the_reader_warning(blocks: int) -> None:
+    warning = parse_filing(b"<div>Text.</div>" * blocks).reader_warning
+    assert (warning is not None) == (blocks > 10_000)
+
+
 def test_layout_does_not_change_canonical_text() -> None:
     parsed = _parse("<div>a<span>b</span></div><table><tr><td>c</td></tr></table>")
     assert parsed.text == "a b\nc\n"
