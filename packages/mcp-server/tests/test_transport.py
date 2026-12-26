@@ -140,6 +140,15 @@ async def test_safe_failures_and_unknown_tool(caplog: pytest.LogCaptureFixture) 
     assert "private prompt" not in caplog.text
 
 
+async def test_a_call_to_an_unknown_tool_uses_the_budget() -> None:
+    async with Client(create_server(Stub(), admission=Admission(rpm=1))) as client:
+        with pytest.raises(MCPError, match="Unknown tool"):
+            await client.call_tool("private prompt", {})
+        for name in ("private prompt", "get_citation"):
+            limited = await client.call_tool(name, {"span_id": "B"})
+            assert limited.structured_content["error"]["code"] == "rate_limited"
+
+
 @pytest.mark.parametrize("version", ["2025-11-25", "2026-07-28"])
 async def test_reject_wrong_host_and_origin_before_lookup(version: str) -> None:
     stub = Stub()

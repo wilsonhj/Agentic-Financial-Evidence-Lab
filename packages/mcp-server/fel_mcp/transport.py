@@ -130,10 +130,13 @@ def create_server(adapter: _Adapter, *, admission: Admission) -> Server:
     async def call(
         ctx: ServerRequestContext, params: types.CallToolRequestParams
     ) -> types.CallToolResult:
-        if params.name not in schemas:
-            raise MCPError(types.INVALID_PARAMS, "Unknown tool.")
         ip, started_at, arrived = _peer(ctx)
         try:
+            if params.name not in schemas:
+                # §7.4 counts every tools/call. Never log the name: the caller chose it.
+                with _logged("unknown tool"):
+                    await admission.run(ip, lambda deadline: None, started_at=started_at)
+                raise MCPError(types.INVALID_PARAMS, "Unknown tool.")
             with _logged(params.name) as pins:
                 result = await admission.run(
                     ip,
