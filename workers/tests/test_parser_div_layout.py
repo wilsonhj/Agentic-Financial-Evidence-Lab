@@ -123,6 +123,75 @@ def test_layout_does_not_change_canonical_text() -> None:
     assert parsed.text == "a b\nc\n"
 
 
+HIDING = [
+    "hidden",
+    'hidden=""',
+    'style="display:none"',
+    'style="color:red; DISPLAY : None !important; display:block"',
+    'style="visibility:hidden"',
+]
+
+
+@pytest.mark.parametrize("tag", ["div", "p", "span"])
+@pytest.mark.parametrize("hiding", HIDING)
+def test_text_that_a_reader_cannot_see_is_never_a_passage(tag: str, hiding: str) -> None:
+    secret = f"<{tag} {hiding}>Secret <b>nested</b> 7</{tag}>"
+    plain = _parse(f"<div>Seen.</div><{tag}>Secret <b>nested</b> 7</{tag}><div>Also.</div>")
+    parsed = _parse(f"<div>Seen.</div>{secret}<div>Also.</div>")
+    assert _texts(parsed) == ["Seen.", "Also."]
+    assert parsed.text == plain.text
+    for block in ("div", "p"):
+        inside = _parse(f"<{block}>Before <span {hiding}>secret</span> after.</{block}>")
+        assert _texts(inside) == ["Before", "after."]
+
+
+@pytest.mark.parametrize("block", ["<div>Secret.</div>", "<p>Secret.</p>", "Secret."])
+def test_blocks_inside_a_hidden_subtree_stay_hidden(block: str) -> None:
+    html = f'<div style="display:none"><div>x</div>{block}<br><img src="a">{block}</div>'
+    assert _texts(_parse(html + "<p>Seen.</p>")) == ["Seen."]
+
+
+def test_template_text_is_not_prose() -> None:
+    assert _texts(_parse("<template><p>Secret.</p></template><p>Seen.</p>")) == ["Seen."]
+
+
+def test_inline_xbrl_header_text_is_not_prose() -> None:
+    note = (
+        '<ix:hidden><ix:nonNumeric name="dei:X" contextRef="c1">Secret.</ix:nonNumeric></ix:hidden>'
+    )
+    header = _IX_HEADER.replace("<ix:header>", f"<ix:header>{note}")
+    for html in (header, header.replace(' style="display:none"', "")):
+        assert _texts(_parse(html + "<div>Seen.</div>")) == ["Seen."]
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "<br hidden>",
+        '<img style="display:none">',
+        '<div style="display:none"/>',
+        '<div style="display:none">',
+        "<p hidden>",
+        "<div><span hidden></div>",
+        "<div hidden></span></p></div>",
+    ],
+)
+def test_a_stray_hiding_tag_does_not_hide_the_rest_of_the_filing(stray: str) -> None:
+    assert _texts(_parse(f"{stray}<div>Seen.</div><p>Also.</p>")) == ["Seen.", "Also."]
+
+
+def test_a_visible_style_or_an_invisible_character_does_not_cut_prose() -> None:
+    assert _texts(_parse('<p style="display:block;overflow:hidden">Seen.</p>')) == ["Seen."]
+    parsed = _parse('<p>One <span style="visibility:hidden">\u200b</span> two.</p>')
+    assert _texts(parsed) == ["One \u200b two."]
+
+
+def test_a_hidden_fact_is_kept_but_its_paragraph_is_not_a_passage() -> None:
+    parsed = _parse(_IX_HEADER + f"<div hidden>Assets were {_FACT.format('7')}.</div><p>Seen.</p>")
+    assert [fact.raw_text for fact in parsed.facts] == ["7"]
+    assert sorted(_texts(parsed)) == ["7", "Seen."]
+
+
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("sec_excerpt_*.html")), ids=lambda p: p.stem)
 def test_committed_sec_excerpts_verify(path: pathlib.Path) -> None:
     _verify(parse_filing(path.read_bytes()))
@@ -246,6 +315,11 @@ def test_an_uncertain_outline_keeps_one_section(html: str) -> None:
 def test_financial_statements_after_item_16_are_not_labelled_form_10_k_summary() -> None:
     parsed = _parse(_filing(TEN_K) + _div("Item 16. Form 10-K Summary") + _div("None.") * 9)
     assert _headings(parsed) == [ROOT_HEADING, *TEN_K]
+
+
+def test_a_hidden_heading_opens_no_section() -> None:
+    hidden = _filing(TEN_K).replace(_div(TEN_K[2]), f"<div hidden>{TEN_K[2]}</div>")
+    assert _headings(_parse(hidden)) == [ROOT_HEADING]
 
 
 def test_html_headings_take_precedence_over_item_text() -> None:

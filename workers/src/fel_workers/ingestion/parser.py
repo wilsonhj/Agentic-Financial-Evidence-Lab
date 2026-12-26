@@ -10,7 +10,8 @@ Stdlib-only (``html.parser``); no new root dependency. Produces:
 - stable source spans (contract source-span/v1): deterministic UUIDv5 ids,
   character offsets into the canonical text, and a sha256 text hash. Prose
   outside tables gets one span per ``<p>`` or, in filings laid out with
-  ``<div>``, one per run of text between block boundaries (issue #478);
+  ``<div>``, one per run of text between block boundaries (issue #478).
+  Text that the filing hides from its reader is never a passage;
 - extracted tables (caption, header row, body rows) with nested-table
   support — both the outer and inner tables are emitted, outer rows intact;
 - raw inline-XBRL facts (nesting supported via a fact stack) with their
@@ -34,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -77,7 +79,10 @@ ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.de
 _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_LEVELS})
 # Their text reaches the canonical rendering, but no reader sees it as prose.
-_UNSEEN_TAGS = frozenset({"title", "style", "script"})
+_UNSEEN_TAGS = frozenset({"title", "style", "script", "template"})
+_VOID_TAGS = frozenset(
+    "area base br col embed hr img input link meta param source track wbr".split()
+)
 ROOT_HEADING = "(document)"
 
 
@@ -203,6 +208,20 @@ class _TableState:
     in_caption: bool = False
 
 
+def _is_hidden(tag: str, attrs: Mapping[str, str | None]) -> bool:
+    """Whether a browser shows nothing of this element."""
+    if tag in _UNSEEN_TAGS or "hidden" in attrs:
+        return True
+    style: dict[str, str] = {}
+    for declaration in "".join((attrs.get("style") or "").lower().split()).split(";"):
+        name, _, value = declaration.partition(":")
+        if value.endswith("!important") or not style.get(name, "").endswith("!important"):
+            style[name] = value
+    return style.get("display", "").startswith("none") or style.get("visibility", "").startswith(
+        ("hidden", "collapse")
+    )
+
+
 class _FilingHTMLParser(HTMLParser):
     """Single-pass walk building canonical text, sections, spans, and facts."""
 
@@ -239,7 +258,10 @@ class _FilingHTMLParser(HTMLParser):
         # The open run of text outside tables, and whether it holds a letter.
         self._run_start: int | None = None
         self._run_has_letter = False
-        self._in_unseen = False
+        # Open elements, each with its start if it hides its content.
+        self._open: list[tuple[str, int | None]] = []
+        self._open_counts: Counter[str] = Counter()
+        self._hidden_ranges: list[tuple[int, int]] = []
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
         self.contexts: dict[str, XbrlContext] = {}
@@ -298,9 +320,60 @@ class _FilingHTMLParser(HTMLParser):
         if not self._table_stack and self._pos - start <= MAX_HEADING_CHARS:
             self.heading_blocks.append((start, self._pos))
 
+    def _open_element(self, tag: str, attrs: Mapping[str, str | None]) -> None:
+        # A void tag never closes. Ignoring <html> and <body> as well leaves an
+        # element that the filing never closes open, so that it hides nothing.
+        if tag not in _VOID_TAGS and tag not in ("html", "body"):
+            self._open.append((tag, self._pos if _is_hidden(tag, attrs) else None))
+            self._open_counts[tag] += 1
+
+    def _close_element(self, tag: str) -> None:
+        """Close the nearest such element and, as a browser does, all inside it."""
+        while self._open_counts[tag]:
+            name, hidden_from = self._open.pop()
+            self._open_counts[name] -= 1
+            if hidden_from is not None:
+                self._hidden_ranges.append((hidden_from, self._pos))
+            if name == tag:
+                break
+
+    def _cut_hidden_text(self) -> None:
+        text = self.canonical_text
+        merged: list[tuple[int, int]] = []
+        for start, end in sorted(self._hidden_ranges):
+            if merged and start <= merged[-1][1]:
+                start, end = merged[-1][0], max(end, merged[-1][1])
+                merged.pop()
+            merged.append((start, end))
+        # Filers also hide zero-width characters: those need no cut.
+        hidden = [(a, b) for a, b in merged if any(map(str.isalnum, text[a:b]))]
+        ends = [end for _, end in hidden]
+
+        def first_cut(start: int) -> int:
+            return bisect_right(ends, start)
+
+        visible: list[tuple[int, int, int]] = []
+        for section, start, end in self.paragraph_ranges:
+            cut = first_cut(start)
+            if cut == len(hidden) or hidden[cut][0] >= end:
+                visible.append((section, start, end))
+                continue
+            while start < end:
+                cut_start, cut_end = hidden[cut] if cut < len(hidden) else (end, end)
+                if any(map(str.isalpha, text[start : min(cut_start, end)])):
+                    visible.append((section, start, min(cut_start, end)))
+                start, cut = cut_end, cut + 1
+        self.paragraph_ranges = visible
+        self.heading_blocks = [
+            (start, end)
+            for start, end in self.heading_blocks
+            if (cut := first_cut(start)) == len(hidden) or hidden[cut][0] >= end
+        ]
+
     def close(self) -> None:
         super().close()
         self._end_run()
+        self._cut_hidden_text()
 
     # -- HTMLParser hooks --------------------------------------------------------
 
@@ -314,9 +387,9 @@ class _FilingHTMLParser(HTMLParser):
             return
         if tag in _BLOCK_TAGS:
             self._end_run()
+            self._close_element("p")  # HTML lets a block end an open paragraph.
             self._newline()
-        if tag in _UNSEEN_TAGS:
-            self._in_unseen = True
+        self._open_element(tag, attr_map)
         if tag in _HEADING_LEVELS:
             self._heading_start = self._pos
             self._heading_level = _HEADING_LEVELS[tag]
@@ -371,8 +444,7 @@ class _FilingHTMLParser(HTMLParser):
             return
         if tag in _BLOCK_TAGS:
             self._end_run()
-        elif tag in _UNSEEN_TAGS:
-            self._in_unseen = False
+        self._close_element(tag)
         if tag in _HEADING_LEVELS and self._heading_start is not None:
             self._close_heading()
         elif tag == "p" and self._block_start is not None:
@@ -434,7 +506,7 @@ class _FilingHTMLParser(HTMLParser):
                 if cell_parts and not cell_parts[-1].endswith(" "):
                     cell_parts.append(" ")
                 cell_parts.append(normalized)
-        elif not self._table_stack and not self._in_unseen and self._heading_start is None:
+        elif not self._table_stack and self._heading_start is None:
             if self._run_start is None and not data.isspace():
                 self._run_start = self._pos
             self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
