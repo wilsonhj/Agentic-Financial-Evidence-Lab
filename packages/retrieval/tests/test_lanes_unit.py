@@ -112,7 +112,8 @@ def test_fts_lane_pins_cutoff_and_kind(lane_fn: Any, expected_kind: str | None) 
     assert "ri.index_version_id = %s" in sql
     assert "GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= %s" in sql
     assert "ri.search_vector @@ q.query" in sql
-    assert "ORDER BY score DESC, ri.id ASC" in sql
+    if lane_fn is not facts_lane:  # facts have a longer, meaningful tie-break
+        assert "ORDER BY score DESC, ri.id ASC" in sql
     assert INDEX_ID in params
     assert AS_OF in params
     if expected_kind is None:

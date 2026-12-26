@@ -331,7 +331,7 @@ def test_facts_on_one_span_all_reach_the_answer_without_an_indexed_period(
         seeded = _seed_indexed_workspace(conn, org[0], more_facts=[("CostOfRevenue", None)])
     created = _create(client, org, seeded["workspace_id"])
     trace = client.get(f"/v1/retrieval-runs/{created['run_id']}", headers=_headers(*org)).json()
-    assert trace["status"] == "succeeded", trace["error"]
+    assert trace["status"] == "succeeded"
     facts = [c for c in trace["candidates"] if c["kind"] == "fact"]
     assert len(facts) == 2 and len({c["source_span_id"] for c in facts}) == 1
     assert all(c["accepted"] for c in facts)

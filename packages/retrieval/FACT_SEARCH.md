@@ -8,25 +8,60 @@ Index, corpus, publication cutoff and explicit filters still apply.
 
 The description exists only during search. PostgreSQL splits XBRL names,
 stems English words and counts distinct matches in the concept and label.
-One matching word is sufficient. Dimension matches favor specific segments;
-otherwise undimensioned facts get a small preference. Duration, leading
-concept word and concept length help break ties. Literal cell search still
-works. No provider, migration or index rebuild is needed to query an
-existing index. Passage and table search are unchanged.
+One matching word is sufficient. No provider, migration or index rebuild is
+needed to query an existing index. Passage and table search are unchanged.
 
-Explicit ISO dates, English month-day-year dates and ISO `start/end` pairs
-narrow by instant, end or exact interval. A calendar year narrows dated rows;
-a fiscal year is only a hint because issuer calendars differ. Quarter and
-annual wording favor roughly 91 and 365 days, respectively. These are ranking
-heuristics, not fiscal-calendar resolution, synonym expansion or proof that
-a value answers the question. Use explicit periods when known. Search uses
-the first 4,000 input characters and up to 64 distinct English words of 2–100
-letters; the separate literal fallback is limited to 512 characters. Derived
-text is computed at query time, so cost depends on the scoped fact count.
+Facts are ranked by one score, which is a sum:
+
+- one point for each metric word matched, plus the matched share of the
+  concept's words, plus 0.15 when its first word matches;
+- for each dimension, plus the matched share of the member's words when the
+  question names it, or minus one when it does not. A consolidated amount
+  therefore precedes its segments unless the question names a segment. The
+  first word alone of an issuer's own member does not name it, because it is
+  often the brand;
+- one point when the literal cell text matches or an exact date or ISO
+  `start/end` pair matches;
+- half a point each for the year, the fiscal quarter, the length of the
+  period (three, six, nine or twelve months; a balance at the fiscal year end
+  counts as annual) and the filing date.
+
+**Dates are hints, never filters.** “Due 2030” names an instrument, “filed
+February 15, 2025” a filing, “2020 to 2024” and “since 2021” every year in the
+range, and “December 31, 2024 and 2023” both dates. A year alone favors the
+full year. An impossible date such as February 31 returns nothing. Use
+`LaneQuery.periods` to filter.
+
+The fiscal year and quarter numbers come from the month in which the issuer's
+reported full years end. When no full year is in scope, the quarter number is
+not used, so “Q1” and “Q3” then rank alike. A fourth quarter is usually not
+reported as a fact; the full year comes first instead.
+
+Equal scores are ordered by: the first copy of each fact before its repeats
+(canonical before `duplicate_of`, then the newest filing within the cutoff, so
+a restated value precedes the value it replaced); the latest period end; full
+years, then quarters, then other lengths; the newest filing; concept and
+dimensions; and last the item id.
+
+These are ranking heuristics, not proof that a value answers the question.
+There is no synonym expansion beyond EPS, R&D, SG&A, “United States” and four
+standard tags (revenue, cost of revenue, deferred revenue and carrying value):
+“free cash flow”, “capital expenditures” or “tax provision” match only on the
+words they share with a tag. A segment tagged under another name is not found
+by the printed name. If the requested segment or period is not reported, the
+nearest fact still ranks first, so check its concept, period and dimensions.
+
+Search uses the first 4,000 input characters and up to 64 distinct English
+words of 2–100 letters; the separate literal fallback is limited to 512
+characters. Words are compared once per distinct concept and dimension set at
+query time, but every scoped fact is read, so cost grows with the number of
+facts of the issuer.
 
 The ranked trace retains fact, table and passage hits with their actual lane
-ranks. Answer context takes each versioned span once, in first-hit order,
-preferring a fact over a table row and a table row over a passage. Other hits
-for selected spans are marked `duplicate_source_span`. The original cell,
+ranks. Answer context takes each versioned span in first-hit order, preferring
+a fact over a table row and a table row over a passage. Every fact on a span is
+kept, because one printed number can carry several facts, such as basic and
+diluted EPS. Table rows and passages left out for this reason are marked
+`duplicate_source_span`. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.

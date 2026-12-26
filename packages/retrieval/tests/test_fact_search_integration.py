@@ -51,9 +51,11 @@ def _id() -> str:
     return str(uuid.uuid4())
 
 
-def _index_document(conn: Any, spec: Any, issuer: str, published: str) -> dict[str, str]:
+def _index_document(
+    conn: Any, spec: Any, issuer: str, published: str, cells: list[Any] = _CELLS
+) -> dict[str, str]:
     doc, version, section = _id(), _id(), _id()
-    text = "\n".join(cell[0] for cell in _CELLS)
+    text = "\n".join(cell[0] for cell in cells)
     conn.execute(
         "INSERT INTO documents (id, entity_id, accession, source_url, content_hash, "
         "storage_key, published_at) VALUES (%s, %s, %s, 'https://example.test', %s, %s, %s)",
@@ -75,7 +77,7 @@ def _index_document(conn: Any, spec: Any, issuer: str, published: str) -> dict[s
     )
     ids = {}
     spans, facts = [], []
-    for cell, concept, label, start, end, dimensions in _CELLS:
+    for cell, concept, label, start, end, dimensions in cells:
         span, fact = _id(), _id()
         ids[cell] = fact
         lo, hi = text.index(cell), text.index(cell) + len(cell)
@@ -194,7 +196,8 @@ def test_comparison_keeps_each_interval_paired(
     base, ids = index
     query = replace(base, query_text=f"Operating income {comparison} vs 2024-08-01/2024-10-31")
     # The YTD row starts with the first quarter and ends with the second requested quarter.
-    assert {h.financial_fact_id for h in facts_lane(pg_conn, query)} == {ids["6,456"], ids["5,456"]}
+    top = facts_lane(pg_conn, query)[:2]
+    assert {h.financial_fact_id for h in top} == {ids["6,456"], ids["5,456"]}
 
 
 @pytest.mark.parametrize("label", ["FY2023", "FY 2023", "FY-2023", "FY'2023", "FY’2023", "FY‑2023"])
@@ -217,7 +220,7 @@ def test_metadata_respects_all_filters_and_rejects_unrelated_terms(
     assert not facts_lane(pg_conn, replace(query, forms=("10-K",)))
     assert not facts_lane(pg_conn, replace(query, corpus_version_id=_id()))
     in_year = replace(base, query_text="How much was goodwill in 2023?")
-    assert [h.financial_fact_id for h in facts_lane(pg_conn, in_year)] == [ids["2024"]]
+    assert facts_lane(pg_conn, in_year)[0].financial_fact_id == ids["2024"]
     for question in (
         "Unknown metricless ratio in 2024?",
         "Goodwill at 2024-02-31",
@@ -226,3 +229,147 @@ def test_metadata_respects_all_filters_and_rejects_unrelated_terms(
         "x " * 2000,
     ):
         assert not facts_lane(pg_conn, replace(base, query_text=question))
+
+
+_REVENUE = "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
+_EMEA = {"srt:StatementGeographicalAxis": "us-gaap:EMEAMember"}
+_IPHONE = {"srt:ProductOrServiceAxis": "ex:IPhoneMember"}
+_CLASS_B = {"us-gaap:StatementClassOfStockAxis": "us-gaap:CommonClassBMember"}
+_NOTES_2030 = {"us-gaap:DebtInstrumentAxis": "ex:ConvertibleSeniorNotesDue2030Member"}
+_NOTES_2027 = {"us-gaap:DebtInstrumentAxis": "ex:ConvertibleSeniorNotesDue2027Member"}
+_NOTES = "us-gaap:ConvertibleNotesPayable"
+# Three annual reports of one calendar-year issuer. Each reports a comparative year.
+_FILINGS = {
+    "2023-02-15": [
+        ("revenue 2021", _REVENUE, "2021-01-01", "2021-12-31", {}),
+        ("revenue 2022", _REVENUE, "2022-01-01", "2022-12-31", {}),
+        ("goodwill 2022", "us-gaap:Goodwill", None, "2022-12-31", {}),
+    ],
+    "2025-02-15": [
+        ("revenue 2023", _REVENUE, "2023-01-01", "2023-12-31", {}),
+        ("revenue 2024", _REVENUE, "2024-01-01", "2024-12-31", {}),
+        ("revenue 2024 Q1", _REVENUE, "2024-01-01", "2024-03-31", {}),
+        ("revenue 2024 Q2", _REVENUE, "2024-04-01", "2024-06-30", {}),
+        ("revenue 2024 Q3", _REVENUE, "2024-07-01", "2024-09-30", {}),
+        ("revenue 2024 Q4", _REVENUE, "2024-10-01", "2024-12-31", {}),
+        ("revenue 2024 6M", _REVENUE, "2024-01-01", "2024-06-30", {}),
+        ("revenue 2024 9M", _REVENUE, "2024-01-01", "2024-09-30", {}),
+        ("cost 2024", "us-gaap:CostOfGoodsAndServicesSold", "2024-01-01", "2024-12-31", {}),
+        ("EMEA 2024", _REVENUE, "2024-01-01", "2024-12-31", _EMEA),
+        ("iPhone 2024", _REVENUE, "2024-01-01", "2024-12-31", _IPHONE),
+        ("goodwill 2023", "us-gaap:Goodwill", None, "2023-12-31", {}),
+        ("goodwill 2024", "us-gaap:Goodwill", None, "2024-12-31", {}),
+        ("goodwill EMEA", "us-gaap:Goodwill", None, "2024-12-31", _EMEA),
+        ("notes 2030", _NOTES, None, "2024-12-31", _NOTES_2030),
+        ("notes 2027", _NOTES, None, "2024-12-31", _NOTES_2027),
+        ("shares", "us-gaap:CommonStockSharesOutstanding", None, "2024-12-31", {}),
+        ("B shares", "us-gaap:CommonStockSharesOutstanding", None, "2024-12-31", _CLASS_B),
+        ("basic", "us-gaap:EarningsPerShareBasic", "2024-01-01", "2024-12-31", {}),
+        ("diluted", "us-gaap:EarningsPerShareDiluted", "2024-01-01", "2024-12-31", {}),
+    ],
+    "2026-02-15": [
+        ("revenue 2025", _REVENUE, "2025-01-01", "2025-12-31", {}),
+        ("goodwill 2025", "us-gaap:Goodwill", None, "2025-12-31", {}),
+    ],
+}
+
+
+def _search(conn: Any, filings: dict[str, Any], as_of: str = "2026-06-01") -> Any:
+    """Index ``filings`` ({published: facts}); return question -> ranked fact names."""
+    corpus, issuer = _id(), _id()
+    conn.execute(
+        "INSERT INTO corpus_versions (id, label, status) VALUES (%s, %s, 'draft')",
+        (corpus, corpus),
+    )
+    spec = make_index_version_spec(
+        corpus_version_id=corpus, embedding_provider="mock", embedding_model="mock-embed-v1"
+    )
+    names = {}
+    number = 1000
+    for published, facts in filings.items():
+        cells = []
+        for name, concept, start, end, dimensions in facts:
+            number += 1
+            cells.append((str(number), concept, None, start, end, dimensions))
+            names[str(number)] = name
+        for cell, fact in _index_document(conn, spec, issuer, published, cells).items():
+            names[fact] = names[cell]
+    publish_index_version(conn, spec.id, activate=False)
+    base = LaneQuery(
+        spec.id,
+        datetime.fromisoformat(as_of).replace(tzinfo=UTC),
+        entity_id=issuer,
+        corpus_version_id=corpus,
+    )
+    return lambda question: [
+        names[str(h.financial_fact_id)]
+        for h in facts_lane(conn, replace(base, query_text=question))
+    ]
+
+
+def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None:
+    ask = _search(pg_conn, _FILINGS)
+    expected = {
+        # A year or date is a hint, never a filter.
+        "Convertible notes due 2030": ["notes 2030"],
+        "Revenue from 2021 to 2024": [f"revenue {y}" for y in (2024, 2023, 2022, 2021)],
+        "Revenue 2022-2024": [f"revenue {y}" for y in (2024, 2023, 2022)],
+        "Revenue since 2023": [f"revenue {y}" for y in (2025, 2024, 2023)],
+        "Goodwill as of December 31, 2024 and 2023": ["goodwill 2024", "goodwill 2023"],
+        "Compare goodwill at December 31, 2024 with 2022": ["goodwill 2024", "goodwill 2022"],
+        "What revenue did the 10-K filed February 15, 2025 report?": ["revenue 2024"],
+        "Cost of revenue in 2024": ["cost 2024"],
+        # The length of the period, and the quarter of a known fiscal year.
+        "What was revenue in 2024?": ["revenue 2024"],
+        "What was revenue?": ["revenue 2025"],
+        "Revenue for Q1 2024": ["revenue 2024 Q1"],
+        "Third quarter 2024 revenue": ["revenue 2024 Q3"],
+        "Revenue for the three months ended June 30, 2024": ["revenue 2024 Q2"],
+        "Revenue for the six months ended June 30, 2024": ["revenue 2024 6M"],
+        "Revenue for the nine months ended September 30, 2024": ["revenue 2024 9M"],
+        # The consolidated amount, unless the question names a segment.
+        "EMEA revenue in 2024": ["EMEA 2024"],
+        "How much was iPhone revenue in 2024?": ["iPhone 2024"],
+        "Goodwill at December 31, 2024": ["goodwill 2024"],
+        "Class B shares outstanding": ["B shares"],
+        "Shares outstanding at December 31, 2024": ["shares"],
+        "Diluted EPS for 2024": ["diluted"],
+        "Basic EPS for 2024": ["basic"],
+    }
+    found = {question: ask(question)[: len(names)] for question, names in expected.items()}
+    assert found == expected
+
+
+def test_quarter_numbers_follow_the_reported_fiscal_year(pg_conn: Any) -> None:
+    quarters = [
+        ("Q1", _REVENUE, "2024-02-01", "2024-04-30", {}),
+        ("Q2", _REVENUE, "2024-05-01", "2024-07-31", {}),
+        ("Q3", _REVENUE, "2024-08-01", "2024-10-31", {}),
+        ("Q4", _REVENUE, "2024-11-01", "2025-01-31", {}),
+    ]
+    year = ("year", _REVENUE, "2024-02-01", "2025-01-31", {})
+    ask = _search(pg_conn, {"2025-03-15": [*quarters, year]})
+    for quarter in ("Q1", "Q2", "Q3", "Q4"):
+        assert ask(f"{quarter} fiscal 2025 revenue")[0] == quarter
+    # Without a full year in scope the fiscal calendar is unknown: do not guess.
+    ask = _search(pg_conn, {"2025-03-15": quarters})
+    assert ask("Q1 revenue") == ask("Q3 revenue") == ["Q4", "Q3", "Q2", "Q1"]
+
+
+def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any) -> None:
+    def goodwill(name: str) -> tuple[Any, ...]:
+        return (name, "us-gaap:Goodwill", None, "2024-12-31", {})
+
+    filings = {
+        "2025-02-15": [goodwill("original"), *(goodwill(f"rounded {i}") for i in range(5))],
+        "2025-03-15": [goodwill("restated")],
+    }
+    for as_of, first in (("2025-04-01", "restated"), ("2025-03-01", "original")):
+        ask = _search(pg_conn, filings, as_of)
+        pg_conn.execute(
+            "UPDATE financial_facts r SET duplicate_of = c.id FROM financial_facts c "
+            "WHERE c.document_version_id = r.document_version_id AND c.value = '1001' "
+            "AND r.value BETWEEN '1002' AND '1006'"
+        )
+        assert ask("Goodwill at December 31, 2024")[0] == first
+    assert "restated" not in ask("Goodwill at December 31, 2024")

@@ -183,6 +183,6 @@ def test_numeric_questions_on_competing_issuer_period_and_region(pg_conn: Any) -
         )
         hits = [hit.financial_fact_id for hit in facts_lane(pg_conn, query)]
         assert set(hits) <= set(truth.values())
-        if truth[metric, year, region] not in hits:
+        if hits[0] != truth[metric, year, region]:
             misses.append(question)
-    assert not misses, f"Target outside the first ten fact results: {misses}"
+    assert not misses, f"Target is not the first fact result: {misses}"
