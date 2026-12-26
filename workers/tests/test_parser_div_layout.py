@@ -216,6 +216,11 @@ def test_a_row_with_hidden_text_is_not_cited_and_its_paragraphs_are_once() -> No
     assert _texts(_parse(row.replace("draft", "\u200b"))) == ["Cash \u200b flow"]
 
 
+def test_a_heading_that_shows_only_an_invisible_character_opens_no_section() -> None:
+    empty = "<h1><span hidden>Table of Contents</span>&#8203;</h1>"
+    assert _headings(_parse(empty + _filing(TEN_Q))) == [ROOT_HEADING, *TEN_Q]
+
+
 def test_a_hidden_html_heading_opens_no_section() -> None:
     parsed = _parse(
         "<h1>Real</h1><h2>Part</h2><div hidden><h1>Draft</h1></div><div>Net revenue grew.</div>"
@@ -271,10 +276,22 @@ def test_optional_end_tags_bound_what_is_hidden(html: str, texts: list[str]) -> 
     assert _texts(_parse(html)) == texts
 
 
-@pytest.mark.parametrize("style", ["display: /*a;b*/ none", "--marker:'/*';display:none"])
-def test_a_css_comment_does_not_disarm_a_hiding_style(style: str) -> None:
-    html = f'<div style="{style}">Secret.</div><p>Seen.</p>'
-    assert _texts(_parse(html)) == ["Seen."]
+@pytest.mark.parametrize(
+    ("style", "hidden"),
+    [
+        ("display: /*a;b*/ none", True),
+        ("--marker:'/*';display:none", True),
+        ("--marker:'/*';display:/*a;b*/none", True),
+        ("display:none;/* SEC filing override */display:block", False),
+        ("/* display:none */", False),
+        ("--marker:';display:none'", False),
+    ],
+)
+def test_css_comments_and_strings_do_not_change_what_a_style_hides(
+    style: str, hidden: bool
+) -> None:
+    html = f'<div style="{style}">Text.</div><p>Seen.</p>'
+    assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
 
 
 def test_a_hidden_fact_is_kept_but_its_paragraph_is_not_a_passage() -> None:

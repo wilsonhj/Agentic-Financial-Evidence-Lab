@@ -94,6 +94,8 @@ _ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(
 )
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
+# Neither can hold a declaration, and a "/*" inside a string opens no comment.
+_CSS_STRING_OR_COMMENT = re.compile(r"""'[^']*'|"[^"]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
 ROOT_HEADING = "(document)"
 
 
@@ -233,15 +235,8 @@ def _is_hidden(tag: str, attrs: Mapping[str, str | None]) -> bool:
     """Whether a browser shows nothing of this element."""
     if tag in _UNSEEN_TAGS or "hidden" in attrs:
         return True
-    css = attrs.get("style") or ""
-    # A "/*" inside a CSS string opens no comment, so read the style both ways.
-    return _hides(css) or (
-        "/*" in css and _hides(re.sub(r"/\*.*?(?:\*/|$)", "", css, flags=re.DOTALL))
-    )
-
-
-def _hides(css: str) -> bool:
     style: dict[str, str] = {}
+    css = _CSS_STRING_OR_COMMENT.sub("", attrs.get("style") or "")
     for declaration in "".join(css.lower().split()).split(";"):
         name, _, value = declaration.partition(":")
         if value.endswith("!important") or not style.get(name, "").endswith("!important"):
@@ -436,7 +431,8 @@ class _FilingHTMLParser(HTMLParser):
         for section in headings:
             start = section.start_char
             parts = self.visible_parts(start, start + len(section.heading))
-            if heading := "".join(text[a:b] for a, b in parts).strip():
+            heading = "".join(text[a:b] for a, b in parts).strip()
+            if heading.strip(_ZERO_WIDTH + " \n"):
                 self._open_section(section.level, heading, start)
             moved.append(len(self.sections) - 1)
         self.paragraph_ranges = [(moved[i], start, end) for i, start, end in self.paragraph_ranges]
