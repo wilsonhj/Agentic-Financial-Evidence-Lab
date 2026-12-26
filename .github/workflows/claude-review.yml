@@ -10,16 +10,15 @@
 # - Claude has no shell, no web access and no write access to files. It reads the
 #   checkout and calls one tool, which posts an inline comment.
 # - The checklists come from the base branch: the action restores `.claude/` and
-#   CLAUDE.md from there, so a PR cannot edit its own reviewer.
+#   CLAUDE.md from there. This file does not: a PR runs its own version of it, so
+#   a PR that edits this file needs a human review whatever the verdict says.
+#
+# Drafts and commits pushed by a bot are not reviewed.
 name: Claude review
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-
-concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 
 permissions: {}
 
@@ -33,6 +32,10 @@ jobs:
       github.event.sender.type == 'User'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # On the job, so that a skipped run does not cancel a review in progress.
+    concurrency:
+      group: claude-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write
