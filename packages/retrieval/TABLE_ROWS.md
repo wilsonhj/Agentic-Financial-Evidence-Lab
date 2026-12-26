@@ -37,6 +37,16 @@ The embedding build leaves rejected items out and reports them in its outcome.
 
 ## Rollout
 
+Before re-ingesting, run `parse_filing(raw).reader_warning` offline for
+each filing. Stop rollout for any non-empty result and retain the previous
+corpus pin. A row sharing an existing fact or paragraph range costs no extra
+span, but a dedicated row adds one. Above 10,000 target spans the reader
+returns 413 `READER_TOO_LARGE` even without siblings (ADR-0021 §3.3).
+Unpinned readers select the latest parsed version. Ingestion preserves all
+evidence and reports this warning in the job diagnostic, including on replay;
+it does not raise the cap or silently truncate the filing. Passing this
+preflight does not check the reader's separate byte, fact and section limits.
+
 If the corpus already contains row anchors, rebuild the index with the
 `fel-chunker/1.1.0` default. Even on the same corpus, this creates a distinct
 index instead of reusing the pre-upgrade one. Keep old index IDs for replay.
