@@ -5,6 +5,7 @@ import Link from "next/link";
 import { SiteNav } from "../components/SiteNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { themeBootScript } from "../components/theme";
+import { isFixtureMode, isFixtureReadOnly } from "../lib/deployment-mode";
 
 import "./globals.css";
 
@@ -15,7 +16,12 @@ export const metadata: Metadata = {
   },
   description:
     "Filings, extraction review, earnings updates, and search runs, each figure linked to its source evidence.",
+  robots: { index: false, follow: false },
 };
+
+// The notice depends on the running server's mode. A prerendered page would
+// freeze whatever the build environment said.
+export const dynamic = "force-dynamic";
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
@@ -37,6 +43,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <SiteNav />
           <ThemeSwitcher />
         </header>
+        {isFixtureMode() && (
+          <aside className="demo-notice" aria-label="Demo notice">
+            <strong>Demo with synthetic data.</strong> The companies, filings and figures here are
+            fictional.
+            {isFixtureReadOnly() && " This demo is read-only: nothing you enter is saved."}
+          </aside>
+        )}
         {children}
       </body>
     </html>
