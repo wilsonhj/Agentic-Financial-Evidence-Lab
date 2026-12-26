@@ -356,6 +356,7 @@ def test_a_visible_row_in_a_collapsed_table_stays_hidden() -> None:
     [
         ('<b><p><span style="display:none">Draft</b> Cash</p>', ["Cash"]),
         ("<b><span hidden>Draft<div>x</b> Cash</div></span>", ["Cash"]),
+        ("<ul><li hidden><b hidden><i hidden><div></b></div></i><li>Cash</li></ul>", ["Cash"]),
         (
             '<div style="visibility:hidden"><b><p><span style="visibility:visible">'
             "</b>Draft</p></div>",

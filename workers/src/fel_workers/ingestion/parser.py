@@ -391,6 +391,8 @@ class _FilingHTMLParser(HTMLParser):
         # browser would reopen a formatting element in the new item, so one that
         # hides text keeps the old item open.
         bound = self._bounds_at[-1] if self._bounds_at else -1
+        while self._styled_at and not self._open[self._styled_at[-1]].tag:
+            self._styled_at.pop()  # That element ended early.
         styled = bool(self._styled_at) and self._styled_at[-1] > bound
         if bound > unseen and not styled and self._open[bound].tag in _ENDS_ITEM.get(tag, ()):
             self._close_from(bound)
@@ -461,8 +463,6 @@ class _FilingHTMLParser(HTMLParser):
         ended = []
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())
-        if self._styled_at and self._styled_at[-1] == index:
-            self._styled_at.pop()
         for i in (*ended, index):
             self._record_hidden(self._open[i])
             self._open_at[self._open[i].tag].pop()
