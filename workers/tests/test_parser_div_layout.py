@@ -537,8 +537,9 @@ def test_item_references_and_sub_items_do_not_disturb_the_outline() -> None:
         "Item 5.02 Departure of Directors",
         "Part I, Item 1A of our report",
     )
-    extra = "".join(map(_div, prose)) + _div("Item 2 (a) Overview")
+    extra = "".join(map(_div, prose))
     html = _filing(TEN_Q).replace(_div(TEN_Q[2]), extra + _div(TEN_Q[2]))
+    html = html.replace(_div(TEN_Q[6]), _div("Item 2 (a) Overview") + _div(TEN_Q[6]))
     assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
 
 
@@ -566,6 +567,7 @@ def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> 
         (5, "Item 7. “Management’s Discussion and Analysis” of this report discusses operations."),
         (1, "Item 1A, “Risk Factors,” in our Quarterly Report (Form 10-Q)."),
         (1, "Item 1A. “Risk Factors” in our Quarterly Report (Form 10-Q)."),
+        (1, "Item 1A. “Risk Factors” of the Report."),
         (1, "Item 1A. Risk Factors in our Quarterly Report (Form 10-Q)."),
         (8, "Item 15. Exhibits are filed with the financial statement schedules."),
     ],
@@ -612,6 +614,7 @@ def test_part_two_items_of_a_10_q_are_not_taken_for_part_one_items() -> None:
         ("Submission of Matters to a Vote of Security Holders", 4),
         ("Votes of Our Holders", 0),
         ("Changes in Securities", 0),
+        ("(a) Election of Directors", 0),
     ):
         items = "".join(_div(i) + _div(BODY * 9) for i in first)
         for part in ("", "PART II</div><div>", "PART <b>I</b>I, "):

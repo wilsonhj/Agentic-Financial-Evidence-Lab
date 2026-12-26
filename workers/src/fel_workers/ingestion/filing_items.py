@@ -71,18 +71,20 @@ _TEN_Q: Final[_Outline] = (
     ("6", "exhibits?"),
 )
 # The only words that may follow the start of a title. Any other word, such as a
-# verb, makes the text a sentence about the item and not its heading.
+# verb or "report", makes the text a sentence about the item and not its heading.
 _TITLE_WORDS: Final = (
     "about accountants? accounting analysis and beneficial by certain changes? common company"
     " compensation condensed conditions? consolidated continued corporate corporation data"
     " description directors? disagreements disclosures? dividends? equity executive fees"
-    " financial for foreign form8k governance holders? independence index information"
+    " financial for foreign governance holders? independence index information"
     " inspections? interests? issuers? jurisdictions? liquidity management market matters of"
-    " officers? on operations? our owners? ownership partnership policy prevent proceeds"
+    " officers? on operations? our owners? ownership partnership policy proceeds"
     " procedures purchases? registrants? regarding related relating relations?"
-    " relationships? repurchases? reports? results? risks? sales? schedules? securit(?:y|ies)"
-    " services? shares? statements? stock strategy supplement(?:al|ary) that the to transactions?"
-    " trust unaudited units? use vote voting with a"
+    " relationships? repurchases? results? risks? sales? schedules? securit(?:y|ies)"
+    " services? shares? statements? stock strategy supplement(?:al|ary) transactions?"
+    " trust unaudited units? use voting"
+    " ofthe(?:company|corporation|partnership|registrant|trust)"
+    " reportsonform8k thatprevent toavote withaccountants"
 ).split()
 _TITLE_END: Final = f"(?:{'|'.join(_TITLE_WORDS)})*"
 # Without these a filing has no usable outline, whatever its text lists.
@@ -163,13 +165,17 @@ def _outline_of(
     if (listed & in_form) - Counter(numbers):
         return []
     # Within a section, only its own heading or a sub-item may follow. The number
-    # alone is not enough: Part II of a 10-Q uses the numbers of Part I again.
+    # alone is not enough if a later part of the form uses it again.
     for end, number, following in lines:
         section = bisect_right(starts, end) - 1
-        if section >= 0 and (
-            number != numbers[section]
-            or (following and not re.match(outline[found[section][0]][1], following))
-        ):
+        if section < 0:
+            continue
+        index = found[section][0]
+        if following:
+            belongs = re.match(outline[index][1], following) is not None
+        else:
+            belongs = number not in (later for later, _ in outline[index + 1 :])
+        if number != numbers[section] or not belongs:
             return []
     # Some filers put an index of items beside the report instead of in it.
     outside = starts[0] + text_length - starts[-1]
