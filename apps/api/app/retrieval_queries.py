@@ -11,7 +11,7 @@ from typing import Any
 
 import psycopg
 from fastapi import Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from app.auth import TenantContext
 from app.config import settings
@@ -20,6 +20,7 @@ from app.costs import (
 )
 from app.errors import api_error
 from app.extraction import receipts
+from app.request_types import RequestBody, UtcInstant
 
 TenantConnection = Callable[..., AbstractContextManager[psycopg.Connection[dict[str, Any]]]]
 
@@ -34,14 +35,14 @@ GENERATION_PROVIDER = "mock"
 GENERATION_MODEL = "mock-structured-v1"
 
 
-class CreateQuery(BaseModel):
+class CreateQuery(RequestBody):
     """Request body for creating an immutable query (contract CreateQuery)."""
 
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=4000)
     parent_query_id: uuid.UUID | None = None
-    as_of: AwareDatetime | None = None
+    as_of: UtcInstant | None = None
     corpus_version_id: uuid.UUID | None = None
     index_version_id: uuid.UUID | None = None
     lanes: list[str] | None = Field(default=None, max_length=4)
@@ -50,7 +51,7 @@ class CreateQuery(BaseModel):
     periods: list[str] | None = Field(default=None, max_length=20)
 
 
-class EvidenceFeedback(BaseModel):
+class EvidenceFeedback(RequestBody):
     """Request body for append-only evidence feedback (contract EvidenceFeedback)."""
 
     model_config = ConfigDict(extra="forbid")

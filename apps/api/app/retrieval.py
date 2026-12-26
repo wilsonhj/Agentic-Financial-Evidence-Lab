@@ -408,6 +408,18 @@ def create_query(
                 raise api_error(422, "AS_OF_TOO_WIDE", "as_of may not widen the workspace cutoff.")
             effective_as_of = body.as_of
 
+        if body.parent_query_id is not None:
+            parent = conn.execute(
+                "SELECT 1 FROM queries WHERE id = %s", (str(body.parent_query_id),)
+            ).fetchone()
+            if parent is None:
+                raise api_error(
+                    422,
+                    "VALIDATION_ERROR",
+                    "parent_query_id must be an existing query.",
+                    {"field": "parent_query_id"},
+                )
+
         index = _resolve_index(conn, body)
         try:
             plan = plan_query(

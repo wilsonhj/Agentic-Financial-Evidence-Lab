@@ -1310,3 +1310,72 @@ def test_parallel_feedback_with_one_key_appends_once(
         reused = client.post(path, json={**body, **change}, headers=headers)
         assert reused.status_code == 409, reused.text
         assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"question": "a\x00b"},
+        {"forms": ["10-K\x00"]},
+        {"forms": ["\ud800"]},
+        {"parent_query_id": str(uuid.UUID(int=1))},
+        {"as_of": "0001-01-01T00:00:00+05:00"},
+    ],
+)
+def test_unstorable_query_values_are_validation_errors(
+    client: TestClient,
+    org: tuple[str, str],
+    seeded: dict[str, str],
+    db_url: str,
+    changes: dict[str, Any],
+) -> None:
+    lenient = TestClient(client.app, raise_server_exceptions=False)
+    response = lenient.post(
+        f"/v1/workspaces/{seeded['workspace_id']}/queries",
+        content=json.dumps({"question": "revenue?", **changes}),
+        headers={
+            **_headers(*org),
+            "Idempotency-Key": str(uuid.uuid4()),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    with psycopg.connect(db_url) as conn:
+        row = conn.execute("SELECT count(*) FROM queries WHERE org_id = %s", (org[0],)).fetchone()
+    assert row == (0,)
+
+
+def test_query_accepts_its_own_parent_and_hides_another_tenants(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    parent = _create(client, org, seeded["workspace_id"])["query_id"]
+    child = _create(client, org, seeded["workspace_id"], parent_query_id=parent)
+    assert child["query_id"] != parent
+    other = (str(uuid.uuid4()), str(uuid.uuid4()))
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute("INSERT INTO organizations (id, name) VALUES (%s, 'other')", (other[0],))
+        conn.execute(
+            "INSERT INTO memberships (org_id, user_id, role) VALUES (%s, %s, 'owner')", other
+        )
+        foreign = _seed_indexed_workspace(conn, other[0])
+    response = client.post(
+        f"/v1/workspaces/{foreign['workspace_id']}/queries",
+        json={"question": "revenue?", "parent_query_id": parent},
+        headers={**_headers(*other), "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_nul_in_feedback_reason_is_a_validation_error(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    path, items = _feedback_target(client, org, seeded["workspace_id"])
+    response = TestClient(client.app, raise_server_exceptions=False).post(
+        path,
+        json={"item_id": items[0], "label": "relevant", "reason": "a\x00b"},
+        headers={**_headers(*org), "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"

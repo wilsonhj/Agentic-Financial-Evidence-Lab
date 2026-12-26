@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from psycopg import sql
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import Field
 
 from app.auth import TenantContext
 from app.db import tenant_connection
@@ -17,21 +17,22 @@ from app.errors import api_error
 from app.extraction import receipts
 from app.observability import record_audit_event
 from app.pagination import Order, page_headers, read_page, scope
+from app.request_types import RequestBody, UtcInstant
 
 router = APIRouter(prefix="/v1/workspaces", tags=["workspaces"])
 
 
-class WorkspaceCreate(BaseModel):
+class WorkspaceCreate(RequestBody):
     name: str = Field(min_length=1)
     entity_id: uuid.UUID
     base_currency: str = Field(pattern="^[A-Z]{3}$")
     fiscal_calendar: str
-    as_of: AwareDatetime
+    as_of: UtcInstant
 
 
-class WorkspaceUpdate(BaseModel):
+class WorkspaceUpdate(RequestBody):
     name: str | None = Field(default=None, min_length=1)
-    as_of: AwareDatetime | None = None
+    as_of: UtcInstant | None = None
     active_scenario_id: uuid.UUID | None = None
 
 

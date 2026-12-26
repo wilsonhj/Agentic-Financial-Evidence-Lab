@@ -265,6 +265,11 @@ def test_key_reused_with_another_body_is_a_conflict(
     other = client.post("/v1/workspaces", headers=headers, json=_create_body(name="another"))
     assert other.status_code == 409, other.text
     assert other.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    # The same instant written with another offset is the same request.
+    same = client.post(
+        "/v1/workspaces", headers=headers, json=_create_body(as_of="2026-06-30T02:00:00+02:00")
+    )
+    assert same.status_code == 201 and same.json() == first.json()
 
 
 def test_receipt_stored_before_request_hashes_still_replays(
@@ -285,3 +290,54 @@ def test_receipt_stored_before_request_hashes_still_replays(
     )
     assert replay.status_code == 201
     assert replay.json() == stored and replay.headers["ETag"] == '"1"'
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": "a\x00b"},
+        {"fiscal_calendar": "\x00"},
+        {"fiscal_calendar": "\ud800"},
+        {"as_of": "0001-01-01T00:00:00+05:00"},
+        {"as_of": "9999-12-31T23:59:59-05:00"},
+    ],
+)
+def test_unstorable_create_values_are_validation_errors(
+    lenient_client: TestClient, org_fixture: tuple[str, str], changes: dict[str, str]
+) -> None:
+    response = lenient_client.post(
+        "/v1/workspaces",
+        headers={
+            **_headers(org_fixture),
+            "Idempotency-Key": f"bad-{uuid.uuid4()}",
+            "Content-Type": "application/json",
+        },
+        content=json.dumps(_create_body(**changes)),
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": "a\x00b"},
+        {"as_of": "0001-01-01T00:00:00+05:00"},
+        {"as_of": "9999-12-31T23:59:59-05:00"},
+    ],
+)
+def test_unstorable_patch_values_are_validation_errors(
+    lenient_client: TestClient, org_fixture: tuple[str, str], changes: dict[str, str]
+) -> None:
+    created = lenient_client.post(
+        "/v1/workspaces",
+        headers={**_headers(org_fixture), "Idempotency-Key": f"patch-{uuid.uuid4()}"},
+        json=_create_body(),
+    )
+    response = lenient_client.patch(
+        f"/v1/workspaces/{created.json()['id']}",
+        headers={**_headers(org_fixture), "If-Match": '"1"'},
+        json=changes,
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
