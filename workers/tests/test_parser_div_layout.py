@@ -501,7 +501,7 @@ def test_part_prefix_dash_and_split_words_are_recognised() -> None:
     [
         "Item 3. Quantitative & Qualitative Disclosures About Market Risk",
         "ITEM 3: Qualitative and Quantitative Disclosure about Market Risks",
-        "Item 3 — “Quantitative and Qualitative Disclosures” About Market Risk (Unaudited)",
+        "Item 3 — Quantitative and Qualitative Disclosures, About Market Risk (Unaudited)",
     ],
 )
 def test_ordinary_title_variants_are_recognised(variant: str) -> None:
@@ -568,6 +568,9 @@ def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> 
         (1, "Item 1A, “Risk Factors,” in our Quarterly Report (Form 10-Q)."),
         (1, "Item 1A. “Risk Factors” in our Quarterly Report (Form 10-Q)."),
         (1, "Item 1A. “Risk Factors” of the Report."),
+        (1, "Item 1A. “Risk Factors”"),
+        (1, "Item 1A. Risk Factors</div><div>for details."),
+        (5, "Item 7. Management’s Discussion and Analysis</div><div>and Results of Operations"),
         (1, "Item 1A. “Risk Factors” of our</div><div>prior Form 10-K describes these risks."),
         (1, "Item 1A. “Risk Factors” of our company</div><div>describes these risks."),
         (1, "Item 1A. Risk Factors in our Quarterly Report (Form 10-Q)."),
@@ -601,6 +604,11 @@ def test_other_wordings_of_a_heading_open_its_section(position: int, heading: st
     items = [i for i in TEN_K if i.split()[1].strip(".") != number]
     items.insert({"7A": 6, "4A": 4}.get(number, position), heading)
     assert _headings(_parse(_filing(items, toc=""))) == [ROOT_HEADING, *items]
+
+
+def test_a_list_right_after_a_heading_does_not_make_it_a_sentence() -> None:
+    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), _div(TEN_Q[2]) + _div("a. Evaluation"))
+    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
 
 
 def test_a_reference_to_part_two_does_not_end_a_part_one_item() -> None:

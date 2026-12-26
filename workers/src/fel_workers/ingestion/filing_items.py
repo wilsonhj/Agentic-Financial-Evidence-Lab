@@ -103,11 +103,17 @@ _ITEM_LINE: Final = re.compile(
     rf"(?(many)|(?!\d|\.\d|{_GAP}(?:[a-z0-9,;)]|[A-C]\b)))",
     re.MULTILINE,
 )
+# A sentence that goes on in lowercase, but not a list that starts with "a.".
+_GOES_ON: Final = re.compile(r"[\s\u200b]*+(?![a-z]{1,3}[.)])[a-z]")
 _SUB_ITEM: Final = re.compile(rf"{_GAP}\([a-z]\)", re.IGNORECASE)
 
 
 def _squash(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.replace("&", " and ")).lower()
+
+
+def _title(text: str) -> str:
+    return _squash(re.sub(r"\([^)]*\)", "", text))
 
 
 def _item_lines(text: str) -> list[tuple[int, str, str]]:
@@ -124,7 +130,7 @@ def _item_lines(text: str) -> list[tuple[int, str, str]]:
             (
                 ""
                 if _SUB_ITEM.match(text, line.end())
-                else _squash(text[line.end() : line.end() + MAX_HEADING_CHARS])
+                else _title(text[line.end() : line.end() + MAX_HEADING_CHARS])
             ),
         )
         for line in _ITEM_LINE.finditer(text)
@@ -194,9 +200,15 @@ def find_item_headings(text: str, blocks: Sequence[tuple[int, int]]) -> list[int
     """
     contents: list[tuple[int, str]] = []
     for start, end in blocks:
-        content = _squash(re.sub(r"\([^)]*\)", "", text[start:end]))
-        # Prose names an item in other ways ("Item 8, ..." or "Item 8 of ...").
-        if "item" in content and _ITEM_LINE.match(text[start:end]):
+        content = _title(text[start:end])
+        # Prose names an item in other ways ("Item 8, ...", "Item 8 of ..." or
+        # "Item 8. “...”"), or goes on after the title.
+        if (
+            "item" in content
+            and _ITEM_LINE.match(text[start:end])
+            and not re.search('["“”]', text[start:end])
+            and not _GOES_ON.match(text, end)
+        ):
             contents.append((start, content))
     if not contents:
         return []
