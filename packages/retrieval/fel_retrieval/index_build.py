@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from fel_retrieval.embeddings import EmbeddingProvider, embed_batches, format_halfvec
-from fel_retrieval.index_version import IndexVersionSpec
+from fel_retrieval.index_version import IndexVersionSpec, index_version_id
 from fel_retrieval.item_builder import build_items
 from fel_retrieval.models import BuildResult, RetrievalItemDraft
 
@@ -238,6 +238,15 @@ def _mark_failed(conn: DBConnection, index_version_id: str) -> None:
 
 
 def _check_embedding_pins(provider: EmbeddingProvider, spec: IndexVersionSpec) -> None:
+    if spec.id != index_version_id(
+        corpus_version_id=spec.corpus_version_id,
+        config_hash=spec.config_hash,
+        provider=spec.embedding_provider,
+        model=spec.embedding_model,
+        dimensions=spec.dimensions,
+        distance=spec.distance,
+    ):
+        raise IndexBuildError("index ID does not match its pins")
     # The legacy mock has no identity and supports arbitrary fixture names.
     # Never let it stand in for an actual OpenAI embedding model.
     identity = (getattr(provider, "provider", None), getattr(provider, "model", None))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
@@ -241,6 +242,15 @@ def test_changed_model_cannot_resume_or_publish_checkpoint(
     wrong = Endpoint(model=other)
     with pytest.raises(IndexBuildError, match="pin"):
         build_and_publish(pg_conn, spec=spec, corpus=doc.corpus, provider=wrong.provider)
+    # A caller updating both model names but retaining the checkpoint ID must
+    # not pay for a batch or poison the previous build on a foreign-key error.
+    with pytest.raises(IndexBuildError, match="pin"):
+        build_and_publish(
+            pg_conn,
+            spec=replace(spec, embedding_model=other),
+            corpus=doc.corpus,
+            provider=wrong.provider,
+        )
     assert not wrong.calls and not wrong.usage
     with pytest.raises(IndexBuildError, match="missing embeddings"):
         publish_index_version(pg_conn, spec.id)
