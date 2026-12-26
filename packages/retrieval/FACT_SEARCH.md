@@ -82,7 +82,10 @@ Only redundant representations are marked `duplicate_source_span`; a distinct
 fact outside the budget is marked `beyond_context_budget`. Fused ranks decide
 where facts stand among passages and tables; the facts lane's own order then
 decides which fact takes each of those places, because every other lane sees a
-fact only as a bare number. The trace keeps the fused ranks. The original cell,
+fact only as a bare number. A table row matches the lexical and the tables lane
+with the same text, so for a short question rows could fill every place:
+therefore each row in the context follows at least as many facts, while the
+facts lane has any left. The trace keeps the fused ranks. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.
 

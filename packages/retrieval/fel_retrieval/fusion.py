@@ -186,6 +186,10 @@ class FusionResult:
         The facts lane then decides which fact fills which of those ranks. It alone
         compares metric, segment, period and restatement; to the other lanes a fact
         is only a bare number, so their votes must not reorder facts.
+
+        A table row matches the lexical and the tables lane with the same text, so
+        for a short question a hundred rows can outscore every fact. No row is
+        placed before as many facts of the facts lane, while there are any left.
         """
         priority = {"fact": 0, "table_row": 1, "passage": 2}
         selected: dict[tuple[str, ...], FusedCandidate] = {}
@@ -200,8 +204,20 @@ class FusionResult:
             ):
                 selected.setdefault((*key, candidate.financial_fact_id), candidate)
         chosen = list(selected.values())
-        facts = iter(sorted((c for c in chosen if c.kind == "fact"), key=_facts_lane_rank))
-        return [(next(facts) if c.kind == "fact" else c).item_id for c in chosen][:limit]
+        facts = sorted((c for c in chosen if c.kind == "fact"), key=_facts_lane_rank)
+        ranked = [c for c in facts if _facts_lane_rank(c) < sys.maxsize]
+        context: list[str] = []
+        taken = rows = 0
+        for candidate in chosen:
+            if candidate.kind == "table_row":
+                rows += 1
+            wanted = candidate.kind == "fact" or rows > taken and taken < len(ranked)
+            if wanted and taken < len(facts):
+                context.append(facts[taken].item_id)
+                taken += 1
+            if candidate.kind != "fact":
+                context.append(candidate.item_id)
+        return context[:limit]
 
     def to_dict(self) -> dict[str, Any]:
         return {

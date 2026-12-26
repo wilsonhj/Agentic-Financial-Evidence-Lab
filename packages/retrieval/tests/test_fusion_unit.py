@@ -228,6 +228,31 @@ def test_the_facts_lane_alone_orders_the_facts_in_the_context() -> None:
     assert result.context_ids(1) == ["restated"]
 
 
+def test_a_table_row_never_precedes_as_many_facts() -> None:
+    def rows(lane: str) -> list[LaneCandidate]:
+        return [
+            _cand(f"row{n}", lane, n, kind="table_row", table_id="t", table_row_index=n)
+            for n in range(1, 5)
+        ]
+
+    facts = [
+        _cand(f"fact{n}", LANE_FACTS, n, kind="fact", financial_fact_id=f"f{n}") for n in (1, 2)
+    ]
+    text = _cand("text", LANE_DENSE, 1)
+    result = fuse(
+        {
+            LANE_DENSE: [text],
+            LANE_LEXICAL: [replace(text, lane=LANE_LEXICAL), *rows(LANE_LEXICAL)],
+            LANE_FACTS: facts,
+            LANE_TABLES: rows(LANE_TABLES),
+        },
+        fused_top_k=9,
+    )
+    # A row's text matches two lanes, so the fused order puts every row first.
+    assert [c.item_id for c in result.candidates][-2:] == ["fact1", "fact2"]
+    assert result.context_ids(9) == ["fact1", "row1", "text", "fact2", "row2", "row3", "row4"]
+
+
 # --- Reranker hook ---------------------------------------------------------
 class _SpyReranker:
     name = "spy"

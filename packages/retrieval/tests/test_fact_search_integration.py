@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -22,6 +23,7 @@ from fel_retrieval import (
     lexical_lane,
     make_index_version_spec,
     publish_index_version,
+    tables_lane,
 )
 from fel_retrieval.generation import ContextItem, StructuredClaimGenerator
 
@@ -55,11 +57,23 @@ def _id() -> str:
     return str(uuid.uuid4())
 
 
+def _label(cell: Any) -> str:
+    """How a filing's table names the amount: "North America Goodwill "."""
+    names = [str(member).removesuffix("Member") for member in cell[5].values()] + [cell[1]]
+    return "".join(re.sub(r"([a-z])(?=[A-Z])", r"\1 ", name.split(":")[1]) + " " for name in names)
+
+
 def _index_document(
-    conn: Any, spec: Any, issuer: str, published: str, cells: list[Any] = _CELLS
+    conn: Any,
+    spec: Any,
+    issuer: str,
+    published: str,
+    cells: list[Any] = _CELLS,
+    table_rows: bool = False,
 ) -> dict[str, str]:
-    doc, version, section = _id(), _id(), _id()
-    text = "\n".join(cell[0] for cell in cells)
+    doc, version, section, table = _id(), _id(), _id(), _id()
+    labels = [_label(cell) if table_rows else "" for cell in cells]
+    text = "\n".join(label + cell[0] for label, cell in zip(labels, cells, strict=True))
     conn.execute(
         "INSERT INTO documents (id, entity_id, accession, source_url, content_hash, "
         "storage_key, published_at) VALUES (%s, %s, %s, 'https://example.test', %s, %s, %s)",
@@ -117,6 +131,23 @@ def _index_document(
             )
         )
         facts.append(dict(id=fact, source_span_id=span, period=f"{start}/{end}" if start else end))
+    rows = [[label.strip(), cell[0]] for label, cell in zip(labels, cells, strict=True)]
+    if table_rows:
+        for number, line in enumerate(text.split("\n")):
+            span, digest = str(uuid.uuid5(uuid.UUID(table), f"row|{number}")), content_sha256(line)
+            lo, hi = text.index(line), text.index(line) + len(line)
+            conn.execute(
+                "INSERT INTO source_spans (id, document_version_id, section_id, start_char, "
+                "end_char, text_hash) VALUES (%s, %s, %s, %s, %s, %s)",
+                (span, version, section, lo, hi, digest),
+            )
+            row = dict(id=span, section_id=section, start_char=lo, end_char=hi)
+            spans.append(dict(row, text=line, text_hash=digest))
+        conn.execute(
+            "INSERT INTO tables_meta (id, document_version_id, section_id, ord, rows) "
+            "VALUES (%s, %s, %s, 0, %s)",
+            (table, version, section, json.dumps(rows)),
+        )
     corpus = dict(
         entity_id=issuer,
         document_id=doc,
@@ -125,6 +156,7 @@ def _index_document(
         canonical_text=text,
         source_spans=spans,
         financial_facts=facts,
+        tables=[dict(id=table, section_id=section, rows=rows)] if table_rows else [],
     )
     build_index(conn, spec=spec, corpus=corpus, provider=MockEmbeddingProvider(512))
     return ids
@@ -307,7 +339,7 @@ _FILINGS = {
 
 
 def _publish(
-    conn: Any, filings: dict[str, Any], as_of: str = "2026-06-01"
+    conn: Any, filings: dict[str, Any], as_of: str = "2026-06-01", table_rows: bool = False
 ) -> tuple[LaneQuery, dict[str, str]]:
     """Index ``filings`` ({published: facts}); return a base query and fact names."""
     corpus, issuer = _id(), _id()
@@ -326,7 +358,7 @@ def _publish(
             number += 1
             cells.append((str(number), concept, None, start, end, dimensions))
             names[str(number)] = name
-        for cell, fact in _index_document(conn, spec, issuer, published, cells).items():
+        for cell, fact in _index_document(conn, spec, issuer, published, cells, table_rows).items():
             names[fact] = names[cell]
     publish_index_version(conn, spec.id, activate=False)
     base = LaneQuery(
@@ -513,7 +545,10 @@ def _answer(conn: Any, query: LaneQuery) -> list[str]:
     """Cells cited by the claims generated from all four lanes, in order."""
     [vector] = MockEmbeddingProvider(512).embed([query.query_text])
     query = replace(query, query_vector=vector)
-    lanes = {"dense": dense_lane, "lexical": lexical_lane, "facts": facts_lane}
+    lanes = {
+        **{"dense": dense_lane, "lexical": lexical_lane},
+        **{"facts": facts_lane, "tables": tables_lane},
+    }
     fused = fuse({name: lane(conn, query) for name, lane in lanes.items()}, fused_top_k=100)
     by_id = {c.item_id: c for c in fused.candidates}
     context = []
@@ -538,6 +573,35 @@ def test_other_lanes_do_not_reorder_facts_in_the_answer(
     # To the dense lane both amounts are bare numbers, and it prefers the total here.
     question = "Example's North America goodwill balance at 2024-10-31?"
     assert _answer(pg_conn, replace(base, query_text=question))[0] == "3,120"
+
+
+@pytest.mark.parametrize(
+    "question,first,rows_match",
+    [
+        ("Goodwill", "restated", True),
+        ("North America goodwill", "segment", True),
+        ("Goodwill 2023", "prior", False),  # a row does not hold its column's year
+        ("Goodwill at December 31, 2024", "restated", False),
+    ],
+)
+def test_table_rows_do_not_crowd_the_ranked_facts_out(
+    pg_conn: Any, question: str, first: str, rows_match: bool
+) -> None:
+    concept, end = "us-gaap:Goodwill", "2024-12-31"
+    prior = ("prior", concept, None, "2023-12-31", {})
+    filings = {
+        "2025-02-15": [("original", concept, None, end, {}), prior],
+        "2025-03-15": [
+            ("restated", concept, None, end, {}),
+            ("segment", concept, None, end, _SEGMENT),
+            # Each of these rows matches a short question in two lanes.
+            *((f"old {i}", concept, None, f"20{i:02}-12-31", _SEGMENT) for i in range(20)),
+        ],
+    }
+    base, names = _publish(pg_conn, filings, table_rows=True)
+    query = replace(base, query_text=question)
+    assert bool(tables_lane(pg_conn, query)) == rows_match
+    assert names[_answer(pg_conn, query)[0]] == first
 
 
 def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any) -> None:
