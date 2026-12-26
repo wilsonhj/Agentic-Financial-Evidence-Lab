@@ -113,8 +113,17 @@ def fact_inputs(text: str) -> FactInputs | None:
             else:
                 first = date(int(year), _MONTHS.index(month.lower()) + 1, int(day))
                 key = first.isoformat()
-            if _FILED.search(text[: found.start()]):
-                filed.append(key)
+            prefix = text[: found.start()]
+            filing = _FILED.search(prefix)
+            # An introductory cutoff is not a balance date. A trailing year
+            # belongs to the question ("As of DATE, 2024 revenue?"), not DATE.
+            cutoff = re.fullmatch(r"\s*as\s+of\s+", prefix, re.I) and text[
+                found.start(6) :
+            ].lstrip().startswith(",")
+            if filing or cutoff:
+                if filing:
+                    filed.append(key)
+                years.extend(int(other) for other in re.findall(r"\d{4}", more))
                 continue
             # A specific period must not also boost every other fact from
             # its year above a standalone year requested in a comparison.

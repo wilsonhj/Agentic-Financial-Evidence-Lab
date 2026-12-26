@@ -343,6 +343,8 @@ def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None
         "Revenue from 2021 to 2024": [f"revenue {y}" for y in (2024, 2023, 2022, 2021)],
         "Revenue for fiscal years 2022 and 2023": ["revenue 2023", "revenue 2022"],
         "As of 2026-04-15, what was the latest revenue?": ["revenue 2025"],
+        "As of 2026-04-15, 2024 revenue?": ["revenue 2024"],
+        "As of April 15, 2026, 2024 and 2023 revenue?": ["revenue 2024", "revenue 2023"],
         "Revenue for 2023 and 2024-10-01/2024-12-31": ["revenue 2024 Q4", "revenue 2023"],
         "Revenue for 2024-10-01/2024-12-31 and 2023": ["revenue 2024 Q4", "revenue 2023"],
         "Revenue for February 29, 2024 and 2023": ["revenue 2023"],
