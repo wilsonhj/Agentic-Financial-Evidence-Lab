@@ -197,7 +197,7 @@ def test_comparison_keeps_each_interval_paired(
     assert {h.financial_fact_id for h in facts_lane(pg_conn, query)} == {ids["6,456"], ids["5,456"]}
 
 
-@pytest.mark.parametrize("label", ["FY2023", "FY 2023", "FY-2023", "FY'2023"])
+@pytest.mark.parametrize("label", ["FY2023", "FY 2023", "FY-2023", "FY'2023", "FY’2023", "FY‑2023"])
 def test_fiscal_year_favors_annual_duration_without_filtering_by_end_year(
     pg_conn: Any, index: tuple[LaneQuery, dict[str, str]], label: str
 ) -> None:

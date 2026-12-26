@@ -14,7 +14,7 @@ _DATE = re.compile(
     re.IGNORECASE,
 )
 _YEAR = re.compile(r"\b(?:fy)?((?:19|20)\d{2})\b", re.IGNORECASE)
-_FY = re.compile(r"\bfy\s*['-]?\d{4}\b", re.IGNORECASE)
+_FY = re.compile(r"\bfy\s*['’‐‑–-]?\d{4}\b", re.IGNORECASE)
 _FISCAL = re.compile(r"\bfiscal\b", re.IGNORECASE)
 _QUARTER = re.compile(r"\b(?:quarter(?:ly)?|q[1-4]|(?:three|3) months)\b", re.IGNORECASE)
 _ANNUAL = re.compile(r"\b(?:annual|year ended|fiscal year)\b", re.IGNORECASE)
