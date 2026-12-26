@@ -57,6 +57,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -69,11 +70,12 @@ jobs:
       - name: Collect the diff and earlier review comments
         run: |
           set -euo pipefail
-          # Re-running an old job keeps its old commit and base, so ask for both.
-          refs=$(gh pr view "$PR" --json headRefOid,baseRefOid --jq '"\(.headRefOid) \(.baseRefOid)"')
-          read -r head base <<< "$refs"
-          if [ "$head" != "$HEAD_SHA" ]; then
-            echo "::error::$HEAD_SHA is no longer the head of this pull request"
+          # Re-running an old job keeps its old commit and base.
+          refs=$(gh pr view "$PR" --json headRefOid,baseRefName,baseRefOid \
+            --jq '"\(.headRefOid) \(.baseRefName) \(.baseRefOid)"')
+          read -r head base_ref base <<< "$refs"
+          if [ "$head $base_ref" != "$HEAD_SHA $BASE_REF" ]; then
+            echo "::error::$HEAD_SHA into $BASE_REF is no longer what this pull request proposes"
             exit 1
           fi
           mkdir pr-review
@@ -169,8 +171,8 @@ jobs:
           id=$(gh api "repos/$GH_REPO/issues/$PR/comments?per_page=100" --paginate --jq \
             '.[] | select(.user.login == "github-actions[bot]" and
               (.body | startswith("<!-- fel:claude-review -->\n"))) | .id' | tail -n 1)
-          head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
-          if [ "$head" != "$HEAD_SHA" ]; then
+          refs=$(gh pr view "$PR" --json headRefOid,baseRefName --jq '"\(.headRefOid) \(.baseRefName)"')
+          if [ "$refs" != "$HEAD_SHA $BASE_REF" ]; then
             exit 0
           fi
           if [ -n "$id" ]; then
