@@ -102,12 +102,17 @@ class OpenAIEmbeddingProvider:
         ):
             raise OpenAIEmbeddingError("invalid_configuration")
         self._api_key = api_key
-        self.model = model
+        self._model = model
         self._price = price_per_million_tokens
         self._sink = usage_sink
         self._transport = transport
         self._timeout = timeout_seconds
         self._max_response_bytes = max_response_bytes
+
+    @property
+    def model(self) -> str:
+        """Read-only: an index build pins it once for all its batches."""
+        return self._model
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if type(texts) is not list or len(texts) > 64:

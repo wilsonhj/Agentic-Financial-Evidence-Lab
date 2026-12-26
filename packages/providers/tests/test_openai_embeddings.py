@@ -311,6 +311,13 @@ def test_config_validation(field, value):
         OpenAIEmbeddingProvider(**args)
 
 
+def test_model_cannot_change_between_batches():
+    provider = make_provider(lambda r: httpx.Response(200, json=response_body()), [])
+    with pytest.raises(AttributeError):
+        provider.model = "text-embedding-3-large"
+    assert provider.model == "text-embedding-3-small"
+
+
 def test_duplicate_indexes_with_matching_count():
     from fel_providers.openai_embeddings import OpenAIEmbeddingError
 
