@@ -15,6 +15,7 @@ status lists below.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, time
 from typing import Final
 from zoneinfo import ZoneInfo
@@ -23,6 +24,8 @@ from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.limits import EARLIEST_AS_OF, check_uuid, invalid_input
 from fel_retrieval.evidence.visibility import public_read_session
 from fel_retrieval.index_build import DBConnection
+
+_LOG = logging.getLogger(__name__)
 
 VERIFIER_VERSIONS: Final = ("deterministic-v1",)
 _NEW_YORK: Final = ZoneInfo("America/New_York")
@@ -118,6 +121,7 @@ def resolve_context(
         else:
             corpus = conn.execute(_ACTIVE_CORPUS).fetchone()
             if corpus is None:
+                _LOG.error("no corpus version is published")
                 raise i.EvidenceReadError(
                     "unavailable",
                     "No corpus version is published.",
@@ -130,8 +134,18 @@ def resolve_context(
             index = conn.execute(_PINNED_INDEX, (request.index_version_id, corpus[0])).fetchone()
         elif request.require_index:
             index = conn.execute(_CORPUS_INDEX, (corpus[0],)).fetchone()
-        if index is None and (request.index_version_id is not None or request.require_index):
+        if index is None and request.index_version_id is not None:
             raise _pin_unavailable("index_version_id")
+        if index is None and request.require_index:
+            # The caller sent no pin to correct. Only an operator can publish one.
+            _LOG.error("corpus %s has no published search index", corpus[0])
+            raise i.EvidenceReadError(
+                "unavailable",
+                "No search index is published for this corpus.",
+                retryable=True,
+                recovery="Wait, then retry.",
+                retry_after_seconds=_RETRY_AFTER_SECONDS,
+            )
 
     return i.EvidenceContext(
         effective_as_of=cutoff,
