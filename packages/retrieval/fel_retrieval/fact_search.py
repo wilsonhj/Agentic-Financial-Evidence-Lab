@@ -119,6 +119,7 @@ def fact_inputs(text: str) -> FactInputs | None:
         text = pattern.sub(replacement, text)
 
     periods: list[str] = []
+    introductory_date = None
     filed: list[str] = []
     years: list[int] = []
     days: list[int] = []
@@ -134,8 +135,16 @@ def fact_inputs(text: str) -> FactInputs | None:
             else:
                 first = date(int(year), _MONTHS.index(month.lower()) + 1, int(day))
                 key = first.isoformat()
-            if _FILED.search(text[max(0, found.start() - 40) : found.start()]):
-                filed.append(key)
+            filing = _FILED.search(text[max(0, found.start() - 40) : found.start()])
+            # "As of DATE, ..." may name a balance date or supply context
+            # for a different requested period. Prefer the latter if present.
+            intro = text[: found.start()].strip().lower() == "as of"
+            if filing or (intro and text[found.start(6) :].lstrip().startswith(",")):
+                if filing:
+                    filed.append(key)
+                else:
+                    introductory_date = key
+                years.extend(int(other) for other in re.findall(r"\d{4}", more))
                 continue
             if previous and first > previous[1]:
                 before, start = previous
@@ -198,6 +207,9 @@ def fact_inputs(text: str) -> FactInputs | None:
         days = [91]
     elif not days and (_ANNUAL.search(rest) or _FISCAL.search(rest) or (years and not periods)):
         days = [365]  # a year on its own asks for the whole year
+
+    if introductory_date and not periods and not years:
+        periods.append(introductory_date)
 
     words = _NOT_METRIC.sub(" ", rest)
     # Also accept a pasted XBRL name. Two parts among other words are more often a
