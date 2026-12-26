@@ -270,6 +270,49 @@ def test_part_prefix_dash_and_split_words_are_recognised() -> None:
     assert _headings(_parse(_filing(items, _toc(TEN_K)))) == [ROOT_HEADING, *items]
 
 
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "Item 3. Quantitative & Qualitative Disclosures About Market Risk",
+        "ITEM 3: Qualitative and Quantitative Disclosure about Market Risks",
+        "Item 3 — “Quantitative and Qualitative Disclosures” About Market Risk (Unaudited)",
+    ],
+)
+def test_ordinary_title_variants_are_recognised(variant: str) -> None:
+    items = [*TEN_Q[:2], variant, *TEN_Q[2:]]
+    assert _headings(_parse(_filing(items, _toc(TEN_Q)))) == [ROOT_HEADING, *items]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "Item 3. Our Exposure to Rates",
+        "Item 3. Our Exposure to Rates. " + BODY * 9,  # Heading and text in one block.
+        "ITEM 3",
+        "Item 3 Exposure",
+        "Part I, Item 3: exposure",
+        "Items 3 and 4. Exposure and Controls",
+        "\u200bI tem 3. Exposure",
+    ],
+)
+def test_an_unrecognised_item_heading_keeps_one_section(heading: str) -> None:
+    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), _div(heading) + _div(BODY) + _div(TEN_Q[2]))
+    assert _headings(_parse(html)) == [ROOT_HEADING]
+    listed = _toc(TEN_Q).replace("</table>", f"<tr><td>{heading}</td></tr></table>")
+    assert _headings(_parse(_filing(TEN_Q, listed))) == [ROOT_HEADING]
+
+
+def test_item_references_and_sub_items_do_not_disturb_the_outline() -> None:
+    prose = (
+        "Item 9 of our report.",
+        "Item 601 of Regulation S-K.",
+        "Item 5.02 Departure of Directors",
+    )
+    extra = "".join(map(_div, prose)) + _div("Item 2 (a) Overview")
+    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), extra + _div(TEN_Q[2]))
+    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
+
+
 def test_a_heading_repeated_on_later_pages_opens_one_section() -> None:
     again = _div("Item 1A. Risk Factors (Continued)") + _div(BODY)
     html = _filing(TEN_K).replace(_div("Item 2. Properties"), again + _div("Item 2. Properties"))

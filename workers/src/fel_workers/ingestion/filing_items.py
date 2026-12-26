@@ -3,13 +3,16 @@
 Real filings mark "Item 1A. Risk Factors" with styled <div> elements, so only
 the words identify the heading. A wrong section is worse than none: it puts a
 false label on every citation in it. The outline is therefore used only when
-it is complete and in the order of the form. Otherwise the caller keeps one
+it is complete, in the order of the form, and explains every line that starts
+like an Item heading, whatever title follows. Otherwise the caller keeps one
 section for the whole document.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections import Counter
 from collections.abc import Sequence
 from typing import Final
 
@@ -74,14 +77,38 @@ _TEN_Q: Final[_Outline] = (
 # Without these a filing has no usable outline, whatever its text lists.
 _REQUIRED: Final = {_TEN_K: (0, 10, 12), _TEN_Q: (0, 1)}
 _PART: Final = "(?:part(?:i{1,3}|iv)(?:financialinformation|otherinformation)?)?"
+# A line that starts like an Item heading: a number, then no lowercase word
+# ("Item 7 of our report"), comma or longer number ("Item 601", "Item 5.02").
+_GAP: Final = r"[^\S\n]*"
+_ITEM_LINE: Final = re.compile(
+    rf"^[ \u200b]*(?i:(?:part{_GAP}[iv]+\b[^\w\n]*)?i\s?t\s?e\s?m"
+    rf"(?:s{_GAP}(?P<many>\d+)|{_GAP}(?P<one>\d+{_GAP}(?:[a-c]\b)?)))"
+    rf"(?(many)|(?!\d|\.\d|{_GAP}[a-z0-9,;)]))",
+    re.MULTILINE,
+)
 
 
 def _squash(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text).lower()
+    return re.sub(r"[\W_]+", "", text.replace("&", " and ")).lower()
+
+
+def _item_lines(text: str) -> list[tuple[int, str]]:
+    """Return the end and the item number of each line that starts like a heading.
+
+    Item 16 opens no section (see _TEN_K), so it is left out.
+    """
+    lines = [
+        (line.end(), _squash(line["many"] or line["one"])) for line in _ITEM_LINE.finditer(text)
+    ]
+    return [(end, number) for end, number in lines if number != "16"]
 
 
 def _outline_of(
-    text_length: int, squashed: str, blocks: Sequence[tuple[int, str]], outline: _Outline
+    text_length: int,
+    squashed: str,
+    lines: Sequence[tuple[int, str]],
+    blocks: Sequence[tuple[int, str]],
+    outline: _Outline,
 ) -> list[int]:
     headings = [
         re.compile(f"{_PART}item{number}(?:{title}){rest}") for number, title, rest in outline
@@ -104,8 +131,17 @@ def _outline_of(
     for index, (number, title, _) in enumerate(outline):
         if index not in positions and re.search(f"item{number}(?:{title})", squashed):
             return []
-    # Some filers put an index of items beside the report instead of in it.
     starts = [blocks[block][0] for _, block in found]
+    numbers = [outline[index][0] for index, _ in found]
+    in_form = Counter(number for number, _, _ in outline)
+    listed = Counter(number for end, number in lines if end <= starts[0])
+    if (listed & in_form) - Counter(numbers):
+        return []
+    for end, number in lines:
+        section = bisect_right(starts, end) - 1
+        if section >= 0 and number != numbers[section]:
+            return []
+    # Some filers put an index of items beside the report instead of in it.
     outside = starts[0] + text_length - starts[-1]
     return starts if outside * 2 <= text_length else []
 
@@ -123,7 +159,8 @@ def find_item_headings(text: str, blocks: Sequence[tuple[int, int]]) -> list[int
     if not contents:
         return []
     squashed = _squash(text)
+    lines = _item_lines(text)
     for outline in (_TEN_K, _TEN_Q):
-        if starts := _outline_of(len(text), squashed, contents, outline):
+        if starts := _outline_of(len(text), squashed, lines, contents, outline):
             return starts
     return []
