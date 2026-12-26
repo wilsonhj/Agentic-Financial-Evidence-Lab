@@ -6,7 +6,7 @@ text never change scope. The facts lane joins pinned items to the matching
 `financial_facts` row by fact, entity, document version and source span.
 Index, corpus, publication cutoff and explicit filters still apply.
 
-The description exists only during search. PostgreSQL splits XBRL names,
+For ranking, PostgreSQL splits XBRL names,
 stems English words and counts distinct matches in the concept and label.
 One matching word is sufficient. Dimension matches favor specific segments;
 otherwise undimensioned facts get a small preference. Duration, leading
@@ -15,7 +15,9 @@ works. No provider, migration or index rebuild is needed to query an
 existing index. Passage and table search are unchanged.
 
 Explicit ISO dates, English month-day-year dates and ISO `start/end` pairs
-narrow by instant, end or exact interval. A calendar year narrows dated rows;
+narrow by instant, end or exact interval. Comparisons preserve start/end
+pairs. A standalone calendar year adds another match, without expanding
+explicit dates to their entire year. A calendar year narrows dated rows;
 a fiscal year is only a hint because issuer calendars differ. Quarter and
 annual wording favor roughly 91 and 365 days, respectively. These are ranking
 heuristics, not fiscal-calendar resolution, synonym expansion or proof that
@@ -30,3 +32,8 @@ preferring a fact over a table row and a table row over a passage. Other hits
 for selected spans are marked `duplicate_source_span`. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.
+
+For generation, accepted facts carry their concept, label and dimensions
+as separate descriptive metadata keyed by item ID. These fields help
+distinguish a segment from a consolidated amount. They are untrusted data,
+not instructions or replacement quotes.

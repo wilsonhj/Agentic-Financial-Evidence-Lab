@@ -45,6 +45,7 @@ def fact_inputs(text: str) -> tuple[list[Any], list[str], list[Any]] | None:
     params: list[Any] = []
     end = "COALESCE(ff.period_instant, ff.period_end)"
     years = [int(y) for y in _YEAR.findall(text)] if re.search("[a-zA-Z]{2}", text) else []
+    undated_text = _DATE.sub(" ", text)
     fy = _FY.search(text)
     matches = []
     if starts:
@@ -56,20 +57,23 @@ def fact_inputs(text: str) -> tuple[list[Any], list[str], list[Any]] | None:
     if dates:
         matches.append(end + " = ANY(%s::date[])")
         params.append(dates)
+    if years and not fy and not _FISCAL.search(text):
+        # Years inside dates can boost ranking but must not widen exact matches.
+        calendar_years = [int(y) for y in _YEAR.findall(undated_text)]
+        if calendar_years:
+            if not matches:
+                matches.append(end + " IS NULL")
+            matches.append("EXTRACT(YEAR FROM " + end + ") = ANY(%s::int[])")
+            params.append(calendar_years)
     if matches:
         clauses.append("(" + " OR ".join(matches) + ")")
-    elif years and not fy and not _FISCAL.search(text):
-        # A bare number may be a cell. Fiscal labels are hints, not a
-        # calendar-year filter: some issuers name their year by its start.
-        clauses.append("(EXTRACT(YEAR FROM " + end + ") = ANY(%s::int[]) OR " + end + " IS NULL)")
-        params.append(years)
 
     duration = None
     if _QUARTER.search(text):
         duration = 91
     elif fy or _ANNUAL.search(text):
         duration = 365
-    words = re.sub(r"([a-z])([A-Z])", r"\1 \2", _DATE.sub(" ", text))
+    words = re.sub(r"([a-z])([A-Z])", r"\1 \2", undated_text)
     terms = list(dict.fromkeys(re.findall(r"\b[a-z]{2,100}\b", words.lower())))[:64]
     literal = text if len(text) <= 512 else ""
     return [literal, " ".join(terms), duration, years], clauses, params
