@@ -178,8 +178,10 @@ def test_an_incompatible_index_pin_is_named(fake_conn: Any) -> None:
     conn = fake_conn({"FROM corpus_versions": [(CORPUS,)]})
     with _error("pin_unavailable", "index_version_id"):
         resolve_context(conn, i.ContextRequest(request_time=NOW, index_version_id=INDEX))
-    with _error("pin_unavailable", "index_version_id"):
+    # No pin was sent, so there is no pin for the caller to correct.
+    with pytest.raises(i.EvidenceReadError) as raised:
         resolve_context(conn, i.ContextRequest(request_time=NOW, require_index=True))
+    assert (raised.value.code, raised.value.retryable) == ("unavailable", True)
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +320,7 @@ def test_index_pins_against_postgres(pg_conn: Any, evidence_helpers: Any) -> Non
             pg_conn, i.ContextRequest(request_time=NOW, corpus_version_id=corpus, **pins)
         )
 
-    with _error("pin_unavailable", "index_version_id"):
+    with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "unavailable"):
         resolve(require_index=True)  # search needs an index and none is published
     older = _index(pg_conn, corpus, "superseded")
     newer = _index(pg_conn, corpus, "ready")

@@ -9,6 +9,7 @@ src = [
     "packages/providers",
     "packages/retrieval",
     "packages/retrieval-evals",
+    "packages/mcp-server",
     "packages/ontology",
     "packages/calculation-engine",
 ]
@@ -24,7 +25,7 @@ target-version = ["py311"]
 python_version = "3.11"
 strict = true
 # per-module overrides preferred; global escape hatch removed
-mypy_path = "apps/api:workers/src:evals:packages/providers:packages/retrieval:packages/retrieval-evals:packages/ontology:packages/calculation-engine"
+mypy_path = "apps/api:workers/src:evals:packages/providers:packages/retrieval:packages/retrieval-evals:packages/mcp-server:packages/ontology:packages/calculation-engine"
 
 [tool.pytest.ini_options]
 pythonpath = [
@@ -35,6 +36,7 @@ pythonpath = [
     "packages/providers",
     "packages/retrieval",
     "packages/retrieval-evals",
+    "packages/mcp-server",
     "packages/ontology",
     "packages/calculation-engine",
 ]
@@ -47,6 +49,7 @@ testpaths = [
     "packages/providers/tests",
     "packages/retrieval/tests",
     "packages/retrieval-evals/tests",
+    "packages/mcp-server/tests",
     "packages/ontology/tests",
     "packages/calculation-engine/tests",
 ]
@@ -64,6 +67,7 @@ source = [
     "packages/providers/fel_providers",
     "packages/retrieval/fel_retrieval",
     "packages/retrieval-evals/fel_retrieval_evals",
+    "packages/mcp-server/fel_mcp",
     "packages/ontology/fel_ontology",
     "packages/calculation-engine/fel_calculation_engine",
     "scripts/db",

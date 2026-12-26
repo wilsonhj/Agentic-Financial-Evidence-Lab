@@ -21,6 +21,7 @@ from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.citations import _instant, _integrity_error
 from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.evidence.limits import check_request, check_uuid, invalid_input
+from fel_retrieval.evidence.pages import PAGE_BYTES, Budget, item_bytes
 from fel_retrieval.evidence.visibility import (
     VISIBLE_VERSIONS,
     public_read_session,
@@ -120,6 +121,8 @@ def _coverage_note(
     issuers: list[i.Company],
     forms: list[str],
     ranges: list[tuple[int, datetime, datetime]],
+    *,
+    empty: bool = False,
 ) -> i.CoverageNote:
     cutoff = _instant(context.effective_as_of.astimezone(UTC))
     if not ranges:
@@ -137,6 +140,8 @@ def _coverage_note(
             text = f"Searched {listed} filings of {len(issuers)} issuers {span}"
         if len(text) > MAX_NOTE_CHARS:
             text = f"Searched filings of {len(forms)} forms of {len(issuers)} issuers {span}"
+    if empty:
+        text = f"No matching evidence in the visible indexed corpus at {cutoff}."
     return i.CoverageNote(
         text=text,
         issuers=tuple(company.cik for company in issuers),
@@ -156,9 +161,9 @@ def _filing_ref(row: tuple[Any, ...]) -> i.FilingRef:
     )
 
 
-def _filing_position(position: list[Any]) -> tuple[str, str]:
+def _publication_position(position: list[Any]) -> tuple[str, str]:
     if len(position) != 2 or not all(isinstance(value, str) for value in position):
-        raise invalid_input("cursor", "has an invalid filing position")
+        raise invalid_input("cursor", "has an invalid publication position")
     public_at, document_id = position
     try:
         instant = datetime.fromisoformat(public_at)
@@ -166,7 +171,7 @@ def _filing_position(position: list[Any]) -> tuple[str, str]:
             raise ValueError("naive position")
         public_at = instant.astimezone(UTC).isoformat()
     except (ValueError, OverflowError):
-        raise invalid_input("cursor", "has an invalid filing timestamp") from None
+        raise invalid_input("cursor", "has an invalid publication timestamp") from None
     check_uuid("cursor", document_id)
     return public_at, document_id
 
@@ -207,6 +212,15 @@ def resolve_company(
     )
 
 
+def _one_company(candidates: list[i.Company], stats: Mapping[str, Any]) -> i.Company:
+    shown = [company for company in candidates if company.entity_id in stats]
+    if not shown:
+        raise i.EvidenceReadError.not_found()
+    if len(shown) > 1:
+        raise invalid_input("company", "names more than one company; use its entity_id or CIK")
+    return shown[0]
+
+
 def list_filings(
     conn: DBConnection,
     request: i.ListFilingsRequest,
@@ -233,62 +247,60 @@ def list_filings(
         cursors.validate_signature(request.cursor)
     with public_read_session(conn):
         stats = _form_stats(conn, visible, candidates)
-        shown = [company for company in candidates if company.entity_id in stats]
-        if not shown:
-            raise i.EvidenceReadError.not_found()
-        if len(shown) > 1:
-            raise invalid_input("company", "names more than one company; use its entity_id or CIK")
+        company = _one_company(candidates, stats)
         # Bind the one visible resolved company, so an invisible namesake cannot
         # make a full name and that issuer's exact identifiers incompatible.
-        binding = {"tool": "list_filings", "entities": [shown[0].entity_id], "forms": forms}
+        binding = {"tool": "list_filings", "entities": [company.entity_id], "forms": forms}
         position = None
         if request.cursor is not None:
-            position = _filing_position(cursors.decode(request.cursor, context, binding))
+            position = _publication_position(cursors.decode(request.cursor, context, binding))
         after_public, after_id = (None, None) if position is None else position
         page = {
             **visible,
-            "entity": shown[0].entity_id,
+            "entity": company.entity_id,
             "forms": forms,
             "after_public": after_public,
             "after_id": after_id,
             "take": request.limit + 1,
         }
         rows = conn.execute(_PAGE, page).fetchall()
-    by_form = stats[shown[0].entity_id]
+    by_form = stats[company.entity_id]
     searched = sorted(form for form in by_form if form) if forms is None else forms
     ranges = [entry for form, entry in by_form.items() if forms is None or form in forms]
-    filings = []
+    filings: list[i.FilingMeta] = []
+    budget = Budget(PAGE_BYTES)
     for row in rows[: request.limit]:
         if row[12] != 1:
             reason = "a document has more than one parsed version in the pinned corpus"
             raise _integrity_error(reason, f"document {row[8]}")
         ref = _filing_ref(row)
-        filings.append(
-            i.FilingMeta(
-                entity_id=str(row[0]),
-                accession=ref.accession,
-                form=ref.form,
-                filing_date=ref.filing_date,
-                accepted_at=ref.accepted_at,
-                public_at=ref.public_at,
-                public_at_basis=ref.public_at_basis,
-                timestamp_precision="second",
-                period_end=row[7],
-                document_id=str(row[8]),
-                document_version_id=str(row[9]),
-                source_url=str(row[10]),
-                content_hash=str(row[11]),
-                amends=None,  # the corpus stores no amendment link to resolve
-            )
+        filing = i.FilingMeta(
+            entity_id=str(row[0]),
+            accession=ref.accession,
+            form=ref.form,
+            filing_date=ref.filing_date,
+            accepted_at=ref.accepted_at,
+            public_at=ref.public_at,
+            public_at_basis=ref.public_at_basis,
+            timestamp_precision="second",
+            period_end=row[7],
+            document_id=str(row[8]),
+            document_version_id=str(row[9]),
+            source_url=str(row[10]),
+            content_hash=str(row[11]),
+            amends=None,  # the corpus stores no amendment link to resolve
         )
+        if not budget.take(item_bytes(filing)):
+            break
+        filings.append(filing)
     next_cursor = None
-    if len(rows) > request.limit:
-        last_row = rows[request.limit - 1]
+    if len(rows) > len(filings):
+        last_row = rows[len(filings) - 1]
         next_position = [last_row[5].astimezone(UTC).isoformat(), str(last_row[8])]
         next_cursor = cursors.encode(context, binding, next_position)
     return i.ListFilingsResult(
         evidence_context=context,
-        coverage_note=_coverage_note(context, shown, searched, ranges),
+        coverage_note=_coverage_note(context, [company], searched, ranges),
         filings=tuple(filings),
         next_cursor=next_cursor,
     )

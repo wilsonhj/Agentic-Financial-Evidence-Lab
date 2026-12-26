@@ -11,6 +11,7 @@ from decimal import Decimal
 class Settings:
     """Runtime configuration; values come from the environment only."""
 
+    mcp_enabled: bool = field(default_factory=lambda: os.environ.get("FEL_MCP_ENABLED") == "1")
     deployment_mode: str = field(
         default_factory=lambda: os.environ.get("FEL_DEPLOYMENT_MODE", "public")
     )
