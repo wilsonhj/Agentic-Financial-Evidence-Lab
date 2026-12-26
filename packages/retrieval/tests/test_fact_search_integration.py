@@ -151,6 +151,7 @@ def index(pg_conn: Any) -> tuple[LaneQuery, dict[str, str]]:
         ("Example operating income for 2024-02-01/2024-10-31?", "6,123"),
         ("What did the company disclose about renewals in FY2024?", "7,715"),
         ("Which renewals were reported for fiscal year 2023?", "7,715"),
+        ("Which renewals were reported for the 2023 fiscal year?", "7,715"),
         ("Revenue for the three months ended October 31, 2024?", "8,678"),
         ("What was the cost of revenue for that quarter?", "9,247"),
         ("1,009", "1,009"),
