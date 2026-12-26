@@ -4,7 +4,9 @@ Stdlib-only (``html.parser``); no new root dependency. Produces:
 
 - a canonical whitespace-normalized text rendering with deterministic
   character offsets;
-- a section hierarchy (heading path + document order) from h1-h6 headings;
+- a section hierarchy (heading path + document order) from h1-h6 headings,
+  or from the standard 10-K/10-Q Item headings when a filing has none and
+  they can be recognised reliably (:mod:`fel_workers.ingestion.filing_items`);
 - stable source spans (contract source-span/v1): deterministic UUIDv5 ids,
   character offsets into the canonical text, and a sha256 text hash. Prose
   outside tables gets one span per ``<p>`` or, in filings laid out with
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -39,6 +42,7 @@ from types import MappingProxyType
 from typing import NoReturn
 
 from fel_workers.ingestion.errors import ParseError, ReasonCode
+from fel_workers.ingestion.filing_items import MAX_HEADING_CHARS, find_item_headings
 
 __all__ = [
     "PARSER_VERSION",
@@ -187,6 +191,7 @@ class _RawFactState:
 class _TableState:
     order: int
     section_index: int
+    start_char: int
     caption: str | None = None
     headers: list[str] = field(default_factory=list)
     rows: list[list[str]] = field(default_factory=list)
@@ -217,6 +222,8 @@ class _FilingHTMLParser(HTMLParser):
         ]
         self._section_stack: list[int] = [0]
         self.paragraph_ranges: list[tuple[int, int, int]] = []  # (section, start, end)
+        # Short prose blocks and whole tables: where an Item heading can be.
+        self.heading_blocks: list[tuple[int, int]] = []
         self.tables: list[_TableState] = []
         # Nested-table support: a stack so an inner <table> never drops the
         # outer one (finding: nested tables lost the outer table's rows).
@@ -284,7 +291,12 @@ class _FilingHTMLParser(HTMLParser):
         start, self._run_start = self._run_start, None
         if start is not None and self._run_has_letter:
             self.paragraph_ranges.append((self._section_stack[-1], start, self._pos))
+            self._add_heading_block(start)
         self._run_has_letter = False
+
+    def _add_heading_block(self, start: int) -> None:
+        if not self._table_stack and self._pos - start <= MAX_HEADING_CHARS:
+            self.heading_blocks.append((start, self._pos))
 
     def close(self) -> None:
         super().close()
@@ -312,7 +324,11 @@ class _FilingHTMLParser(HTMLParser):
             self._block_start = self._pos
         elif tag == "table":
             self._table_stack.append(
-                _TableState(order=self._table_count, section_index=self._section_stack[-1])
+                _TableState(
+                    order=self._table_count,
+                    section_index=self._section_stack[-1],
+                    start_char=self._pos,
+                )
             )
             self._table_count += 1
         elif self._table_stack and tag == "caption":
@@ -390,7 +406,9 @@ class _FilingHTMLParser(HTMLParser):
         elif self._table_stack and tag == "table":
             # Pop the innermost table; the outer table (if any) resumes with
             # its rows intact.
-            self.tables.append(self._table_stack.pop())
+            table = self._table_stack.pop()
+            self.tables.append(table)
+            self._add_heading_block(table.start_char)
         elif tag == "ix:nonfraction" and self._fact_stack:
             attr_map, start = self._fact_stack.pop()
             self.raw_facts.append(
@@ -631,6 +649,33 @@ def parse_filing(
     section_ids: list[str] = []
     sections: list[Section] = []
     ordered = parser.sections
+    item_starts: list[int] = []
+    if len(ordered) == 1:
+        blocks = [_trim_range(text, start, end) for start, end in parser.heading_blocks]
+        item_starts = find_item_headings(text, blocks)
+        cited = [(start, end) for _, start, end in parser.paragraph_ranges]
+        cited += [(fact.start, fact.end) for fact in parser.raw_facts]
+        for start, end in (_trim_range(text, *cited_range) for cited_range in cited):
+            if bisect_right(item_starts, start) < bisect_left(item_starts, end):
+                item_starts = []  # A citation must not run into the next section.
+        ends = dict(blocks)
+        for start in item_starts:
+            heading = " ".join(text[start : ends[start]].split())
+            ordered.append(
+                _MutableSection(
+                    heading=heading,
+                    heading_path=(ROOT_HEADING, heading),
+                    level=1,
+                    order=len(ordered),
+                    start_char=start,
+                    parent_index=0,
+                )
+            )
+
+    def section_at(index: int, start: int) -> int:
+        """The walk knows h1-h6 sections; Item sections are found by position."""
+        return bisect_right(item_starts, start) if item_starts else index
+
     for section in ordered:
         section_ids.append(str(uuid.uuid5(ID_NAMESPACE, f"{seed}|section|{section.order}")))
     for index, section in enumerate(ordered):
@@ -663,7 +708,7 @@ def parse_filing(
             span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
         span = SourceSpan(
             id=span_id,
-            section_id=section_ids[section_index],
+            section_id=section_ids[section_at(section_index, start)],
             start_char=start,
             end_char=end,
             text_hash=text_hash(covered),
@@ -678,7 +723,8 @@ def parse_filing(
     tables: list[ExtractedTable] = []
     for table in sorted(parser.tables, key=lambda t: t.order):
         table_id = uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}")
-        table_section = sections[table.section_index]
+        table_index = section_at(table.section_index, _trim_range(text, table.start_char, total)[0])
+        table_section = sections[table_index]
         tables.append(
             ExtractedTable(
                 id=str(table_id),
@@ -697,7 +743,7 @@ def parse_filing(
             # to the rendering but not the outer cells: never cite that mix.
             if text[start:end].split() != " ".join(table.rows[index]).split():
                 continue
-            add_span(table.section_index, start, end, str(uuid.uuid5(table_id, f"row|{index}")))
+            add_span(table_index, start, end, str(uuid.uuid5(table_id, f"row|{index}")))
 
     for section_index, start, end in parser.paragraph_ranges:
         start, end = _trim_range(text, start, end)
