@@ -65,12 +65,24 @@ jobs:
             '.[] | select(.user.login == "github-actions[bot]") | {path, line, body}' \
             > pr-review/earlier-comments.jsonl
 
+      # `opus` means the newest Opus that the CLI knows, so take the newest CLI
+      # rather than the older one that the pinned action installs.
+      - name: Install the latest Claude Code
+        env:
+          GH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- latest
+          "$HOME/.local/bin/claude" --version
+          echo "CLAUDE_CLI=$HOME/.local/bin/claude" >> "$GITHUB_ENV"
+
       - name: Review
         id: review
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          path_to_claude_code_executable: ${{ env.CLAUDE_CLI }}
           prompt: |
             Review the pull request in `pr-review/changes.diff`. The checkout is
             the PR head. Read the diff in full, in parts if it is long.
@@ -102,6 +114,8 @@ jobs:
             checked, the findings still open including earlier ones, and what you
             could not review. Keep it under 150 words.
           claude_args: >-
+            --model opus
+            --effort medium
             --restricted
             --strict-mcp-config
             --permission-mode dontAsk
