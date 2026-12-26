@@ -19,6 +19,8 @@ describe("site-level files", () => {
   it("gives an unknown address a page with a landmark, a heading and a way back", () => {
     const html = renderToStaticMarkup(<NotFound />);
     expect(html).toContain('<main id="main-content"');
+    // The reader acceptance finds "404" as the exact text of one element.
+    expect(html).toContain(">404<");
     expect(html).toContain("Page not found");
     expect(html).toContain('href="/"');
   });
