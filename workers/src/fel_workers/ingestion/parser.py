@@ -6,7 +6,9 @@ Stdlib-only (``html.parser``); no new root dependency. Produces:
   character offsets;
 - a section hierarchy (heading path + document order) from h1-h6 headings;
 - stable source spans (contract source-span/v1): deterministic UUIDv5 ids,
-  character offsets into the canonical text, and a sha256 text hash;
+  character offsets into the canonical text, and a sha256 text hash. Prose
+  outside tables gets one span per ``<p>`` or, in filings laid out with
+  ``<div>``, one per run of text between block boundaries (issue #478);
 - extracted tables (caption, header row, body rows) with nested-table
   support — both the outer and inner tables are emitted, outer rows intact;
 - raw inline-XBRL facts (nesting supported via a fact stack) with their
@@ -64,12 +66,14 @@ def _empty_unit_measures() -> dict[str, list[str]]:
     return {_UNIT_TOP: [], _UNIT_NUMERATOR: [], _UNIT_DENOMINATOR: []}
 
 
-PARSER_VERSION = "fel-parser/1.2.0"
+PARSER_VERSION = "fel-parser/1.3.0"
 
 ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion")
 
 _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_LEVELS})
+# Their text reaches the canonical rendering, but no reader sees it as prose.
+_UNSEEN_TAGS = frozenset({"title", "style", "script"})
 ROOT_HEADING = "(document)"
 
 
@@ -225,6 +229,10 @@ class _FilingHTMLParser(HTMLParser):
         self._heading_start: int | None = None
         self._heading_level = 0
         self._block_start: int | None = None
+        # The open run of text outside tables, and whether it holds a letter.
+        self._run_start: int | None = None
+        self._run_has_letter = False
+        self._in_unseen = False
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
         self.contexts: dict[str, XbrlContext] = {}
@@ -268,6 +276,20 @@ class _FilingHTMLParser(HTMLParser):
     def canonical_text(self) -> str:
         return "".join(self._parts)
 
+    def _end_run(self) -> None:
+        """Make the text since the last block boundary a passage.
+
+        Page numbers, rules and lone markers have no letter and are left out.
+        """
+        start, self._run_start = self._run_start, None
+        if start is not None and self._run_has_letter:
+            self.paragraph_ranges.append((self._section_stack[-1], start, self._pos))
+        self._run_has_letter = False
+
+    def close(self) -> None:
+        super().close()
+        self._end_run()
+
     # -- HTMLParser hooks --------------------------------------------------------
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -279,7 +301,10 @@ class _FilingHTMLParser(HTMLParser):
             self._start_header_tag(tag, attr_map)
             return
         if tag in _BLOCK_TAGS:
+            self._end_run()
             self._newline()
+        if tag in _UNSEEN_TAGS:
+            self._in_unseen = True
         if tag in _HEADING_LEVELS:
             self._heading_start = self._pos
             self._heading_level = _HEADING_LEVELS[tag]
@@ -328,11 +353,18 @@ class _FilingHTMLParser(HTMLParser):
         if self._in_ix_header:
             self._end_header_tag(tag)
             return
+        if tag in _BLOCK_TAGS:
+            self._end_run()
+        elif tag in _UNSEEN_TAGS:
+            self._in_unseen = False
         if tag in _HEADING_LEVELS and self._heading_start is not None:
             self._close_heading()
         elif tag == "p" and self._block_start is not None:
             end = self._pos
             if end > self._block_start:
+                # The paragraph already covers the blocks and runs inside it.
+                while self.paragraph_ranges and self.paragraph_ranges[-1][1] >= self._block_start:
+                    self.paragraph_ranges.pop()
                 self.paragraph_ranges.append((self._section_stack[-1], self._block_start, end))
             self._block_start = None
         elif self._table_stack and tag == "caption":
@@ -384,6 +416,10 @@ class _FilingHTMLParser(HTMLParser):
                 if cell_parts and not cell_parts[-1].endswith(" "):
                     cell_parts.append(" ")
                 cell_parts.append(normalized)
+        elif not self._table_stack and not self._in_unseen and self._heading_start is None:
+            if self._run_start is None and not data.isspace():
+                self._run_start = self._pos
+            self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
         self._append_data(data)
 
     # -- headings / sections -------------------------------------------------------
