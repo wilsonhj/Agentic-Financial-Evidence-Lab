@@ -270,10 +270,64 @@ def test_an_unclosed_hiding_tag_does_not_hide_a_later_heading() -> None:
         ("<dl><dt><p hidden>Secret<dd>Shown</dl>", ["Shown"]),
         ("<p>One<template><section>Secret</section></template>Two</p>", ["One", "Two"]),
         ("<ul><li>One<template><li>Secret</li></template>Two</ul>", ["One", "Two"]),
+        ("<dl><dd hidden>Draft<dd>Shown</dl>", ["Shown"]),
+        ("<dl><dd hidden>Draft<dl><dt>Inner</dl>Tail<dt>Shown</dl>", ["Shown"]),
+        ("<table><tr hidden><td><p>Draft</p><tr><td><p>Cash 12</p></table>", ["Cash 12"]),
+        ("<table><tr><td hidden><p>Draft</p><td><p>Cash 12</p></table>", ["Cash 12"]),
+        ("<table><tbody hidden><tr><td><p>x</p><tbody><tr><td><p>y</p></table>", ["y"]),
+        (
+            "<table><tr hidden><td><table><tr><td><p>x</p></table><p>y</p><tr><td><p>z</p></table>",
+            ["z"],
+        ),
     ],
 )
 def test_optional_end_tags_bound_what_is_hidden(html: str, texts: list[str]) -> None:
     assert _texts(_parse(html)) == texts
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<span><div hidden>Draft</span> secret figure</div>",
+        "<b><div hidden>Draft</b> secret figure</div>",
+        "<span hidden><div>Draft</span></div>",
+        "<div><table><tr><td hidden>Draft</div><p>secret figure</p></td></tr></table></div>",
+        "<table><tr><td hidden><table><tr></td><td><p>Draft</p></table><p>x</p></td></tr></table>",
+    ],
+)
+def test_an_end_tag_that_a_browser_ignores_reveals_nothing(html: str) -> None:
+    assert _texts(_parse(f"{html}<div>Seen.</div>")) == ["Seen."]
+
+
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ("<div {}>x<p {v}>Net revenue grew.</p>y</div>", ["Net revenue grew."]),
+        ("<div {}>x<p {v}>One <b {}>y</b> two.</p>z</div>", ["One", "two."]),
+        ('<div {}>x<p style="visibility:inherit">y</p></div>', []),
+        ("<div hidden><p {v}>x</p></div>", []),
+        ('<div style="display:none"><p {v}>x</p></div>', []),
+        ("<p {}>x<p>Seen too.</p>", ["Seen too."]),
+    ],
+)
+def test_a_visible_descendant_shows_unless_an_ancestor_is_not_displayed(
+    html: str, texts: list[str]
+) -> None:
+    html = html.replace("{v}", 'style="visibility:visible"')
+    html = html.replace("{}", 'style="visibility:hidden"')
+    assert _texts(_parse(html + "<div>Seen.</div>")) == [*texts, "Seen."]
+
+
+def test_a_collapsed_row_hides_even_its_visible_cells() -> None:
+    cell = '<td style="visibility:visible"><p>Draft</p></td>'
+    row = f'<table><tr style="visibility:collapse">{cell}</tr></table>'
+    assert _texts(_parse(row + "<p>Seen.</p>")) == ["Seen."]
+
+
+def test_the_first_of_two_equal_attributes_counts() -> None:
+    first = '<div style="display:none" style="color:red">Secret.</div>'
+    assert _texts(_parse(first + "<p>Seen.</p>")) == ["Seen."]
+    assert _texts(_parse('<p style="color:red" style="display:none">Seen.</p>')) == ["Seen."]
 
 
 @pytest.mark.parametrize(

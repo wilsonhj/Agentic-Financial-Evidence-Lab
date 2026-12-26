@@ -92,6 +92,17 @@ _ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(
     " figure footer form header hgroup hr listing main menu nav ol plaintext pre search section"
     " summary ul xmp".split()
 )
+_CELLS = ("td", "th")
+_ROW_GROUPS = ("tbody", "thead", "tfoot")
+_BLOCKS = _ENDS_PARAGRAPH | {*_CELLS, *_ROW_GROUPS, "template"}
+# Start tag -> the open elements that it ends, unless one of the second group is in between.
+_IMPLIED_ENDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "li": (("li",), ("ul", "ol")),
+    **dict.fromkeys(("dd", "dt"), (("dd", "dt"), ("dl",))),
+    **dict.fromkeys(_CELLS, ((*_CELLS, "caption"), ("table",))),
+    "tr": (("tr", "caption"), ("table",)),
+    **dict.fromkeys(_ROW_GROUPS, ((*_ROW_GROUPS, "tr", "caption"), ("table",))),
+}
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 # Neither can hold a declaration, and a "/*" inside a string opens no comment.
@@ -231,19 +242,24 @@ class _TableState:
     in_caption: bool = False
 
 
-def _is_hidden(tag: str, attrs: Mapping[str, str | None]) -> bool:
-    """Whether a browser shows nothing of this element."""
+def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, bool | None]:
+    """Whether a browser leaves this element out, and its own visibility if it sets one.
+
+    Nothing inside an element that is left out can be seen, but a descendant
+    of an invisible one can make itself visible again.
+    """
     if tag in _UNSEEN_TAGS or "hidden" in attrs:
-        return True
+        return True, None
     style: dict[str, str] = {}
     css = _CSS_STRING_OR_COMMENT.sub("", attrs.get("style") or "")
     for declaration in "".join(css.lower().split()).split(";"):
         name, _, value = declaration.partition(":")
         if value.endswith("!important") or not style.get(name, "").endswith("!important"):
             style[name] = value
-    return style.get("display", "").startswith("none") or style.get("visibility", "").startswith(
-        ("hidden", "collapse")
-    )
+    visibility = style.get("visibility", "").removesuffix("!important")
+    collapsed = visibility == "collapse" and tag in ("tr", *_ROW_GROUPS)
+    invisible = {"visible": False, "initial": False, "hidden": True, "collapse": True}
+    return style.get("display", "").startswith("none") or collapsed, invisible.get(visibility)
 
 
 class _FilingHTMLParser(HTMLParser):
@@ -283,9 +299,12 @@ class _FilingHTMLParser(HTMLParser):
         # The open run of text outside tables, and whether it holds a letter.
         self._run_start: int | None = None
         self._run_has_letter = False
-        # Open elements, each with its start if it hides its content.
-        self._open: list[tuple[str, int | None]] = []
+        # Open elements, each with its start if a browser leaves it out, and
+        # whether its own text is invisible.
+        self._open: list[tuple[str, int | None, bool]] = []
         self._open_at: defaultdict[str, list[int]] = defaultdict(list)  # tag -> indexes in _open
+        self._blocks_at: list[int] = []  # Indexes in _open of the _BLOCKS.
+        self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -351,34 +370,76 @@ class _FilingHTMLParser(HTMLParser):
         unseen = max(map(self._innermost, _UNSEEN_TAGS))
         if tag in _ENDS_PARAGRAPH and self._innermost("p") > unseen:
             self._close_element("p")
-        if tag == "li" and self._innermost("li") > max(
-            self._innermost("ul"), self._innermost("ol"), unseen
-        ):
-            self._close_element("li")
+        ended, bounds = _IMPLIED_ENDS.get(tag, ((), ()))
+        bound = max(unseen, *map(self._innermost, bounds), -1)
+        for name in ended:
+            if self._innermost(name) > bound:
+                self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS and tag not in ("html", "body"):
+            left_out, invisible = _hiding(tag, attrs)
+            if invisible is None:
+                invisible = bool(self._open) and self._open[-1][2]
             self._open_at[tag].append(len(self._open))
-            self._open.append((tag, self._pos if _is_hidden(tag, attrs) else None))
+            if tag in _BLOCKS:
+                self._blocks_at.append(len(self._open))
+            self._open.append((tag, self._pos if left_out else None, invisible))
+            self._track_visibility()
 
     def _innermost(self, tag: str) -> int:
         return self._open_at[tag][-1] if self._open_at[tag] else -1
 
     def _close_element(self, tag: str) -> None:
-        """Close the nearest such element and, as a browser does, all inside it."""
-        if self._open_at[tag]:
-            self._close_from(self._innermost(tag))
+        """Close the nearest such element and, as a browser does, all inside it.
+
+        A browser ignores the end tag of an inline element that holds an open
+        block, and one that would end a table cell or table around it.
+        """
+        index = self._innermost(tag)
+        if index < 0:
+            return
+        if tag not in _BLOCKS:
+            bound = self._blocks_at[-1] if self._blocks_at else -1
+        else:
+            bounds = ["template"]
+            if tag != "table":
+                bounds.append("table")
+                if tag not in ("caption", "tr", *_CELLS, *_ROW_GROUPS):
+                    bounds += ["caption", *_CELLS]
+            bound = max(map(self._innermost, bounds))
+        if index >= bound:
+            self._close_from(index)
+            return
+        # Still open, but it may be a stray: what it held so far stays hidden.
+        _, hidden_from, invisible = self._open[index]
+        if invisible and hidden_from is None:
+            hidden_from = self._invisible_from
+        if hidden_from is not None:
+            self._hidden_ranges.append((hidden_from, self._pos))
 
     def _close_from(self, index: int) -> None:
         while len(self._open) > index:
-            name, hidden_from = self._open.pop()
+            name, hidden_from, _ = self._open.pop()
             self._open_at[name].pop()
+            if name in _BLOCKS:
+                self._blocks_at.pop()
             if hidden_from is not None:
                 self._hidden_ranges.append((hidden_from, self._pos))
+        self._track_visibility()
+
+    def _track_visibility(self) -> None:
+        """Start or end a hidden range where the text turns invisible or visible."""
+        invisible = bool(self._open) and self._open[-1][2]
+        if invisible and self._invisible_from is None:
+            self._invisible_from = self._pos
+        elif not invisible and self._invisible_from is not None:
+            self._hidden_ranges.append((self._invisible_from, self._pos))
+            self._invisible_from = None
 
     def _merge_hidden_ranges(self) -> None:
-        # Only <p> and <li> may lack an end tag. Any other element still open
-        # is a stray tag, which must not hide the rest of the filing.
-        for tag in ("p", "li"):
+        # These may lack an end tag. Any other element still open is a stray
+        # tag, which must not hide the rest of the filing.
+        for tag in ("p", "li", "dd", "dt"):
             if self._open_at[tag]:
                 self._close_from(self._open_at[tag][0])
         text = self.canonical_text
@@ -451,7 +512,7 @@ class _FilingHTMLParser(HTMLParser):
     # -- HTMLParser hooks --------------------------------------------------------
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attr_map = {name: value for name, value in attrs}
+        attr_map = dict(reversed(attrs))  # The first of two equal names counts.
         if tag == "ix:header":
             self._in_ix_header = True
             return
