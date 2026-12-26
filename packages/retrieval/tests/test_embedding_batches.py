@@ -30,6 +30,7 @@ from fel_retrieval import (
     make_index_version_spec,
     publish_index_version,
 )
+from fel_retrieval.embeddings import EmbeddingAdmissionError
 from fel_retrieval.models import RetrievalItemDraft
 
 MODEL = "text-embedding-3-small"
@@ -127,6 +128,56 @@ def test_utf8_and_json_byte_limits() -> None:
     escaped = [str(i) + "\x01" * 8191 for i in range(6)]
     embed_drafts(endpoint.provider, _drafts(escaped))
     assert endpoint.calls[2:] == [escaped[:5], escaped[5:]]
+
+
+def test_drafts_require_explicit_batch_approval_when_configured() -> None:
+    endpoint = Endpoint()
+    offered: list[tuple[str, ...]] = []
+
+    def admit(texts: tuple[str, ...]) -> Any:
+        offered.append(texts)
+        return 1  # Truthy but not an explicit approval.
+
+    with pytest.raises(EmbeddingAdmissionError):
+        embed_drafts(endpoint.provider, _drafts(["a", "a", "b"]), admit_batch=admit)
+    assert offered == [("a", "b")]
+    assert not endpoint.calls and not endpoint.usage
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_batch_admission_stops_spend_and_preserves_checkpoints(
+    pg_conn: Any, seed_document: Any, unavailable: bool
+) -> None:
+    doc = seed_document()
+    _add_passages(pg_conn, doc.corpus)
+    spec = _openai_spec(doc)
+    endpoint = Endpoint()
+    offered: list[tuple[str, ...]] = []
+
+    def admit(texts: tuple[str, ...]) -> bool:
+        offered.append(texts)
+        if len(offered) == 2:
+            if unavailable:
+                raise OSError("ledger unavailable")
+            return False
+        return True
+
+    with pytest.raises(EmbeddingAdmissionError):
+        build_and_publish(
+            pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider, admit_batch=admit
+        )
+    assert [len(batch) for batch in offered] == [64, 6]
+    assert endpoint.calls == [list(offered[0])]
+    assert len(endpoint.usage) == 1
+    with pytest.raises(IndexBuildError, match="missing embeddings"):
+        publish_index_version(pg_conn, spec.id)
+
+    ready = build_and_publish(
+        pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider, admit_batch=admit
+    )
+    assert offered[2:] == [offered[1]]
+    assert endpoint.calls == [list(offered[0]), list(offered[1])]
+    assert ready.status == "ready" and ready.embedding_count == 72
 
 
 @pytest.mark.parametrize("invalid", ["", "é" * 4096 + "x"], ids=["empty", "oversized"])
@@ -650,6 +701,30 @@ def test_interrupted_lock_acquisition_does_not_strand_the_lock(
         # Checked while the interrupted connection object is still in scope.
         outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
     assert outcome.item_count == outcome.embedding_count > 0
+
+
+@pytest.mark.parametrize("fail_at", [0, 1])
+def test_interrupted_lock_release_ends_the_session(
+    pg_conn: Any, retrieval_db_url: str, seed_document: Any, fail_at: int
+) -> None:
+    import psycopg
+
+    class Interrupted(psycopg.Connection[Any]):
+        def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+            if "pg_advisory_unlock" in query:
+                raise KeyboardInterrupt
+            return super().execute(query, *args, **kwargs)
+
+    doc = seed_document()
+    spec = _openai_spec(doc)
+    endpoint = Endpoint(fail_at=fail_at)
+    with Interrupted.connect(retrieval_db_url, autocommit=True) as conn:
+        with pytest.raises(KeyboardInterrupt):
+            build_index(conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+        assert conn.closed
+        outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    assert outcome.item_count == outcome.embedding_count > 0
+    assert len(endpoint.calls) == 1 + fail_at
 
 
 @pytest.mark.parametrize("status", [429, 401])
