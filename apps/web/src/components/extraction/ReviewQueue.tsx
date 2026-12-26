@@ -17,7 +17,7 @@ import {
   type PendingRequest,
 } from "../../lib/extraction/review-state";
 import { PayloadFields } from "./display";
-import { RunLink, StatusBadge, humanize } from "./labels";
+import { RunLink, StatusBadge, blockedReason, humanize } from "./labels";
 
 type SortKey = "metric" | "kind" | "run" | "state" | "confidence" | "blockers";
 type SortState = { key: SortKey; direction: "ascending" | "descending" } | null;
@@ -91,9 +91,11 @@ function keepReviewableIds(
 export function ReviewQueue({
   proposals,
   permissions: initialPermissions,
+  readOnly = false,
 }: {
   proposals: Proposal[];
   permissions: Permissions;
+  readOnly?: boolean;
 }) {
   const [rows, setRows] = useState(proposals);
   const [permissions, setPermissions] = useState(initialPermissions);
@@ -496,9 +498,7 @@ export function ReviewQueue({
             Submit atomic review
           </button>
           {!permitted && (
-            <p className="extraction-hint review-form-wide">
-              Your current permissions do not allow this action.
-            </p>
+            <p className="extraction-hint review-form-wide">{blockedReason(readOnly)}</p>
           )}
         </form>
       </section>

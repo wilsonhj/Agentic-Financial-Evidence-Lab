@@ -1,4 +1,5 @@
 import "node:process";
+import { isFixtureReadOnly } from "../deployment-mode";
 import type { Guard } from "./contracts";
 import { guards } from "./contracts";
 import { initialFixture, fixtureFetch, FIXTURE_WORKSPACE, type FixtureState } from "./fixture";
@@ -13,8 +14,9 @@ export class ExtractionFailure extends Error {
     this.name = "ExtractionFailure";
   }
 }
-// Fixture mode explicitly shares one synthetic session between server pages and
-// same-origin routes. No production state or financial approvals live here.
+// Local fixture mode explicitly shares one synthetic session between server pages
+// and same-origin routes. No production state or financial approvals live here.
+// A read-only (public) host never touches it: every request gets its own copy.
 const fixtureRuntime = globalThis as typeof globalThis & { felExtractionFixture?: FixtureState };
 function sharedFixture() {
   return (fixtureRuntime.felExtractionFixture ??= initialFixture());
@@ -29,11 +31,16 @@ export function createSource(config: Config, fetcher: typeof fetch = fetch) {
           workspaceId: FIXTURE_WORKSPACE,
         }
       : config;
-  const transport = config.mode === "fixture" ? fixtureFetch(sharedFixture()) : fetcher;
+  const readOnly = config.mode === "fixture" && isFixtureReadOnly();
+  const transport =
+    config.mode === "fixture"
+      ? fixtureFetch(readOnly ? initialFixture(true) : sharedFixture())
+      : fetcher;
   const request = (path: string, incoming: Request) =>
     requestExtraction(serverConfig, path, incoming, transport);
   return {
     mode: config.mode,
+    readOnly,
     request,
     async read<T>(
       path: string,

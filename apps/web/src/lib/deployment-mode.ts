@@ -138,3 +138,18 @@ export function assertDeploymentMode(
   }
   return refuse();
 }
+/** Fixture mode serves only invented companies and filings, so pages must say so. */
+export function isFixtureMode(env: DeploymentEnvironment = serverEnvironment): boolean {
+  return env.FEL_DEPLOYMENT_MODE === "fixture";
+}
+/**
+ * Fixture visitors are anonymous and share one server process, so a public
+ * host must keep nothing that one of them enters. Read-only is the default:
+ * `next dev` and unit tests may write, a local production build must opt in
+ * with FEL_FIXTURE_WRITES=1, and Vercel is read-only whatever else is set.
+ */
+export function isFixtureReadOnly(env: DeploymentEnvironment = serverEnvironment): boolean {
+  if (env.VERCEL) return true;
+  if (env.NODE_ENV === "development" || env.NODE_ENV === "test") return false;
+  return env.FEL_FIXTURE_WRITES !== "1";
+}

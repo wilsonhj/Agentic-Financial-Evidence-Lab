@@ -246,8 +246,10 @@ corepack pnpm --filter @fel/web run test:e2e
 ```
 
 `apps/web/playwright.config.ts` starts the server itself with
-`FEL_DEPLOYMENT_MODE=fixture`, an empty `FEL_API_BEARER_TOKEN` and
-`FEL_EVIDENCE_SOURCE=fixture`, so no variables are needed on the command line.
+`FEL_DEPLOYMENT_MODE=fixture`, an empty `FEL_API_BEARER_TOKEN`,
+`FEL_EVIDENCE_SOURCE=fixture` and `FEL_FIXTURE_WRITES=1` (a production build is
+otherwise read-only in fixture mode), so no variables are needed on the command
+line.
 
 The config uses the `list` reporter only, so there is no HTML report to open.
 Failure output goes to `apps/web/test-results/` (CI uploads that directory as

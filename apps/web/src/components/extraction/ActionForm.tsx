@@ -9,17 +9,19 @@ import {
   type PendingRequest,
 } from "../../lib/extraction/review-state";
 import { PayloadFields } from "./display";
-import { StatusBadge } from "./labels";
+import { StatusBadge, blockedReason } from "./labels";
 
 export function ActionForm({
   action,
   path,
   permitted,
+  readOnly = false,
   initialEtag = null,
 }: {
   action: "create" | "cancel" | "rerun" | "correct";
   path: string;
   permitted: boolean;
+  readOnly?: boolean;
   initialEtag?: string | null;
 }) {
   const [draft, setDraft] = useState("");
@@ -150,9 +152,7 @@ export function ActionForm({
                 : "Create unchanged child run"}
         </button>
       </form>
-      {!permitted && (
-        <p className="extraction-hint">Your current permissions do not allow this action.</p>
-      )}
+      {!permitted && <p className="extraction-hint">{blockedReason(readOnly)}</p>}
       {stale && (
         <button
           type="button"

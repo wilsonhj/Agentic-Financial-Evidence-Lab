@@ -53,6 +53,7 @@ export default async function ExtractionsPage({
           key={query.toString()}
           proposals={page.data.items}
           permissions={permissions.data}
+          readOnly={source.readOnly}
         />
         <ExtractionPagination
           path="/extractions"
