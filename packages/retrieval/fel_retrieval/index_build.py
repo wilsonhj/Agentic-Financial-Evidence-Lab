@@ -7,8 +7,8 @@ service/worker role (fel_app is SELECT-only on these shared tables).
 
 Lifecycle honoured from ``db/migrations/0003_retrieval_core.sql``:
 ``draft -> building -> ready`` (published_at set, optionally is_active), with
-``building -> failed`` on a permanent error. Transient provider failures
-leave the version in ``building`` for explicit resumption.
+``building -> failed`` on a permanent error. Transient provider failures and
+texts rejected before any provider call leave the version in ``building``.
 
 Because the schema couples ``status='ready'`` with a non-null ``published_at``
 and forbids activating an already-``ready`` row, activation happens *at* the
@@ -25,7 +25,12 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from fel_retrieval.embeddings import EmbeddingProvider, embed_batches, format_halfvec
+from fel_retrieval.embeddings import (
+    EmbeddingInputError,
+    EmbeddingProvider,
+    embed_batches,
+    format_halfvec,
+)
 from fel_retrieval.index_version import IndexVersionSpec, index_version_id
 from fel_retrieval.item_builder import build_items
 from fel_retrieval.models import BuildResult, RetrievalItemDraft
@@ -307,6 +312,10 @@ def build_index(
                                 draft.content_sha256,
                             ),
                         )
+    except EmbeddingInputError:
+        # Nothing was sent for this document. Failing the version would discard
+        # vectors already paid for; its staged items keep it unpublishable.
+        raise
     except Exception as exc:
         if getattr(exc, "is_transient", False) is True:
             raise

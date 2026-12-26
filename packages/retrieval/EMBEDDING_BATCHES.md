@@ -18,8 +18,15 @@ Reconcile usage (an interrupted request may be billable) and obtain budget
 approval before explicitly rerunning `build_index` with the same document
 and pins. It reuses committed vectors within that version, including across
 documents. A request whose results never committed can be charged again.
-Invalid input, malformed results, usage-sink errors and permanent failures
-leave the version `failed`.
+Malformed results, usage-sink errors and permanent failures leave the version
+`failed`.
+
+An empty or oversized text raises `EmbeddingInputError` with its content hash
+before any request is made for that document. The version stays `building`, so
+vectors paid for by earlier documents are kept. The document's items stay
+staged without embeddings, so the version cannot be published without that
+evidence. No setting skips the text: finishing the version needs a code change
+that can embed it, then a rerun with the same document and pins.
 
 Publish only after all documents complete. Publication rejects dense indexes
 with missing embeddings. Published versions remain immutable. The offline

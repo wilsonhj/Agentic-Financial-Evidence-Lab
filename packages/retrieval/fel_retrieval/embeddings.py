@@ -11,6 +11,7 @@ import json
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Protocol
 
+from fel_retrieval.hashing import content_sha256
 from fel_retrieval.index_version import DIMENSIONS
 from fel_retrieval.models import RetrievalItemDraft
 
@@ -23,6 +24,10 @@ class EmbeddingProvider(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+class EmbeddingInputError(ValueError):
+    """A text no provider would accept, found before any of the document is sent."""
+
+
 def _plan_batches(texts: Iterable[str]) -> list[list[str]]:
     """Preflight the entire document before the first potentially billable call."""
     batches: list[list[str]] = []
@@ -30,7 +35,9 @@ def _plan_batches(texts: Iterable[str]) -> list[list[str]]:
     raw = encoded = 0
     for text in dict.fromkeys(texts):
         if type(text) is not str or not 0 < (size := len(text.encode("utf-8"))) <= 8192:
-            raise ValueError("embedding input must contain 1 to 8192 UTF-8 bytes")
+            raise EmbeddingInputError(
+                f"embedding input must contain 1 to 8192 UTF-8 bytes: {content_sha256(str(text))}"
+            )
         # Allow for escaping, a comma + space, and 128 bytes for the adapter's
         # fixed JSON envelope (including either supported model name).
         wire = len(json.dumps(text, ensure_ascii=False).encode("utf-8")) + 2

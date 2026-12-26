@@ -135,10 +135,12 @@ def test_invalid_late_input_prevents_any_call(invalid: str) -> None:
     assert not endpoint.usage
 
 
-def _add_passages(conn: Any, corpus: dict[str, Any], count: int = 64) -> None:
+def _add_passages(
+    conn: Any, corpus: dict[str, Any], count: int = 64, prefix: str = "Additional passage"
+) -> None:
     spans = corpus["source_spans"]
     for i in range(count):
-        text = f"Additional passage {i}"
+        text = f"{prefix} {i}"
         start = len(corpus["canonical_text"]) + 1
         corpus["canonical_text"] += "\n" + text
         span = dict(
@@ -311,6 +313,32 @@ def test_permanent_error_marks_index_failed(pg_conn: Any, seed_document: Any) ->
         build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
     assert len(endpoint.calls) == len(endpoint.usage) == 1
     assert len(endpoint.calls[0]) == 6
+
+
+def test_oversized_passage_keeps_paid_work_and_blocks_publication(
+    pg_conn: Any, seed_document: Any
+) -> None:
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
+    )
+    endpoint = Endpoint()
+    build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    paid = list(endpoint.calls)
+    assert paid
+
+    other = seed_document(corpus_version_id=doc.corpus_version_id)
+    _add_passages(pg_conn, other.corpus, count=1, prefix="long " * 1700)
+    oversized = other.corpus["source_spans"][-1]["text_hash"]
+    with pytest.raises(ValueError, match=f"8192 UTF-8 bytes.*{oversized}"):
+        build_index(pg_conn, spec=spec, corpus=other.corpus, provider=endpoint.provider)
+    # Nothing was charged, so the earlier document stays paid for and resumable,
+    # while the staged passage stops an index without it from being published.
+    resumed = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    assert resumed.status == "building"
+    assert endpoint.calls == paid
+    with pytest.raises(IndexBuildError, match="missing embeddings"):
+        publish_index_version(pg_conn, spec.id, activate=False)
 
 
 def test_new_build_not_publishable_before_staging(
