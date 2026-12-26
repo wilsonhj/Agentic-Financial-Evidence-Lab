@@ -1303,10 +1303,7 @@ def test_parallel_feedback_with_one_key_appends_once(
             "SELECT count(*) FROM retrieval_feedback WHERE org_id = %s", (org[0],)
         ).fetchone()
     assert row == (1,)
-    # The web client derives its key from run, item and label only, so a changed
-    # reason still replays; a different verdict or item under the key does not.
-    assert client.post(path, json={**body, "reason": "x"}, headers=headers).status_code == 201
-    for change in ({"label": "irrelevant"}, {"item_id": items[1]}):
+    for change in ({"label": "irrelevant"}, {"item_id": items[1]}, {"reason": "changed"}):
         reused = client.post(path, json={**body, **change}, headers=headers)
         assert reused.status_code == 409, reused.text
         assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
@@ -1379,3 +1376,29 @@ def test_nul_in_feedback_reason_is_a_validation_error(
     )
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_feedback_from_another_member_is_never_silently_dropped(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    path, items = _feedback_target(client, org, seeded["workspace_id"])
+    member = str(uuid.uuid4())
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO memberships (org_id, user_id, role) VALUES (%s, %s, 'editor')",
+            (org[0], member),
+        )
+    body = {"item_id": items[0], "label": "relevant", "reason": "on point"}
+    key = {"Idempotency-Key": str(uuid.uuid4())}
+    assert client.post(path, json=body, headers={**_headers(*org), **key}).status_code == 201
+    second = _headers(org[0], member, "editor")
+    reused = client.post(path, json=body, headers={**second, **key})
+    assert reused.status_code == 409, reused.text
+    assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    own_key = {"Idempotency-Key": str(uuid.uuid4())}
+    assert client.post(path, json=body, headers={**second, **own_key}).status_code == 201
+    with psycopg.connect(db_url) as conn:
+        actors = conn.execute(
+            "SELECT actor_user_id::text FROM retrieval_feedback WHERE org_id = %s", (org[0],)
+        ).fetchall()
+    assert sorted(actors) == sorted([(org[1],), (member,)])

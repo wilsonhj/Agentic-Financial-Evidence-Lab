@@ -208,11 +208,11 @@ def create_retrieval_feedback(
 ) -> Response:
     if body.label not in _FEEDBACK_LABELS:
         raise api_error(422, "INVALID_LABEL", "Unknown feedback label.")
-    # The web client derives its key from run, item and label, so a resubmission
-    # with another reason must keep replaying rather than conflict.
+    # The row records its author, so another member's submission is another request.
     request = {
+        "actor": ctx.user_id,
         "resource": str(run_id),
-        "body": body.model_dump(mode="json", exclude={"reason"}, exclude_none=True),
+        "body": body.model_dump(mode="json", exclude_none=True),
     }
     with tenant_connection(ctx) as conn:
         replay = _idempotent_replay(conn, ctx, "createRetrievalFeedback", idempotency_key, request)

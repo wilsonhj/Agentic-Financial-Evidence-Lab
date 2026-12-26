@@ -28,14 +28,20 @@ function str(formData: FormData, key: string): string {
 }
 
 /**
- * Deterministic Idempotency-Key for evidence feedback. A feedback record's
- * stable identity is (run_id, item_id, label): resubmitting the same verdict
- * for the same item (e.g. a double-click) must reuse the key so the server
- * dedupes the append-only append instead of writing a duplicate row. Query and
+ * Deterministic Idempotency-Key for evidence feedback. A submission's identity
+ * is everything it sends: resubmitting the same verdict and reason for the same
+ * item (e.g. a double-click) must reuse the key so the server dedupes the
+ * append-only append instead of writing a duplicate row, while a changed reason
+ * is a new submission. The author is not part of the key because this server
+ * holds one API token and so is one author; per-user tokens must add it, or the
+ * API answers a second member's identical feedback with a conflict. Query and
  * rerun creation deliberately mint a fresh key per call — each is a new record.
  */
-function feedbackIdempotencyKey(runId: string, itemId: string, label: string): string {
-  return createHash("sha256").update(`${runId}:${itemId}:${label}`, "utf8").digest("hex");
+function feedbackIdempotencyKey(runId: string, feedback: EvidenceFeedback): string {
+  const { item_id, label, reason = "" } = feedback;
+  return createHash("sha256")
+    .update(JSON.stringify([runId, item_id, label, reason]), "utf8")
+    .digest("hex");
 }
 
 /** Create a new (optionally parent-linked) query from bounded controls. */
@@ -94,7 +100,7 @@ export async function sendFeedbackAction(formData: FormData): Promise<void> {
   }
   const feedback: EvidenceFeedback = { item_id: itemId, label, ...(reason ? { reason } : {}) };
   try {
-    const key = feedbackIdempotencyKey(runId, itemId, label);
+    const key = feedbackIdempotencyKey(runId, feedback);
     await getObservatorySource().submitFeedback(runId, feedback, key);
   } catch (error) {
     redirect(`/observatory/runs/${runId}?error=${observatoryFailureState(error) ?? "unavailable"}`);
