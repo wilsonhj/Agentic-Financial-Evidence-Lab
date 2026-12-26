@@ -564,6 +564,9 @@ def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> 
         (5, "Item 7, “Management’s Discussion and Analysis,” explains how rates hit operations."),
         (5, "Item 7. “Management’s Discussion and Analysis” explains how rates hit our operations"),
         (5, "Item 7. “Management’s Discussion and Analysis” of this report discusses operations."),
+        (1, "Item 1A, “Risk Factors,” in our Quarterly Report (Form 10-Q)."),
+        (1, "Item 1A. “Risk Factors” in our Quarterly Report (Form 10-Q)."),
+        (1, "Item 1A. Risk Factors in our Quarterly Report (Form 10-Q)."),
         (8, "Item 15. Exhibits are filed with the financial statement schedules."),
     ],
 )
@@ -582,7 +585,6 @@ def test_a_visible_item_line_after_hidden_text_still_needs_a_section() -> None:
 @pytest.mark.parametrize(
     ("position", "heading"),
     [
-        (0, "Item 1, Business"),
         (5, "Item 7. Management’s Discussion and Analysis of Consolidated Financial Condition"),
         (6, "Item 8. Financial Statements and Supplementary Data and Schedules"),
         (7, "Item 7A. Quantitative and Qualitative Disclosures Regarding Market Risk"),
@@ -609,10 +611,11 @@ def test_part_two_items_of_a_10_q_are_not_taken_for_part_one_items() -> None:
     for title, sections in (
         ("Submission of Matters to a Vote of Security Holders", 4),
         ("Votes of Our Holders", 0),
+        ("Changes in Securities", 0),
     ):
         items = "".join(_div(i) + _div(BODY * 9) for i in first)
-        for part in ("PART II - OTHER INFORMATION", "PART II — OTHER <b>INFOR</b>MATION"):
-            html = items + _div(part) + _div(second.format(title)) + _div(BODY * 9)
+        for part in ("", "PART II</div><div>", "PART <b>I</b>I, "):
+            html = items + _div(part + second.format(title)) + _div(BODY * 9)
             assert len(_headings(_parse(html))) == 1 + sections, title
 
 

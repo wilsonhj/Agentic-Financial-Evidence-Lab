@@ -76,10 +76,10 @@ _TITLE_WORDS: Final = (
     "about accountants? accounting analysis and beneficial by certain changes? common company"
     " compensation condensed conditions? consolidated continued corporate corporation data"
     " description directors? disagreements disclosures? dividends? equity executive fees"
-    " financial for foreign form8k from governance holders? in independence index information"
+    " financial for foreign form8k governance holders? independence index information"
     " inspections? interests? issuers? jurisdictions? liquidity management market matters of"
     " officers? on operations? our owners? ownership partnership policy prevent proceeds"
-    " procedures purchases? quarterly registrants? regarding related relating relations?"
+    " procedures purchases? registrants? regarding related relating relations?"
     " relationships? repurchases? reports? results? risks? sales? schedules? securit(?:y|ies)"
     " services? shares? statements? stock strategy supplement(?:al|ary) that the to transactions?"
     " trust unaudited units? use vote voting with a"
@@ -87,50 +87,51 @@ _TITLE_WORDS: Final = (
 _TITLE_END: Final = f"(?:{'|'.join(_TITLE_WORDS)})*"
 # Without these a filing has no usable outline, whatever its text lists.
 _REQUIRED: Final = {_TEN_K: (0, 10, 12), _TEN_Q: (0, 1)}
-_TEN_Q_PART_ONE: Final = 4  # Its first items. Part II uses their numbers again.
 _PART: Final = "(?:part(?:i{1,3}|iv)(?:financialinformation|otherinformation)?)?"
 # A line that starts like an Item heading: a number, then no lowercase word
 # ("Item 7 of our report"), comma or longer number ("Item 601", "Item 5.02").
 _GAP: Final = r"[^\S\n]*+"
 _ITEM_LINE: Final = re.compile(
-    rf"^[ \u200b]*(?i:(?:part{_GAP}[iv]+\b[^\w\n]*(?:(?:financial|other) information[^\w\n]*)?)?"
+    rf"^[ \u200b]*(?i:(?:part{_GAP}(?:i{_GAP}){{0,2}}[iv]\b[^\w\n]*"
+    rf"(?:(?:financial|other) information[^\w\n]*)?)?"
     rf"i\s?t\s?e\s?m(?:s{_GAP}(?P<many>\d{{1,2}})(?!\d)"
     rf"|{_GAP}(?:no\b[. ]*)?(?P<one>\d{{1,2}}{_GAP}(?:[a-c]\b)?)))"
     rf"(?(many)|(?!\d|\.\d|{_GAP}(?:[a-z0-9,;)]|[A-C]\b)))",
     re.MULTILINE,
 )
-_PART_LINE: Final = re.compile(rf"^[^\w\n]*+(?i:part{_GAP}ii)\b[^\n]*", re.MULTILINE)
+_SUB_ITEM: Final = re.compile(rf"{_GAP}\([a-z]\)", re.IGNORECASE)
 
 
 def _squash(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.replace("&", " and ")).lower()
 
 
-def _item_lines(text: str) -> list[tuple[int, str]]:
-    """Return the end and the item number of each line that starts like a heading.
+def _item_lines(text: str) -> list[tuple[int, str, str]]:
+    """Return the end, number and following text of each line that starts like a heading.
+
+    A sub-item, "Item 5(a)", has no following text.
 
     Item 16 opens no section (see _TEN_K), so it is left out.
     """
     lines = [
-        (line.end(), _squash(line["many"] or line["one"])) for line in _ITEM_LINE.finditer(text)
+        (
+            line.end(),
+            _squash(line["many"] or line["one"]),
+            (
+                ""
+                if _SUB_ITEM.match(text, line.end())
+                else _squash(text[line.end() : line.end() + MAX_HEADING_CHARS])
+            ),
+        )
+        for line in _ITEM_LINE.finditer(text)
     ]
-    return [(end, number) for end, number in lines if number != "16"]
-
-
-def _part_two_lines(text: str) -> list[int]:
-    """Return the end of each line that is a Part II heading, not a reference to Part II."""
-    return [
-        line.end()
-        for line in _PART_LINE.finditer(text)
-        if _squash(line[0]) in ("partii", "partiiotherinformation") or _ITEM_LINE.match(line[0])
-    ]
+    return [line for line in lines if line[1] != "16"]
 
 
 def _outline_of(
     text_length: int,
     squashed: str,
-    lines: Sequence[tuple[int, str]],
-    part_two: Sequence[int],
+    lines: Sequence[tuple[int, str, str]],
     blocks: Sequence[tuple[int, str]],
     outline: _Outline,
 ) -> list[int]:
@@ -158,18 +159,18 @@ def _outline_of(
     starts = [blocks[block][0] for _, block in found]
     numbers = [outline[index][0] for index, _ in found]
     in_form = Counter(number for number, _ in outline)
-    listed = Counter(number for end, number in lines if end <= starts[0])
+    listed = Counter(number for end, number, _ in lines if end <= starts[0])
     if (listed & in_form) - Counter(numbers):
         return []
-    for end, number in lines:
+    # Within a section, only its own heading or a sub-item may follow. The number
+    # alone is not enough: Part II of a 10-Q uses the numbers of Part I again.
+    for end, number, following in lines:
         section = bisect_right(starts, end) - 1
-        if section < 0:
-            continue
-        if number != numbers[section]:
+        if section >= 0 and (
+            number != numbers[section]
+            or (following and not re.match(outline[found[section][0]][1], following))
+        ):
             return []
-        if outline is _TEN_Q and found[section][0] < _TEN_Q_PART_ONE:
-            if bisect_right(part_two, starts[section]) < bisect_right(part_two, end):
-                return []
     # Some filers put an index of items beside the report instead of in it.
     outside = starts[0] + text_length - starts[-1]
     return starts if outside * 2 <= text_length else []
@@ -184,14 +185,14 @@ def find_item_headings(text: str, blocks: Sequence[tuple[int, int]]) -> list[int
     contents: list[tuple[int, str]] = []
     for start, end in blocks:
         content = _squash(re.sub(r"\([^)]*\)", "", text[start:end]))
-        if "item" in content:
+        # Prose names an item in other ways ("Item 8, ..." or "Item 8 of ...").
+        if "item" in content and _ITEM_LINE.match(text[start:end]):
             contents.append((start, content))
     if not contents:
         return []
     squashed = _squash(text)
     lines = _item_lines(text)
-    part_two = _part_two_lines(text)
     for outline in (_TEN_K, _TEN_Q):
-        if starts := _outline_of(len(text), squashed, lines, part_two, contents, outline):
+        if starts := _outline_of(len(text), squashed, lines, contents, outline):
             return starts
     return []
