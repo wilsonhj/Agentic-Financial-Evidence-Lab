@@ -374,6 +374,18 @@ def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None
     assert found == expected
 
 
+def test_country_names_distinguish_geography_from_gaap_and_currency(pg_conn: Any) -> None:
+    rows = [
+        ("total", _REVENUE, "2024-01-01", "2024-12-31", {}),
+        ("domestic", _REVENUE, "2024-01-01", "2024-12-31", {"srt:CountryAxis": "country:US"}),
+    ]
+    ask = _search(pg_conn, {"2025-02-15": rows})
+    for label in ("U.S. GAAP", "US-GAAP", "US GAAP", "US dollars", "US$", "United States dollars"):
+        assert ask(f"Revenue in {label} for 2024")[0] == "total", label
+    for country in ("U.S.", "US", "United States"):
+        assert ask(f"{country} revenue in 2024")[0] == "domestic", country
+
+
 def test_company_facts_provenance_is_not_a_segment(pg_conn: Any) -> None:
     keys = {"accn": "example", "form": "10-K", "fy": "2025", "fp": "FY"}
     rows = [

@@ -18,8 +18,13 @@ _SHORT_FORMS = (
     (re.compile(r"\bEPS\b", re.IGNORECASE), "earnings per share"),
     (re.compile(r"\bR\s?&\s?D\b", re.IGNORECASE), "research and development"),
     (re.compile(r"\bSG\s?&\s?A\b", re.IGNORECASE), "selling general and administrative"),
-    # "us" is an English stop word, so the country needs a word of its own.
-    (re.compile(r"\bUnited States\b|\bU\.S\.(?!\w)|\bUS\b(?!\s+GAAP)"), "UnitedStates"),
+    # Strip the country prefix on accounting standards and currency units
+    # before normalizing geography. Bare US can also match a member directly.
+    (
+        re.compile(r"\b(?:United States\b|U\.S\.(?!\w)|US\b)(?=[\s-]+(?i:gaap|dollars?)\b|\s*\$)"),
+        "",
+    ),
+    (re.compile(r"\bUnited States\b|\bU\.S\.(?!\w)|\bUS\b"), "UnitedStates"),
     # "Class B" is one name: neither letter would survive on its own.
     (re.compile(r"\b(class|level|series)\s+([a-z0-9])\b", re.IGNORECASE), r"\1\2"),
     # "FY24" and "Q3'24".
