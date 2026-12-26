@@ -161,6 +161,18 @@ for (const { width, height } of [
     expect(checked).toBeGreaterThan(3);
   });
 
+test("the notice does not cover the run page's section nav while scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${base}${RUN_PATH}`);
+  const nav = page.locator(".obs-section-nav");
+  const start = (await nav.boundingBox())!.y;
+  await page.evaluate((y) => window.scrollTo(0, y + 200), start);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(start);
+  const bar = (await page.getByRole("complementary", { name: "Demo notice" }).boundingBox())!;
+  expect((await nav.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+});
+
 test("site files ask not to be indexed and responses do not name the framework", async ({
   request,
 }) => {
