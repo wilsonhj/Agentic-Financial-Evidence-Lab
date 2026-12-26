@@ -20,8 +20,15 @@ _SHORT_FORMS = (  # no word of these could match an XBRL name
     (re.compile(r"\bR ?& ?D\b", re.IGNORECASE), "research and development"),
     (re.compile(r"\bSG ?& ?A\b", re.IGNORECASE), "selling general and administrative"),
     (re.compile(r"\bnet sales\b", re.IGNORECASE), "revenue"),
-    # "us" is an English stop word, so the country needs a word of its own.
-    (re.compile(r"\bUnited States\b|\bU\.S\.(?!\w)|\bUS\b(?! GAAP)"), "UnitedStates"),
+    # Strip the country prefix on accounting standards and currency units
+    # before normalizing geography. Bare US can also match a member directly.
+    (
+        re.compile(
+            r"\b(?:United States\b|U\.S\.(?!\w)|US\b)(?=[ -]{1,3}(?i:gaap|dollars?)\b| ?\$)"
+        ),
+        "",
+    ),
+    (re.compile(r"\bUnited States\b|\bU\.S\.(?!\w)|\bUS\b"), "UnitedStates"),
     # "Class B" is one name: neither letter would survive on its own.
     (re.compile(r"\b(class|level|series) ([a-z0-9])\b", re.IGNORECASE), r"\1\2"),
     # "FY24" and "Q3'24".
@@ -138,14 +145,18 @@ def fact_inputs(text: str) -> FactInputs | None:
                     # quarter that ends on the same day.
                     length = (first - start).days + 1
                     days.append(length if length <= 380 else 365)
-                    years.extend(range(start.year, first.year))
+                    if length > 380:
+                        years.extend(range(start.year, first.year + 1))
             previous = (found, first)
+            # A specific period must not also boost every other fact from
+            # its year above a standalone year requested in a comparison.
             periods.append(key)
-            years.append(int(key[-10:-6]))
             # "December 31, 2024 and 2023" names the same day in both years.
             for other in re.findall(r"\d{4}", more or ""):
-                years.append(int(other))
-                if (first.month, first.day) != (2, 29):
+                if interval_end or (first.month, first.day) == (2, 29):
+                    # A range has no single day to repeat. A leap day may not exist.
+                    years.append(int(other))
+                else:
                     periods.append(first.replace(year=int(other)).isoformat())
     except ValueError:
         return None
@@ -237,6 +248,8 @@ def ranked_facts_sql(columns: tuple[str, ...], where: str) -> str:
     name: an issuer has tens of thousands of facts but about a thousand names.
     """
     output = ", ".join(column.split(".")[1] for column in columns)
+    # Only the fixed provenance projection and literal predicates from lanes.py
+    # are composed here. All user values, including filters and limit, bind via %s.
     return f"""
 WITH q AS MATERIALIZED (
     SELECT plainto_tsquery('english', %s) AS query,
@@ -295,6 +308,8 @@ WITH q AS MATERIALIZED (
         CROSS JOIN LATERAL (
             SELECT ARRAY(SELECT unnest(t.words) INTERSECT SELECT unnest(m.others)) AS said
         ) s
+        -- Company Facts stores observation provenance alongside segment axes.
+        WHERE axis.name NOT IN ('accn', 'form', 'fy', 'fp', 'frame')
     ) segment
 ), fiscal AS MATERIALIZED (
     -- The month in which most of an issuer's reported full years end. Moving an
@@ -361,4 +376,4 @@ ORDER BY score DESC, copy, ends DESC,
          CASE WHEN length IS NULL THEN 0 WHEN length BETWEEN 350 AND 380 THEN 1
               WHEN length BETWEEN 77 AND 105 THEN 2 ELSE 3 END,
          public_at DESC, concept, dimensions::text, id
-LIMIT %s"""
+LIMIT %s"""  # nosec B608

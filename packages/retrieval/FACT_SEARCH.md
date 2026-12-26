@@ -4,7 +4,10 @@ For a question such as “How much was North America goodwill on October 31,
 2024?”, pass the resolved issuer as `LaneQuery.entity_id`. Company names in
 text never change scope. The facts lane joins pinned items to the matching
 `financial_facts` row by fact, entity, document version and source span.
-Index, corpus, publication cutoff and explicit filters still apply.
+Index, corpus, publication cutoff and explicit filters still apply. The
+REST `periods` filter accepts exact indexed keys (`YYYY-MM-DD` or
+`YYYY-MM-DD/YYYY-MM-DD`) as well as existing year, quarter, half-year and
+month labels. An instant does not match a duration ending that day.
 
 For ranking, PostgreSQL splits XBRL names, stems English words and counts
 distinct matches in the concept and label. One matching word is sufficient. No
@@ -19,25 +22,36 @@ Facts are ranked by one score, which is a sum:
   question names it, or minus one when it does not. A consolidated amount
   therefore precedes its segments unless the question names a segment. The
   first word alone of an issuer's own member does not name it, because it is
-  often the brand;
+  often the brand. The standard “operating segments” member costs only 0.1
+  beside another dimension, where filers add it to a named segment;
 - one point when the literal cell text matches or an exact date or ISO
   `start/end` pair matches;
 - half a point each for the year, the fiscal quarter, the length of the
-  period (three, six, nine or twelve months; a balance at the fiscal year end
+  period (in months or weeks; a balance at the fiscal year end
   counts as annual) and the filing date.
 
-**Dates are hints, never filters.** “Due 2030” names an instrument, “filed
-February 15, 2025” a filing, “2020 to 2024” and “since 2021” every year in the
-range, and “December 31, 2024 and 2023” both dates. “January 1 to June 30,
-2024” with full dates also asks for that length. A quarter keeps the year named
-beside it, so “Q1 2024 vs Q3 2023” does not favor Q3 2024. A year alone favors
-the full year. An impossible date such as February 31 returns nothing. Use
+**Dates in question text are hints, never filters.** A specific period
+does not give the same year bonus to unrelated periods. “Due 2030” names
+an instrument, “filed February 15, 2025” a filing, “2020 to 2024” and
+“since 2021” every year in the range, and “December 31, 2024 and 2023” both
+dates. A range between two full dates also asks for its own length. A quarter
+keeps the year named beside it, so “Q1 2024 vs Q3 2023” does not favor
+Q3 2024. A year alone favors the full year. An impossible date such as
+February 31 returns nothing. Use
 `LaneQuery.periods` to filter.
 
 The fiscal year and quarter numbers come from the month in which the issuer's
 reported full years end. When no full year is in scope, the quarter number is
 not used, so “Q1” and “Q3” then rank alike. A fourth quarter is usually not
 reported as a fact; the full year comes first instead.
+
+A fiscal year has the name of the calendar year in which it ends, except on
+the retail calendar: 52 or 53 weeks from the Sunday or Monday nearest
+February 1. A retailer's year ended January 31, 2026 is fiscal 2025. The
+name on the filing's cover is not stored, so this is an inference: it needs a
+year in scope that starts on February 2 to 4. For any issuer whose year ends
+in January, the other reading gets half the bonus and so follows next. Use
+the exact period key when the year must be certain.
 
 Equal scores are ordered by: the first copy of each fact before its repeats
 (canonical before `duplicate_of`, then the newest filing within the cutoff, so
@@ -46,8 +60,8 @@ years, then quarters, then other lengths; the newest filing; concept and
 dimensions; and last the item id.
 
 These are ranking heuristics, not proof that a value answers the question.
-There is no synonym expansion beyond EPS, R&D, SG&A, “United States” and four
-standard tags (revenue, cost of revenue, deferred revenue and carrying value):
+There is no synonym expansion beyond EPS, R&D, SG&A, “net sales” (revenue),
+“United States” and some standard tags (revenue, cost of revenue, deferred revenue and carrying value):
 “free cash flow”, “capital expenditures” or “tax provision” match only on the
 words they share with a tag. A segment tagged under another name is not found
 by the printed name. If the requested segment or period is not reported, the

@@ -20,6 +20,8 @@ A caller must not retry blindly after a transport or metering error: the attempt
 call may already have incurred a charge. Credentials supplied to injected transports
 are trusted by the caller; transports are for offline testing, not untrusted plugins.
 
+The [index builder](../retrieval/EMBEDDING_BATCHES.md) handles batch sizing and resumable checkpoints outside the adapter.
+
 ## Limits and validation
 
 - At most 64 nonempty strings, each at most 8,192 UTF-8 bytes; at most 128,000

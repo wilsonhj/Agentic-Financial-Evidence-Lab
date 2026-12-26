@@ -31,13 +31,13 @@ def test_each_quarter_keeps_its_own_year(question: str, quarters: list[str]) -> 
 @pytest.mark.parametrize(
     "question,days,years",
     [
-        ("Revenue from January 1, 2024 to June 30, 2024", [182], [2024]),
-        ("Revenue between 2024-01-01 and 2024-06-30", [182], [2024]),
-        ("Revenue 2024-01-01 through 2024-09-30", [274], [2024]),
+        ("Revenue from January 1, 2024 to June 30, 2024", [182], []),
+        ("Revenue between 2024-01-01 and 2024-06-30", [182], []),
+        ("Revenue 2024-01-01 through 2024-09-30", [274], []),
         ("Revenue from January 1, 2021 to December 31, 2023", [365], [2021, 2022, 2023]),
         # Two dates that no word joins into a range.
-        ("Goodwill at June 30, 2024 and June 30, 2023", [], [2023, 2024]),
-        ("Goodwill at January 1, 2024 and June 30, 2024", [], [2024]),
+        ("Goodwill at June 30, 2024 and June 30, 2023", [], []),
+        ("Goodwill at January 1, 2024 and June 30, 2024", [], []),
     ],
 )
 def test_a_date_range_asks_for_its_own_length(

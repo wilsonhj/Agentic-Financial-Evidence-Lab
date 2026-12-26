@@ -1809,6 +1809,7 @@ packages:
       - docs/handoff/workstreams.yaml # Coordinator: this registration only.
       - packages/retrieval/fel_retrieval/lanes.py
       - packages/retrieval/fel_retrieval/fact_search.py
+      - packages/retrieval/fel_retrieval/planner.py # Accept the exact period keys stored on facts.
       - packages/retrieval/fel_retrieval/generation.py # Separate fact descriptions from citation text.
       - packages/retrieval/fel_retrieval/fusion.py
       - packages/retrieval/tests/test_fact_search*.py
@@ -1846,6 +1847,25 @@ packages:
       - workers/tests/extraction/test_normalize.py
       - workers/tests/extraction/test_normalize_magnitude.py
       - workers/tests/extraction/test_normalize_sign.py
+  - id: INDEX-EMBED-BATCHING
+    issue: 487
+    tasks: [] # Bound, deduplicate and resume embedding batches using the existing index lifecycle.
+    depends_on: []
+    team: retrieval
+    branch: agent/index-embed-batching-487
+    status: review # Owner-requested retrieval repair. Registration and code require lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml # Coordinator: this registration only.
+      - packages/retrieval/fel_retrieval/embeddings.py
+      - packages/retrieval/fel_retrieval/index_build.py
+      - packages/retrieval/fel_retrieval/evidence/keyword.py # Name ineligible documents for the publish check.
+      - packages/providers/fel_providers/openai_embeddings.py
+      - packages/retrieval/tests/test_embed*.py
+      - packages/retrieval/tests/test_index*.py
+      - packages/retrieval/tests/evidence/test_search_db.py
+      - packages/providers/tests/test_openai_embeddings*.py
+      - packages/retrieval/EMBEDDING_BATCHES.md
+      - packages/providers/OPENAI_EMBEDDINGS.md # Coordinator: link the package note.
   - id: FIX-XBRL-DIVIDE-UNITS
     issue: 411
     tasks: [] # Finding C4: xbrli:divide units collapse to the last measure.
