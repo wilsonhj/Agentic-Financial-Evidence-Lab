@@ -72,21 +72,23 @@ _TEN_Q: Final[_Outline] = (
 )
 # The only words that may follow the start of a title. Any other word, such as a
 # verb or "report", makes the text a sentence about the item and not its heading.
+# So does a joining word at the end: the sentence goes on in the next block.
+_JOINING_WORDS: Final = "about and by certain for of on our regarding related relating the"
 _TITLE_WORDS: Final = (
-    "about accountants? accounting analysis and beneficial by certain changes? common company"
-    " compensation condensed conditions? consolidated continued corporate corporation data"
-    " description directors? disagreements disclosures? dividends? equity executive fees"
-    " financial for foreign governance holders? independence index information"
-    " inspections? interests? issuers? jurisdictions? liquidity management market matters of"
-    " officers? on operations? our owners? ownership partnership policy proceeds"
-    " procedures purchases? registrants? regarding related relating relations?"
-    " relationships? repurchases? results? risks? sales? schedules? securit(?:y|ies)"
-    " services? shares? statements? stock strategy supplement(?:al|ary) transactions?"
-    " trust unaudited units? use voting"
-    " ofthe(?:company|corporation|partnership|registrant|trust)"
+    "accountants? accounting analysis beneficial changes? common company compensation"
+    " condensed conditions? consolidated continued corporate corporation data description"
+    " directors? disagreements disclosures? dividends? equity executive fees financial"
+    " foreign governance holders? independence index information inspections? interests?"
+    " issuers? jurisdictions? liquidity management market matters officers? operations?"
+    " owners? ownership partnership policy proceeds procedures purchases? registrants?"
+    " relations? relationships? repurchases? results? risks? sales? schedules?"
+    " securit(?:y|ies) services? shares? statements? stock strategy supplement(?:al|ary)"
+    " transactions? trust unaudited units? use voting"
     " reportsonform8k thatprevent toavote withaccountants"
-).split()
-_TITLE_END: Final = f"(?:{'|'.join(_TITLE_WORDS)})*"
+)
+_TITLE_END: Final = (
+    f"(?:(?:{_JOINING_WORDS.replace(' ', '|')})*(?:{_TITLE_WORDS.replace(' ', '|')}))*"
+)
 # Without these a filing has no usable outline, whatever its text lists.
 _REQUIRED: Final = {_TEN_K: (0, 10, 12), _TEN_Q: (0, 1)}
 _PART: Final = "(?:part(?:i{1,3}|iv)(?:financialinformation|otherinformation)?)?"
@@ -147,8 +149,10 @@ def _outline_of(
                 continue
             if found and index < found[-1][0]:
                 found = []  # A contents list precedes the filing itself.
-            if not found or index > found[-1][0]:  # Else a page repeats the heading.
+            if not found or index > found[-1][0]:
                 found.append((index, block))
+            elif content.replace("continued", "") != blocks[found[-1][1]][1]:
+                return []  # A page repeats a heading as it is, so one is a reference.
             break
     positions = {index for index, _ in found}
     if not positions.issuperset(_REQUIRED[outline]):

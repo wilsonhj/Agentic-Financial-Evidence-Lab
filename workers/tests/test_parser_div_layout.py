@@ -568,6 +568,8 @@ def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> 
         (1, "Item 1A, “Risk Factors,” in our Quarterly Report (Form 10-Q)."),
         (1, "Item 1A. “Risk Factors” in our Quarterly Report (Form 10-Q)."),
         (1, "Item 1A. “Risk Factors” of the Report."),
+        (1, "Item 1A. “Risk Factors” of our</div><div>prior Form 10-K describes these risks."),
+        (1, "Item 1A. “Risk Factors” of our company</div><div>describes these risks."),
         (1, "Item 1A. Risk Factors in our Quarterly Report (Form 10-Q)."),
         (8, "Item 15. Exhibits are filed with the financial statement schedules."),
     ],
@@ -591,6 +593,7 @@ def test_a_visible_item_line_after_hidden_text_still_needs_a_section() -> None:
         (6, "Item 8. Financial Statements and Supplementary Data and Schedules"),
         (7, "Item 7A. Quantitative and Qualitative Disclosures Regarding Market Risk"),
         (3, "Item 4A. Executive Officers of the Corporation"),
+        (4, "Item 5. Market for the Registrant's Common Equity and Related Stockholder Matters"),
     ],
 )
 def test_other_wordings_of_a_heading_open_its_section(position: int, heading: str) -> None:
@@ -601,9 +604,8 @@ def test_other_wordings_of_a_heading_open_its_section(position: int, heading: st
 
 
 def test_a_reference_to_part_two_does_not_end_a_part_one_item() -> None:
-    again = _div("Part II, Item 1A of this report discusses these risks.") + _div(
-        "Item 2. Management's Discussion and Analysis (Continued)"
-    )
+    again = _div("Part II, Item 1A of this report discusses these risks.")
+    again += _div(f"{TEN_Q[1]} (Continued)")
     html = _filing(TEN_Q).replace(_div(TEN_Q[2]), again + _div(TEN_Q[2]))
     assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
 
