@@ -1063,7 +1063,8 @@ class _CountingConnection:
         return getattr(self._conn, name)
 
 
-_RETRIEVAL_QUERY_BUDGET = 6
+# The timeout, four lanes, and one session setting each for the dense and facts lanes.
+_RETRIEVAL_QUERY_BUDGET = 7
 
 
 def _create_with_retrieval_query_budget(
