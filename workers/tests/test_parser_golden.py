@@ -175,6 +175,22 @@ _NESTED_HEADER = b"""
 """
 
 
+@pytest.mark.parametrize("row_count", [9999, 10000])
+def test_row_anchor_reader_preflight_keeps_complete_evidence(row_count: int) -> None:
+    parsed = parse_filing(
+        b"<p>Title</p><table><tr><th>Value</th></tr>"
+        + b"<tr><td>1</td></tr>" * row_count
+        + b"</table>"
+    )
+    assert len(parsed.spans) == row_count + 1
+    assert len(parsed.tables[0].rows) == row_count
+    assert parsed.reader_warning == (
+        "READER_TOO_LARGE: 10001 spans exceed the 10000 target limit"
+        if row_count == 10000
+        else None
+    )
+
+
 def test_nested_table_keeps_outer_table_rows() -> None:
     """Finding 8: an inner <table> must not drop the outer table — both are
     emitted, and the outer table's own rows survive intact."""

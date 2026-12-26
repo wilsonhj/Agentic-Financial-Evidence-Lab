@@ -113,6 +113,16 @@ def _wait_for_publish_lock(
     return False
 
 
+def test_reader_limit_warning_survives_replay(corpus_conn: psycopg.Connection) -> None:
+    storage = MockStorageProvider()
+    raw = b"<p>Title</p><table>" + b"<tr><td>1</td></tr>" * 10000 + b"</table>"
+    for status in ("succeeded", "noop"):
+        result = _ingest(corpus_conn, storage, raw=raw)
+        assert result.status == status
+        assert result.spans == 10001
+        assert result.diagnostic == "READER_TOO_LARGE: 10001 spans exceed the 10000 target limit"
+
+
 def test_raw_store_is_content_addressed_and_immutable(corpus_conn: psycopg.Connection) -> None:
     storage = MockStorageProvider()
     raw = fixture_bytes("synthetic_10q.html")

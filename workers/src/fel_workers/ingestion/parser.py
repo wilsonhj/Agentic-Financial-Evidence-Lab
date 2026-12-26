@@ -73,6 +73,8 @@ def _empty_unit_measures() -> dict[str, list[str]]:
 
 
 PARSER_VERSION = "fel-parser/1.3.0"
+# ADR-0021 §3.3: target reader bound, not an ingestion truncation threshold.
+_READER_SPAN_LIMIT = 10_000
 
 ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion")
 
@@ -171,6 +173,16 @@ class ParsedDocument:
     facts: tuple[InlineFact, ...]
     diagnostics: tuple[str, ...] = ()
     """Per-fact non-fatal diagnostics (e.g. skipped nil/empty facts)."""
+
+    @property
+    def reader_warning(self) -> str | None:
+        """Check the target span count before publishing a new parsed version."""
+        if len(self.spans) > _READER_SPAN_LIMIT:
+            return (
+                f"READER_TOO_LARGE: {len(self.spans)} spans exceed the "
+                f"{_READER_SPAN_LIMIT} target limit"
+            )
+        return None
 
 
 @dataclass

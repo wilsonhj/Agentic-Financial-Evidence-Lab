@@ -1831,6 +1831,8 @@ packages:
       - packages/retrieval/fel_retrieval/config.py
       - packages/retrieval/fel_retrieval/evidence/keyword.py
       - packages/retrieval/fel_retrieval/item_builder.py
+      - packages/retrieval/fel_retrieval/index_build.py # Apply the dense row byte limit before staging.
+      - packages/retrieval/fel_retrieval/embeddings.py # Share the existing per-input limit.
       - packages/retrieval/fel_retrieval/evidence/service.py # Limitation wording only.
       - packages/retrieval/tests/evidence/test_search_db.py # Stale comment only.
       - packages/retrieval/tests/evidence/test_table_rows_db.py

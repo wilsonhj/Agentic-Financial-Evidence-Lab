@@ -7,10 +7,12 @@ from uuid import uuid4
 
 import pytest
 
+from fel_providers import MockEmbeddingProvider
 from fel_providers.mocks import MockStorageProvider
+from fel_retrieval import build_and_publish, make_index_version_spec
 from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.cursors import CursorCodec
-from fel_retrieval.evidence.keyword import build_keyword_index
+from fel_retrieval.evidence.keyword import _document, build_keyword_index
 from fel_retrieval.evidence.service import EvidenceService
 from fel_retrieval.index_build import IndexBuildError
 from fel_workers.ingestion.pipeline import ingest_filing
@@ -46,6 +48,41 @@ def _ingest(
     ).fetchone()
     store = evidence_helpers.MemoryTexts({key: storage.get(key)})
     return corpus, version, store
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_dense_row_byte_limit_preserves_paragraphs_and_keyword_row(
+    pg_conn: Any, evidence_helpers: Any, extra: int
+) -> None:
+    # Two individually safe paragraphs, one layout row with a newline between.
+    text = "<p>" + "é" * 2048 + "</p><p>" + "b" * (4095 + extra) + "</p>"
+    corpus, version, store = _ingest(
+        pg_conn,
+        evidence_helpers,
+        f"<table><tr><td>{text}</td></tr></table>".encode(),
+        datetime(2023, 9, 1, 14, tzinfo=UTC),
+        str(uuid4()),
+    )
+    keyword = build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+    assert keyword.item_count == 3 and keyword.rejection_count == 0
+    row = pg_conn.execute(
+        "SELECT d.entity_id, d.id, v.id, d.form, v.canonical_text_key, v.parser_version "
+        "FROM documents d JOIN document_versions v ON v.document_id = d.id WHERE v.id = %s",
+        (version,),
+    ).fetchone()
+    built = build_and_publish(
+        pg_conn,
+        spec=make_index_version_spec(
+            corpus_version_id=corpus, embedding_provider="mock", embedding_model="mock-embed-v1"
+        ),
+        corpus=_document(pg_conn, row, store),
+        provider=MockEmbeddingProvider(512),
+        activate=False,
+    )
+    assert built.build_result is not None
+    assert built.build_result.counts["passage"] == 2
+    assert built.item_count == built.embedding_count == 3 - extra
+    assert [r.code for r in built.build_result.rejections] == ["TABLE_ROW_TOO_LARGE"] * extra
 
 
 def test_truncated_rows_cannot_publish_an_orphan_span_as_prose(
@@ -88,6 +125,29 @@ def test_changed_canonical_text_cannot_publish_without_the_row(
     store.objects[key] = b"Summary\nCash 99\n" if change == "value" else b"Summary\n"
     with pytest.raises(IndexBuildError, match="HASH_MISMATCH|OFFSET_MISMATCH"):
         build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+
+
+def test_duplicate_row_offsets_block_keyword_publication(
+    pg_conn: Any, evidence_helpers: Any
+) -> None:
+    corpus, version, store = _ingest(
+        pg_conn,
+        evidence_helpers,
+        b"<p>Summary</p><table><tr><td>Total 5</td></tr><tr><td>Total 5</td></tr></table>",
+        datetime(2023, 9, 1, 14, tzinfo=UTC),
+        str(uuid4()),
+    )
+    moved = pg_conn.execute(
+        "UPDATE source_spans SET start_char = 16, end_char = 23 "
+        "WHERE document_version_id = %s AND start_char = 8",
+        (version,),
+    )
+    assert moved.rowcount == 1
+    with pytest.raises(IndexBuildError, match="ROW_ORDER_CONFLICT"):
+        build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+    assert not pg_conn.execute(
+        "SELECT id FROM retrieval_index_versions WHERE corpus_version_id = %s", (corpus,)
+    ).fetchall()
 
 
 def test_row_displaced_into_another_section_cannot_publish(
