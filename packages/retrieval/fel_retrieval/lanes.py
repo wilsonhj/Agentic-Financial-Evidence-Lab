@@ -2,8 +2,8 @@
 
 Four lanes retrieve per-lane candidates from the shared, immutable retrieval
 tables (ADR-0006): ``dense`` (halfvec cosine HNSW), ``lexical`` (English FTS
-over ``search_vector``), ``facts`` (FTS restricted to ``kind='fact'`` items,
-mapped to ``financial_fact`` provenance) and ``tables`` (FTS restricted to
+over ``search_vector``), ``facts`` (normalized concept, period, dimensions
+and original cell text) and ``tables`` (FTS restricted to
 ``kind='table_row'`` items, mapped to ``(table_id, table_row_index)``).
 
 Every lane enforces the same fail-closed guards, so no lane can surface
@@ -28,17 +28,18 @@ evidence a downstream candidate insert would reject
 Runtime code is driver-agnostic (injected DB-API/psycopg connection, standard
 library only) and uses parameterized SQL exclusively — values are never
 interpolated into query text. Ordering is deterministic: each lane sorts by
-its score then ``id`` ascending as a stable tie-break, so identical inputs
-yield identical candidate lists.
+its score then ``id`` ascending as a stable tie-break (facts compare copy,
+period and filing first), so identical inputs yield identical candidate lists.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from datetime import datetime
 from typing import Any
 
 from fel_retrieval.embeddings import format_halfvec
+from fel_retrieval.fact_search import fact_inputs, ranked_facts_sql
 from fel_retrieval.index_build import DBConnection
 
 # Contract lane names (openapi CandidateContribution.lane / retrieval_candidates
@@ -88,6 +89,8 @@ class LaneCandidate:
     financial_fact_id: str | None = None
     table_id: str | None = None
     table_row_index: int | None = None
+    # A fact that says only some of the question, or text that does not end in a number.
+    partial: bool = False
 
 
 # Provenance columns selected by every lane, in a fixed order the row mapper
@@ -164,6 +167,7 @@ def _row_to_candidate(
         financial_fact_id,
         table_id,
         table_row_index,
+        *partial,
     ) = row
     return LaneCandidate(
         item_id=str(item_id),
@@ -178,6 +182,7 @@ def _row_to_candidate(
         financial_fact_id=None if financial_fact_id is None else str(financial_fact_id),
         table_id=None if table_id is None else str(table_id),
         table_row_index=None if table_row_index is None else int(table_row_index),
+        partial=any(partial),
     )
 
 
@@ -233,7 +238,7 @@ def dense_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
 def _fts_lane(
     conn: DBConnection, query: LaneQuery, *, lane: str, kind: str | None
 ) -> list[LaneCandidate]:
-    """Shared English-FTS lane body (lexical/facts/tables).
+    """Shared English-FTS lane body (lexical/tables).
 
     ``kind`` narrows to a single item kind for the structured lanes; ``None``
     (lexical) spans all kinds. Ranks by ``ts_rank_cd`` descending with ``id``
@@ -247,6 +252,7 @@ def _fts_lane(
             "WITH q AS (SELECT websearch_to_tsquery('english', %s) AS query)",
             "SELECT",
             _COLUMNS_SQL,
+            ", ri.content !~ '[0-9][^[:alpha:]]*$' AS partial",
             ", ts_rank_cd(ri.search_vector, q.query) AS score",
             "FROM retrieval_items ri",
             "JOIN documents d ON d.id = ri.document_id",
@@ -259,6 +265,12 @@ def _fts_lane(
         ]
     )
     exec_params = [query.query_text, *params, query.top_k]
+    return _ranked_hits(conn, lane, sql, exec_params)
+
+
+def _ranked_hits(
+    conn: DBConnection, lane: str, sql: str, exec_params: list[Any]
+) -> list[LaneCandidate]:
     rows = conn.execute(sql, tuple(exec_params)).fetchall()
     candidates: list[LaneCandidate] = []
     for rank, row in enumerate(rows, start=1):
@@ -275,8 +287,19 @@ def lexical_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
 
 
 def facts_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
-    """FTS lane over ``kind='fact'`` items; hits carry ``financial_fact_id``."""
-    return _fts_lane(conn, query, lane=LANE_FACTS, kind="fact")
+    """Rank normalized facts by the metric, segment and period a question names.
+
+    Scope, cutoff and filters are the shared predicates; the period is only a
+    ranking hint. See ``fact_search`` for the rules.
+    """
+    inputs = fact_inputs(query.query_text)
+    if inputs is None:
+        return []
+    clauses, params = _filter_clauses(query, kind="fact")
+    sql = ranked_facts_sql(_PROVENANCE_COLUMNS, " AND ".join(clauses))
+    # Compiling this long statement takes about a second, several times its run time.
+    conn.execute("SET jit = off")
+    return _ranked_hits(conn, LANE_FACTS, sql, [*astuple(inputs), *params, query.top_k])
 
 
 def tables_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:

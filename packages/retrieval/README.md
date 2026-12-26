@@ -23,6 +23,8 @@ build/publish, cutoff-safe lanes, typed planning, RRF fusion, structured claim
 generation and citation verification, consumed by `apps/api/app/retrieval.py`
 and `apps/api/app/retrieval_pipeline.py`.
 
+See [fact search](FACT_SEARCH.md) for numeric lookups, ranking and citation integrity.
+
 ## Module map
 
 | Module | Slice | Responsibility |

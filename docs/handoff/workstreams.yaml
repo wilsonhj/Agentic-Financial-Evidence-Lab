@@ -1798,6 +1798,29 @@ packages:
   # is a dispatch decision reserved to the integration lead, within the
   # current ADR-0034 Amendment 2 cap of three implementation agents total
   # plus the coordinator; read-only reviewers are exempt.
+  - id: RETRIEVAL-FACT-CONTENT
+    issue: 483
+    tasks: [] # Search normalized facts without replacing citation text or changing stored contracts.
+    depends_on: []
+    team: retrieval
+    branch: agent/retrieval-fact-content-483
+    status: review # Owner-requested retrieval repair. Registration and code require lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml # Coordinator: this registration only.
+      - packages/retrieval/fel_retrieval/lanes.py
+      - packages/retrieval/fel_retrieval/fact_search.py
+      - packages/retrieval/fel_retrieval/planner.py # Accept the exact period keys stored on facts.
+      - packages/retrieval/fel_retrieval/generation.py # Separate fact descriptions from citation text.
+      - packages/retrieval/fel_retrieval/fusion.py
+      - packages/retrieval/tests/test_fact_search*.py
+      - packages/retrieval/tests/test_lanes*.py
+      - packages/retrieval/tests/test_fusion*.py
+      - apps/api/app/retrieval_pipeline.py # Select one candidate per span after ranking.
+      - apps/api/app/retrieval_run_store.py # Distinguish duplicate and budget rejections.
+      - apps/api/tests/test_retrieval_api.py # Check the persisted selection and trace.
+      - apps/api/tests/test_retrieval_generation_runtime.py # Exercise selection with real fusion.
+      - packages/retrieval/FACT_SEARCH.md
+      - packages/retrieval/README.md # Coordinator: link the package note.
   - id: FIX-REVIEW-CITATION-BLOCKERS
     issue: 409
     tasks: [] # Finding C1: review accept/merge can clear the unverified-citation blocker.
