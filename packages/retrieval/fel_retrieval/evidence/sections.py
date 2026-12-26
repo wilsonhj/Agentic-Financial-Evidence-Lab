@@ -13,9 +13,11 @@ from fel_retrieval.evidence.citations import (
     _DOCUMENT_COLUMNS,
     _SPAN_SELECT,
     CanonicalReads,
-    _citation,
+    _heading,
     _integrity_error,
     _remaining,
+    _unverified,
+    _verified,
 )
 from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.evidence.filings import _coverage_note
@@ -33,6 +35,7 @@ from fel_retrieval.evidence.visibility import (
     public_read_session,
     visibility_params,
 )
+from fel_retrieval.hashing import content_sha256
 from fel_retrieval.index_build import DBConnection
 
 # Most pages end when their citations fill PAGE_BYTES, not at these limits.
@@ -118,7 +121,7 @@ def read_filing(
         ).fetchone()
         if selected is None:
             raise i.EvidenceReadError.not_found()
-        section = i.SectionRef(str(selected[0]), tuple(selected[1]), selected[2], selected[3])
+        section = i.SectionRef(str(selected[0]), _heading(selected[1]), selected[2], selected[3])
         pinned = replace(
             context,
             document_version_id=str(version),
@@ -146,6 +149,7 @@ def read_filing(
                 "ORDER BY ord",
                 (version,),
             ).fetchall()
+            entries = [(r[0], _heading(r[1]), r[2]) for r in entries]
             sections = len(entries)
             if json_bytes([r[1] for r in entries]) + 100 * sections > OUTLINE_BYTES:
                 # Too long for one page. List it from this section on, so that reading
@@ -158,7 +162,7 @@ def read_filing(
                 for _, entry in takewhile(
                     # Always list a second section, or the next part could not be reached.
                     lambda item: listed.take(json_bytes(asdict(item[1]))) or item[0] == 1,
-                    enumerate(i.OutlineEntry(str(r[0]), tuple(r[1]), r[2]) for r in entries),
+                    enumerate(i.OutlineEntry(str(r[0]), r[1], r[2]) for r in entries),
                 )
             )
         end = min(start + _CHARS, section.end_char)
@@ -177,11 +181,14 @@ def read_filing(
 
     company = companies[str(entity)]
     canonical = reads.read(key, f"document {document}")
+    # A page also serves text that no citation covers, so check the whole object.
+    if not key.endswith("/" + content_sha256(canonical).removeprefix("sha256:")):
+        raise _integrity_error("canonical text differs from its key", f"document {document}")
     if section.end_char > len(canonical):
         raise _integrity_error("section outside canonical text", f"document {document}")
     # End the page before the first span that does not fit beside the text.
     spans: list[i.Citation] = []
-    left = PAGE_BYTES - json_bytes(canonical[start:end])
+    left = PAGE_BYTES - json_bytes(canonical[start:end]) - json_bytes(section.heading_path)
     omitted = 0
     after = None
     for number, row in enumerate(rows):
@@ -201,7 +208,7 @@ def read_filing(
             if number and rows[number - 1][1] == end:
                 after = str(rows[number - 1][0])
             break
-        citation = _citation(row, company, reads)
+        citation = _unverified(row, company, reads)
         size = item_bytes(citation)
         if size > PAGE_BYTES:
             omitted += 1
@@ -213,7 +220,7 @@ def read_filing(
             if number and rows[number - 1][1] == end:
                 after = str(rows[number - 1][0])
             break
-        spans.append(citation)
+        spans.append(_verified(citation))
         left -= size
     next_cursor = None
     if end < section.end_char:

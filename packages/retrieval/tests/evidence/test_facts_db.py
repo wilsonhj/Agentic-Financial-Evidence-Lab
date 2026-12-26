@@ -141,12 +141,17 @@ def test_verifier_distinguishes_bad_hash_but_not_hidden_from_missing(seed: Any) 
     assert verdict.reason == "hash_mismatch" and verdict.checks.hash_valid is False
 
 
-def test_multi_document_fact_reads_share_one_budget(pg_conn: Any, seed: Any) -> None:
+def test_multi_document_fact_reads_share_one_budget(
+    pg_conn: Any, seed: Any, evidence_helpers: Any
+) -> None:
+    store_text = evidence_helpers.store_text
     service, context, store, filing, create = seed
     _fact(pg_conn, filing)
-    _fact(pg_conn, create())
-    for key in store.objects:
-        store.objects[key] = store.objects[key].ljust(MAX_CANONICAL_BYTES // 2 + 1, b" ")
+    other = create()
+    _fact(pg_conn, other)
+    for number, each in enumerate((filing, other)):
+        text = f"{store.objects[each.text_key].decode()}{number}"
+        store_text(pg_conn, store, each, text.ljust(MAX_CANONICAL_BYTES // 2 + 1))
     # The page ends before the filing that would pass the budget.
     page = service.get_facts(i.FactsRequest("TST", 2), context)
     assert len(page.facts) == 1 and page.next_cursor

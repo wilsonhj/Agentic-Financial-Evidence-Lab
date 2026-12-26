@@ -32,7 +32,10 @@ def item_bytes(item: Any) -> int:
 
 
 class Budget:
-    """Counts a page's items. The first item always fits, so a page makes progress."""
+    """Counts a page's items. The first item always fits, so a page makes progress.
+
+    A caller with items of unbounded size must first skip any that no result can hold.
+    """
 
     def __init__(self, limit: int) -> None:
         self._left = limit

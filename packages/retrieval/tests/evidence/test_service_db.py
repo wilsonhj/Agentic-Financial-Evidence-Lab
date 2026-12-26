@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -44,12 +45,18 @@ def context(service: EvidenceService, filing: Any) -> i.EvidenceContext:
 
 
 def test_read_heading_selects_first_ordinal_and_freezes_section(
-    pg_conn: Any, filing: Any, service: EvidenceService, store: Any, context: i.EvidenceContext
+    pg_conn: Any,
+    filing: Any,
+    service: EvidenceService,
+    store: Any,
+    context: i.EvidenceContext,
+    evidence_helpers: Any,
 ) -> None:
     heading = ("Part II", "Item 7")
     other = str(uuid.uuid4())
     tail = "q" * 15_000
-    store.objects[filing.text_key] += tail.encode()
+    text = store.objects[filing.text_key].decode() + tail
+    filing = evidence_helpers.store_text(pg_conn, store, filing, text)
     end = 403 + len(tail)
     pg_conn.execute(
         "UPDATE sections SET end_char = %s WHERE document_version_id = %s",
@@ -198,6 +205,23 @@ def test_deadline_between_queries_prevents_further_database_work(
     with pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "deadline_exceeded"):
         reader.live_status(NOW)
     assert not any("FROM retrieval_index_versions" in q for q in conn.sql)
+
+
+def test_a_statement_may_only_use_the_time_the_request_has_left(
+    pg_conn: Any, evidence_helpers: Any, filing: Any
+) -> None:
+    from fel_retrieval.evidence.visibility import public_read_session
+
+    began = monotonic()
+    reader = EvidenceService(
+        pg_conn, {}, evidence_helpers.MemoryTexts({}), CURSORS, deadline=began + 0.3
+    )
+    with (
+        pytest.raises(i.EvidenceReadError, check=lambda e: e.code == "deadline_exceeded"),
+        public_read_session(reader.conn),
+    ):
+        reader.conn.execute("SELECT pg_sleep(1.5)")
+    assert monotonic() - began < 1
 
 
 def test_coincident_span_starts_paginate_without_dropping_text_or_citations(

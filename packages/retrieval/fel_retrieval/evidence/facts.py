@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC
 from decimal import Decimal, DecimalException
 from typing import Any, Final
@@ -12,11 +13,12 @@ from fel_retrieval.evidence.citations import (
     _LOG,
     CanonicalReads,
     ReadBudgetExceeded,
-    _citation,
     _integrity_error,
     _remaining,
     _span_query,
     _span_rows,
+    _unverified,
+    _verified,
 )
 from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.evidence.filings import (
@@ -27,7 +29,7 @@ from fel_retrieval.evidence.filings import (
     match_companies,
 )
 from fel_retrieval.evidence.limits import check_request, invalid_input
-from fel_retrieval.evidence.pages import PAGE_BYTES, Budget, item_bytes
+from fel_retrieval.evidence.pages import PAGE_BYTES, SEARCH_BYTES, Budget, add_note, item_bytes
 from fel_retrieval.evidence.visibility import (
     VISIBLE_VERSIONS,
     public_read_session,
@@ -139,12 +141,17 @@ def get_facts(
 
     facts: list[i.Fact] = []
     budget = Budget(PAGE_BYTES)
+    done = 0  # rows returned here or named as too large; the next page starts after them
     for row in rows:
         period, served = _served(row, f"fact {row[7]}")
+        span = spans[str(row[12])]
+        if span[2] - span[1] > SEARCH_BYTES:
+            done += 1  # no result could hold it, so do not read it
+            continue
         try:
-            citation = _citation(spans[str(row[12])], company, reads)
+            citation = _unverified(span, company, reads)
         except ReadBudgetExceeded:
-            if not facts:
+            if not done:
                 raise
             break
         fact = i.Fact(
@@ -162,12 +169,17 @@ def get_facts(
             duplicate_of=None if row[14] is None else str(row[14]),
             restated_by=tuple(str(id_) for id_ in row[15]),
         )
-        if not budget.take(item_bytes(fact)):
+        size = item_bytes(fact)
+        if size > SEARCH_BYTES:
+            done += 1
+            continue
+        if not budget.take(size):
             break
-        facts.append(fact)
+        facts.append(replace(fact, citation=_verified(citation)))
+        done += 1
     next_cursor = None
-    if len(page) > len(facts):
-        position = [rows[len(facts) - 1][13].astimezone(UTC).isoformat(), facts[-1].fact_id]
+    if len(page) > done:
+        position = [rows[done - 1][13].astimezone(UTC).isoformat(), str(rows[done - 1][7])]
         next_cursor = cursors.encode(context, scope, position)
     by_form = stats[company.entity_id]
     note = _coverage_note(
@@ -175,8 +187,10 @@ def get_facts(
         [company],
         sorted(form for form in by_form if form),
         list(by_form.values()),
-        empty=not facts,
+        empty=not page,
     )
+    if done > len(facts):
+        note = add_note(note, f"{done - len(facts)} facts on this page are too large to return.")
     _remaining(reads.deadline)
     return i.FactsResult(context, note, tuple(facts), next_cursor)
 

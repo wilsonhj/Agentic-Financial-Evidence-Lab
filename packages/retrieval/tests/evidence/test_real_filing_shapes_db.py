@@ -59,9 +59,8 @@ class Corpus:
             "UPDATE sections SET end_char = %s WHERE document_version_id = %s",
             (len(text), filing.document_version_id),
         )
-        self.store.objects[filing.text_key] = text.encode()
         self.company = filing.company
-        return filing
+        return self.helpers.store_text(self.conn, self.store, filing, text)
 
     @property
     def service(self) -> EvidenceService:
@@ -130,22 +129,24 @@ def test_fact_pages_stay_fast_when_postgres_reuses_a_generic_plan(corpus: Corpus
         corpus.conn.execute("RESET plan_cache_mode")
 
 
-def test_a_period_search_matches_the_concept_of_a_bare_number(corpus: Corpus) -> None:
+def test_a_search_matches_the_concept_of_a_bare_number(corpus: Corpus) -> None:
     filing = corpus.filing("40 41")
     revenue, assets = corpus.spans(filing, [(0, 2), (3, 5)])
     corpus.fact(filing, revenue, "us-gaap:RevenueFromContractWithCustomer", "40")
     corpus.fact(filing, assets, "us-gaap:Assets", "41")
     for query, expected in [("revenue", "40"), ("customer 40", "40"), ("assets", "41")]:
-        hits = corpus.search(query, periods=(INSTANT,)).results
-        assert [hit.citation.text for hit in hits] == [expected]
+        for periods in ((INSTANT,), None):
+            hits = corpus.search(query, periods=periods).results
+            assert [hit.citation.text for hit in hits] == [expected]
     assert not corpus.search("revenue", periods=("2022-12-31",)).results
+    assert not corpus.search("revenue -customer").results
 
 
 def test_fact_pages_stop_at_the_read_budget_and_resume(corpus: Corpus) -> None:
     expected = []
     for day in range(3):
         filing = corpus.filing(
-            "7".ljust(MAX_CANONICAL_BYTES // 2 + 1), PUBLIC - timedelta(days=day)
+            f"7 {day}".ljust(MAX_CANONICAL_BYTES // 2 + 1), PUBLIC - timedelta(days=day)
         )
         (span,) = corpus.spans(filing, [(0, 1)])
         expected.append(corpus.fact(filing, span, "us-gaap:Assets", "7"))
@@ -158,8 +159,8 @@ def test_fact_pages_stop_at_the_read_budget_and_resume(corpus: Corpus) -> None:
 
 
 def test_search_returns_the_best_hits_that_fit_the_read_budget(corpus: Corpus) -> None:
-    for _ in range(3):
-        filing = corpus.filing("revenue".ljust(MAX_CANONICAL_BYTES // 2 + 1))
+    for number in range(3):
+        filing = corpus.filing(f"revenue {number}".ljust(MAX_CANONICAL_BYTES // 2 + 1))
         corpus.spans(filing, [(0, 7)])
     result = corpus.search("revenue")
     assert [hit.rank for hit in result.results] == [1]
@@ -168,8 +169,8 @@ def test_search_returns_the_best_hits_that_fit_the_read_budget(corpus: Corpus) -
 
 def test_verify_names_the_citations_that_need_too_much_text(corpus: Corpus) -> None:
     refs = []
-    for _ in range(2):
-        filing = corpus.filing("7".ljust(MAX_CANONICAL_BYTES // 2 + 1))
+    for number in range(2):
+        filing = corpus.filing(f"7 {number}".ljust(MAX_CANONICAL_BYTES // 2 + 1))
         refs.append(i.CitedSpan(i.SpanIdRef(corpus.spans(filing, [(0, 1)])[0])))
     with pytest.raises(i.EvidenceReadError) as error:
         DeterministicReportBuilder(corpus.service).build(
@@ -309,11 +310,80 @@ def test_a_page_does_not_read_ahead_into_a_corrupt_passage(corpus: Corpus) -> No
     assert [span.span_id for span in page.spans] == [first] and page.next_cursor
 
 
+def test_a_page_checks_text_that_no_citation_covers(corpus: Corpus) -> None:
+    filing = corpus.filing("Cash 40. Revenue 100. " + "a" * 20_000)
+    corpus.spans(filing, [(0, 8)])
+    request = i.ReadFilingRequest(accession=filing.accession)
+    cursor = corpus.service.read_filing(request, corpus.context).next_cursor
+    good = corpus.store.objects[filing.text_key]
+    corpus.store.objects[filing.text_key] = good.replace(b"Revenue 100", b"Revenue 900")
+    for page in (request, replace(request, cursor=cursor)):
+        with pytest.raises(i.EvidenceReadError) as error:
+            corpus.service.read_filing(page, corpus.context)
+        assert error.value.code == "integrity_error"
+
+
+def test_a_page_never_hashes_a_citation_it_leaves_out(corpus: Corpus) -> None:
+    # The second passage fits by its text alone, but not with its metadata.
+    text = "revenue ".ljust(20_000, "a")
+    filing = corpus.filing(text)
+    ranges = [(0, 11_000), (1, 1_500 + 1)]
+    first, corrupt = corpus.spans(filing, ranges)
+    corpus.conn.execute(
+        "UPDATE source_spans SET text_hash = %s WHERE id = %s", (content_sha256("other"), corrupt)
+    )
+    page = corpus.service.read_filing(
+        i.ReadFilingRequest(accession=filing.accession), corpus.context
+    )
+    assert [span.span_id for span in page.spans] == [first] and page.next_cursor
+
+
+def test_a_fact_too_large_for_any_result_is_named_and_skipped(corpus: Corpus) -> None:
+    filing = corpus.filing("a" * 50_000 + "7")
+    long, short = corpus.spans(filing, [(0, 50_000), (50_000, 50_001)])
+    large = corpus.fact(filing, long, "us-gaap:Assets", "1")
+    labelled = corpus.fact(filing, short, "us-gaap:Assets", "2")
+    corpus.conn.execute(
+        "UPDATE financial_facts SET label = %s WHERE id = %s", ("b" * 50_000, labelled)
+    )
+    expected = {corpus.fact(filing, short, "us-gaap:Assets", str(n)) for n in range(3, 6)}
+    for limit in (1, 50):
+        seen, notes, cursor, pages = [], "", None, 0
+        while cursor is not None or not pages:
+            page = corpus.service.get_facts(
+                i.FactsRequest("TST", limit, cursor=cursor), corpus.context
+            )
+            assert _bytes(page) < OUTPUT_BYTES
+            assert "No matching evidence" not in page.coverage_note.text
+            seen += [fact.fact_id for fact in page.facts]
+            notes += page.coverage_note.text
+            cursor, pages = page.next_cursor, pages + 1
+        assert set(seen) == expected and len(seen) == 3 and large not in seen
+        assert notes.count("too large to return") == (2 if limit == 1 else 1)
+
+
+def test_long_headings_leave_room_for_the_text_and_citations(corpus: Corpus) -> None:
+    filing = corpus.filing("text " * 100)
+    (span,) = corpus.spans(filing, [(0, 4)])
+    corpus.conn.execute(
+        "UPDATE sections SET heading_path = ARRAY[repeat('資', 26000)] "
+        "WHERE document_version_id = %s",
+        (filing.document_version_id,),
+    )
+    page = corpus.service.read_filing(
+        i.ReadFilingRequest(accession=filing.accession), corpus.context
+    )
+    assert [citation.span_id for citation in page.spans] == [span]
+    assert _bytes(page) < OUTPUT_BYTES
+    assert page.outline and page.outline[0].heading_path == page.section.heading_path
+    assert page.section.heading_path == ("資" * 100 + "…",) == page.spans[0].section_path
+
+
 def test_long_headings_cannot_hide_the_next_section(corpus: Corpus) -> None:
     filing = corpus.filing("text")
     corpus.conn.execute(
         "INSERT INTO sections (id, document_version_id, heading, heading_path, ord, start_char, "
-        "end_char) SELECT gen_random_uuid(), %s, 'h', ARRAY[repeat('h', 4500)], n, 0, 4 "
+        "end_char) SELECT gen_random_uuid(), %s, 'h', ARRAY[repeat('資', 990)], n, 0, 4 "
         "FROM generate_series(1, 3) n",
         (filing.document_version_id,),
     )

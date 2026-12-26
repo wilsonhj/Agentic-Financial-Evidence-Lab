@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic
@@ -33,6 +33,7 @@ READ_TIMEOUT_SECONDS: Final = 10.0  # §7.4: one tool call's total deadline
 MAX_OUTSTANDING_READS: Final = 16  # §7.4: replica tool-call concurrency ceiling
 _READ_SLOTS = threading.BoundedSemaphore(MAX_OUTSTANDING_READS)
 MAX_NOTE_CHARS: Final = 1000  # mcp-get-citation-output: coverage_note.text.maxLength
+_HEADING_CHARS: Final = 1000  # past this, a heading path is shortened
 _CIK: Final = re.compile(r"^[0-9]{10}$")  # mcp-citation company.cik
 _RETRY_AFTER_SECONDS: Final = 30
 _LOG = logging.getLogger(__name__)
@@ -235,15 +236,33 @@ class CanonicalReads:
         return canonical[start:end]
 
 
+def _heading(path: Sequence[str]) -> tuple[str, ...]:
+    """A path that can be repeated in every citation. Real headings are never this long."""
+    if sum(map(len, path)) <= _HEADING_CHARS:
+        return tuple(path)
+    return tuple(h if len(h) <= 100 else h[:100] + "…" for h in path)
+
+
 def _citation(row: tuple[Any, ...], company: i.Company, reads: CanonicalReads) -> i.Citation:
     """Verify one row of _SPAN_SELECT, shared by all citation-bearing reads."""
+    return _verified(_unverified(row, company, reads))
+
+
+def _verified(citation: i.Citation) -> i.Citation:
+    if content_sha256(citation.text) != citation.text_hash:
+        raise _integrity_error(
+            "recomputed text hash differs from the stored hash", f"span {citation.span_id}"
+        )
+    return citation
+
+
+def _unverified(row: tuple[Any, ...], company: i.Company, reads: CanonicalReads) -> i.Citation:
+    """Only to measure a citation. Pass it to ``_verified`` before returning it (§7.4)."""
     span_id, start, end = str(row[0]), int(row[1]), int(row[2])
     reference = f"span {span_id}"
     if not isinstance(company.cik, str) or _CIK.fullmatch(company.cik) is None:
         raise _integrity_error("served cohort issuer is not a 10-digit CIK", reference)
     text = reads.span(row)
-    if content_sha256(text) != row[3]:
-        raise _integrity_error("recomputed text hash differs from the stored hash", reference)
     return i.Citation(
         span_id=span_id,
         accession=str(row[10]),
@@ -252,7 +271,7 @@ def _citation(row: tuple[Any, ...], company: i.Company, reads: CanonicalReads) -
         document_id=str(row[8]),
         document_version_id=str(row[5]),
         parser_version=str(row[6]),
-        section_path=tuple(row[4]),
+        section_path=_heading(row[4]),
         start_char=start,
         end_char=end,
         text=text,

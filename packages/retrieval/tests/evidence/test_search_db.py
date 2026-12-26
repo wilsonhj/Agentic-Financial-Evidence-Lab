@@ -177,6 +177,50 @@ def test_dense_pin_still_filters_before_ranking_and_never_reads_hidden_text(inde
         service.search(query, replace(context, index_version_id=str(uuid.uuid4())))
 
 
+def test_a_quarantined_version_of_a_visible_filing_cannot_affect_search(
+    indexed: Any, pg_conn: Any, seed_document: Any
+) -> None:
+    service, _, listed, _ = indexed
+    corpus = listed.corpus_version_id
+    # A second version of the same filing, indexed before it was quarantined.
+    other = seed_document(corpus_version_id=corpus, published_at=PUBLIC)
+    pg_conn.execute(
+        "UPDATE document_versions SET document_id = %s, parser_version = 'p/0' WHERE id = %s",
+        (listed.document_id, other.document_version_id),
+    )
+    pg_conn.execute(
+        "UPDATE financial_facts SET entity_id = %s WHERE document_version_id = %s",
+        (listed.corpus["entity_id"], other.document_version_id),
+    )
+    view = other.corpus | {
+        "document_id": listed.document_id,
+        "entity_id": listed.corpus["entity_id"],
+    }
+    spec = make_index_version_spec(
+        corpus_version_id=corpus,
+        embedding_provider="mock",
+        embedding_model="mock",
+        chunker_config={"revision": 3},
+    )
+    provider = MockEmbeddingProvider(512)
+    index_build.build_index(pg_conn, spec=spec, corpus=view, provider=provider)
+    build_and_publish(pg_conn, spec=spec, corpus=listed.corpus, provider=provider)
+    pg_conn.execute(
+        "UPDATE document_versions SET status = 'quarantined' WHERE id = %s",
+        (other.document_version_id,),
+    )
+    context = service.resolve_context(
+        i.ContextRequest(
+            LATER, PUBLIC, corpus_version_id=corpus, index_version_id=spec.id, require_index=True
+        )
+    )
+    hits = service.search(i.SearchRequest("revenue OR sales", 20), context).results
+    versions = {hit.citation.document_version_id for hit in hits}
+    assert len(hits) == 4 and versions == {listed.document_version_id}
+    lexical = [c.lane_rank for hit in hits for c in hit.lanes if c.lane == "lexical"]
+    assert sorted(lexical) == [1, 2, 3, 4]
+
+
 def test_ingested_cell_arrays_cannot_be_guessed_into_table_citations(
     indexed: Any, pg_conn: Any
 ) -> None:

@@ -22,6 +22,7 @@ from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.evidence.search import search
 from fel_retrieval.evidence.sections import read_filing
 from fel_retrieval.evidence.visibility import (
+    STATEMENT_TIMEOUT_MS,
     VISIBLE_VERSIONS,
     public_read_session,
     visibility_params,
@@ -63,7 +64,7 @@ _OLDER_VERSIONS: Final = i.Limitation(
 
 
 class _DeadlineConnection:
-    """Do not start another statement once the request's cumulative budget is spent."""
+    """Stop each statement when the request's cumulative budget is spent."""
 
     def __init__(self, conn: DBConnection, deadline: float) -> None:
         self._conn = conn
@@ -74,7 +75,12 @@ class _DeadlineConnection:
         return self._conn.transaction()
 
     def execute(self, query: str, params: Any = None) -> _Cursor:
-        _remaining(self._deadline)
+        milliseconds = int(_remaining(self._deadline) * 1000)
+        # SET TRANSACTION must come first in its transaction, so leave SET alone.
+        if milliseconds < STATEMENT_TIMEOUT_MS and not query.startswith("SET "):
+            self._conn.execute(
+                "SELECT set_config('statement_timeout', %s, true)", (str(max(1, milliseconds)),)
+            )
         result = self._conn.execute(query, params)
         _remaining(self._deadline)
         return result
