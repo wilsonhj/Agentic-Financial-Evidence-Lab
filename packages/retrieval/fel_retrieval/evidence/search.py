@@ -48,19 +48,21 @@ _PERIODS: Final = """
     FROM financial_facts WHERE id = ANY(%s::uuid[])
 """
 # An inline XBRL span is often only the printed number. Match the words of its
-# concept too: us-gaap:NetIncomeLoss reads as "Net Income Loss". Parsing them
-# once per concept, not once per fact, keeps a large corpus inside the timeout.
-_CONCEPTS: Final = """
-    , concepts AS MATERIALIZED (
-        SELECT concept, to_tsvector('english', regexp_replace(
-            regexp_replace(concept, '^.*:', ''), '([a-z0-9])([A-Z])', '\\1 \\2', 'g')) AS words
-        FROM (SELECT DISTINCT concept FROM financial_facts
-              WHERE document_version_id = ANY(%s::uuid[])) used
-    ), named AS MATERIALIZED (
-        SELECT concept FROM concepts
-        WHERE tsvector_to_array(words) && tsvector_to_array(to_tsvector('english', %s))
-    )
-"""
+# concept too: us-gaap:NetIncomeLoss reads as "Net Income Loss".
+_CONCEPT_WORDS: Final = (
+    "to_tsvector('english', regexp_replace("
+    "regexp_replace(concept, '^.*:', ''), '([a-z0-9])([A-Z])', '\\1 \\2', 'g'))"
+)
+# Find the concepts that share a word with the query in their own statement. Inside
+# the lane query, PostgreSQL takes them for one row and compares every fact with each.
+_CONCEPTS: Final = " ".join(
+    [
+        "SELECT concept FROM (SELECT DISTINCT concept FROM financial_facts",
+        "WHERE document_version_id = ANY(%s::uuid[])) used WHERE",
+        f"tsvector_to_array({_CONCEPT_WORDS})",
+        "&& tsvector_to_array(to_tsvector('english', %s))",
+    ]
+)
 
 
 def _lane(
@@ -80,16 +82,14 @@ def _lane(
     clauses, filters = lanes._filter_clauses(query, kind=kind)
     clauses.append("ri.document_version_id = ANY(%s::uuid[])")
     filters.append(versions)
-    ctes, joins, words = "", "", "ri.search_vector"
-    params: list[object] = [query.query_text]
+    joins, words = "", "ri.search_vector"
     if periods or lane == lanes.LANE_FACTS:
         joins = "JOIN financial_facts f ON f.id = ri.financial_fact_id"
     if lane == lanes.LANE_FACTS:
-        ctes = _CONCEPTS
-        params += [versions, query.query_text]
-        joins += " JOIN concepts c ON c.concept = f.concept"
-        words = "(ri.search_vector || c.words)"
-        clauses.append("(ri.search_vector @@ q.query OR f.concept IN (SELECT concept FROM named))")
+        concepts = conn.execute(_CONCEPTS, (versions, query.query_text)).fetchall()
+        words = f"(ri.search_vector || {_CONCEPT_WORDS})"
+        clauses.append("(ri.search_vector @@ q.query OR f.concept = ANY(%s::text[]))")
+        filters.append([row[0] for row in concepts])
     if periods:
         # Only facts have period keys. A retained REST index may have FY labels or
         # NULL in ri.period, so apply the same filing-native XBRL dates as get_facts.
@@ -97,9 +97,7 @@ def _lane(
         filters.append(list(periods))
     sql = " ".join(
         [
-            "WITH q AS (SELECT websearch_to_tsquery('english', %s) AS query)",
-            ctes,
-            "SELECT",
+            "WITH q AS (SELECT websearch_to_tsquery('english', %s) AS query) SELECT",
             lanes._COLUMNS_SQL,
             f", ts_rank_cd({words}, q.query) AS score",
             "FROM retrieval_items ri JOIN documents d ON d.id = ri.document_id",
@@ -109,7 +107,7 @@ def _lane(
             f"AND {words} @@ q.query ORDER BY score DESC, ri.id ASC LIMIT %s",
         ]
     )
-    rows = conn.execute(sql, (*params, *filters, query.top_k)).fetchall()
+    rows = conn.execute(sql, (query.query_text, *filters, query.top_k)).fetchall()
     return [
         lanes._row_to_candidate(
             row[:-1], lane=lane, lane_rank=rank, score=lanes._score_str(row[-1])

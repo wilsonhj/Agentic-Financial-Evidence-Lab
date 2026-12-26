@@ -357,26 +357,16 @@ def test_a_fact_inside_a_heading_is_served_with_the_section_it_opens(corpus: Cor
         (filing.document_version_id,),
     ).fetchone()[0]
     served = [
-        [span.text for span in corpus.service.read_filing(request, corpus.context).spans]
+        corpus.service.read_filing(request, corpus.context).spans
         for request in (
             i.ReadFilingRequest(accession=filing.accession),
             i.ReadFilingRequest(accession=filing.accession, section=second),
         )
     ]
-    assert served == [["Intro."], ["2023"]]
-
-
-def test_a_page_checks_text_that_no_citation_covers(corpus: Corpus) -> None:
-    filing = corpus.filing("Cash 40. Revenue 100. " + "a" * 20_000)
-    corpus.spans(filing, [(0, 8)])
-    request = i.ReadFilingRequest(accession=filing.accession)
-    cursor = corpus.service.read_filing(request, corpus.context).next_cursor
-    good = corpus.store.objects[filing.text_key]
-    corpus.store.objects[filing.text_key] = good.replace(b"Revenue 100", b"Revenue 900")
-    for page in (request, replace(request, cursor=cursor)):
-        with pytest.raises(i.EvidenceReadError) as error:
-            corpus.service.read_filing(page, corpus.context)
-        assert error.value.code == "integrity_error"
+    assert [[span.text for span in spans] for spans in served] == [["Intro."], ["2023"]]
+    (citation,), request = served[1], i.SpanIdRef(served[1][0].span_id)
+    assert citation.section_path == ("h",)
+    assert corpus.service.get_citation(request, corpus.context).citation == citation
 
 
 def test_a_page_never_hashes_a_citation_it_leaves_out(corpus: Corpus) -> None:

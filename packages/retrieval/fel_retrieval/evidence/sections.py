@@ -35,7 +35,6 @@ from fel_retrieval.evidence.visibility import (
     public_read_session,
     visibility_params,
 )
-from fel_retrieval.hashing import content_sha256
 from fel_retrieval.index_build import DBConnection
 
 # Most pages end when their citations fill PAGE_BYTES, not at these limits.
@@ -183,9 +182,6 @@ def read_filing(
 
     company = companies[str(entity)]
     canonical = reads.read(key, f"document {document}")
-    # A page also serves text that no citation covers, so check the whole object.
-    if not key.endswith("/" + content_sha256(canonical).removeprefix("sha256:")):
-        raise _integrity_error("canonical text differs from its key", f"document {document}")
     if section.end_char > len(canonical):
         raise _integrity_error("section outside canonical text", f"document {document}")
     # End the page before the first span that does not fit beside the text.

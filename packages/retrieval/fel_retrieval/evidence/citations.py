@@ -52,9 +52,15 @@ _DOCUMENT_COLUMNS: Final = (
     "d.id, d.entity_id, d.accession, d.form, d.source_url, d.content_hash, "
     "(d.published_at AT TIME ZONE 'UTC')::date, d.accepted_at, d.public_at, d.public_at_basis"
 )
+# The parser files a fact inside a heading under the section before it. Cite the
+# section that contains the fact, which is the one the heading opens.
 _SPAN_SELECT: Final = " ".join(
     [
-        "SELECT ss.id, ss.start_char, ss.end_char, ss.text_hash, s.heading_path,",
+        "SELECT ss.id, ss.start_char, ss.end_char, ss.text_hash,",
+        "CASE WHEN ss.start_char < s.end_char THEN s.heading_path ELSE COALESCE((",
+        "SELECT o.heading_path FROM sections o WHERE o.document_version_id = dv.id",
+        "AND ss.start_char >= o.start_char AND ss.start_char < o.end_char",
+        "ORDER BY o.ord LIMIT 1), s.heading_path) END,",
         _DOCUMENT_COLUMNS,
         "FROM",
         VISIBLE_VERSIONS,
