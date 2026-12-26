@@ -81,9 +81,9 @@ _PART: Final = "(?:part(?:i{1,3}|iv)(?:financialinformation|otherinformation)?)?
 # ("Item 7 of our report"), comma or longer number ("Item 601", "Item 5.02").
 _GAP: Final = r"[^\S\n]*"
 _ITEM_LINE: Final = re.compile(
-    rf"^[ \u200b]*(?i:(?:part{_GAP}[iv]+\b[^\w\n]*)?i\s?t\s?e\s?m"
-    rf"(?:s{_GAP}(?P<many>\d+)|{_GAP}(?P<one>\d+{_GAP}(?:[a-c]\b)?)))"
-    rf"(?(many)|(?!\d|\.\d|{_GAP}[a-z0-9,;)]))",
+    rf"^[ \u200b]*(?i:(?:part{_GAP}[iv]+\b[^\w\n]*(?:(?:financial|other) information[^\w\n]*)?)?"
+    rf"i\s?t\s?e\s?m(?:s{_GAP}(?P<many>\d+)|{_GAP}(?:no\b[. ]*)?(?P<one>\d+{_GAP}(?:[a-c]\b)?)))"
+    rf"(?(many)|(?!\d|\.\d|{_GAP}(?:[a-z0-9,;)]|[A-C]\b)))",
     re.MULTILINE,
 )
 

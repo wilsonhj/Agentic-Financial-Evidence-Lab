@@ -356,6 +356,8 @@ def test_ordinary_title_variants_are_recognised(variant: str) -> None:
         "Part I, Item 3: exposure",
         "Items 3 and 4. Exposure and Controls",
         "\u200bI tem 3. Exposure",
+        "Item No. 3. Exposure",
+        "PART I - FINANCIAL INFORMATION Item 3. Exposure",
     ],
 )
 def test_an_unrecognised_item_heading_keeps_one_section(heading: str) -> None:
@@ -370,6 +372,7 @@ def test_item_references_and_sub_items_do_not_disturb_the_outline() -> None:
         "Item 9 of our report.",
         "Item 601 of Regulation S-K.",
         "Item 5.02 Departure of Directors",
+        "Part I, Item 1A of our report",
     )
     extra = "".join(map(_div, prose)) + _div("Item 2 (a) Overview")
     html = _filing(TEN_Q).replace(_div(TEN_Q[2]), extra + _div(TEN_Q[2]))
