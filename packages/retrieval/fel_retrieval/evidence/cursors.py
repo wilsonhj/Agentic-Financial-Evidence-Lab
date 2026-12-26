@@ -117,7 +117,11 @@ class CursorCodec:
         """The position, if the token is ours, for this context, and unexpired."""
         bound, expires, position = self._payload(token)
         if not hmac.compare_digest(bound, _binding(context, scope)):
-            raise invalid_input("cursor", "was issued for a different context or filters")
+            raise invalid_input(
+                "cursor",
+                "belongs to another request; resend that request's arguments, "
+                "with the effective_as_of (as as_of) and corpus_version_id of its evidence_context",
+            )
         if self._now() >= expires:
             raise i.EvidenceReadError(
                 "cursor_expired",

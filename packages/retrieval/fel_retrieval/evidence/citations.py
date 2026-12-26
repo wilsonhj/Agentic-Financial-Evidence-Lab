@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic
@@ -33,6 +33,7 @@ READ_TIMEOUT_SECONDS: Final = 10.0  # §7.4: one tool call's total deadline
 MAX_OUTSTANDING_READS: Final = 16  # §7.4: replica tool-call concurrency ceiling
 _READ_SLOTS = threading.BoundedSemaphore(MAX_OUTSTANDING_READS)
 MAX_NOTE_CHARS: Final = 1000  # mcp-get-citation-output: coverage_note.text.maxLength
+_HEADING_CHARS: Final = 1000  # past this, a heading path is shortened
 _CIK: Final = re.compile(r"^[0-9]{10}$")  # mcp-citation company.cik
 _RETRY_AFTER_SECONDS: Final = 30
 _LOG = logging.getLogger(__name__)
@@ -46,13 +47,21 @@ class CanonicalTextStore(Protocol):
         ...
 
 
+_DOCUMENT_COLUMNS: Final = (
+    "dv.id, dv.parser_version, dv.canonical_text_key, "
+    "d.id, d.entity_id, d.accession, d.form, d.source_url, d.content_hash, "
+    "(d.published_at AT TIME ZONE 'UTC')::date, d.accepted_at, d.public_at, d.public_at_basis"
+)
+# The parser files a fact inside a heading under the section before it. Cite the
+# section that contains the fact, which is the one the heading opens.
 _SPAN_SELECT: Final = " ".join(
     [
-        "SELECT ss.id, ss.start_char, ss.end_char, ss.text_hash, s.heading_path,",
-        "dv.id, dv.parser_version, dv.canonical_text_key,",
-        "d.id, d.entity_id, d.accession, d.form, d.source_url, d.content_hash,",
-        "(d.published_at AT TIME ZONE 'UTC')::date, d.accepted_at, d.public_at,",
-        "d.public_at_basis",
+        "SELECT ss.id, ss.start_char, ss.end_char, ss.text_hash,",
+        "CASE WHEN ss.start_char < s.end_char THEN s.heading_path ELSE COALESCE((",
+        "SELECT o.heading_path FROM sections o WHERE o.document_version_id = dv.id",
+        "AND ss.start_char >= o.start_char AND ss.start_char < o.end_char",
+        "ORDER BY o.ord LIMIT 1), s.heading_path) END,",
+        _DOCUMENT_COLUMNS,
         "FROM",
         VISIBLE_VERSIONS,
         "JOIN source_spans ss ON ss.document_version_id = dv.id",
@@ -82,6 +91,21 @@ def _integrity_error(reason: str, reference: str) -> i.EvidenceReadError:
         retryable=False,
         recovery="This is a server-side fault. Report the reference to the operator.",
     )
+
+
+class ReadBudgetExceeded(i.EvidenceReadError):
+    """One more filing would pass the request's canonical-text budget (§7.4).
+
+    A page ends before that filing. Only a request that cannot be split fails.
+    """
+
+    def __init__(self) -> None:
+        error = invalid_input(
+            "canonical_text_bytes", f"must be at most {MAX_CANONICAL_BYTES} bytes"
+        )
+        super().__init__(
+            error.code, error.message, retryable=False, recovery=error.recovery, field=error.field
+        )
 
 
 def _instant(value: datetime) -> str:
@@ -166,48 +190,133 @@ def _read_with_deadline(
     return result
 
 
-def _verified_text(
-    texts: CanonicalTextStore,
-    key: str,
-    start: int,
-    end: int,
-    text_hash: str,
-    reference: str,
-    *,
-    timeout: float = READ_TIMEOUT_SECONDS,
-    deadline: float | None = None,
-) -> str:
-    """The span's text, sliced by code points, once its recomputed hash matches."""
-    try:
-        raw = _read_with_deadline(
-            texts, key, MAX_CANONICAL_BYTES + 1, timeout=timeout, deadline=deadline
+class CanonicalReads:
+    """One request's canonical-text cache, aggregate byte budget and absolute deadline."""
+
+    def __init__(self, store: CanonicalTextStore, deadline: float) -> None:
+        self.store = store
+        self.deadline = deadline
+        self._available = MAX_CANONICAL_BYTES
+        self._cache: dict[str, str] = {}
+
+    def read(self, key: str, reference: str) -> str:
+        _remaining(self.deadline)
+        if key in self._cache:
+            return self._cache[key]
+        try:
+            raw = _read_with_deadline(
+                self.store,
+                key,
+                self._available + 1,
+                timeout=_remaining(self.deadline),
+                deadline=self.deadline,
+            )
+        except LookupError:
+            raise _integrity_error("canonical text object is absent", reference) from None
+        except OSError as error:
+            raise i.EvidenceReadError(
+                "unavailable",
+                "Evidence storage is temporarily unavailable.",
+                retryable=True,
+                recovery="Wait, then retry.",
+                retry_after_seconds=_RETRY_AFTER_SECONDS,
+            ) from error
+        if len(raw) > self._available:
+            raise ReadBudgetExceeded()
+        self._available -= len(raw)
+        try:
+            canonical = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _integrity_error("canonical text is not UTF-8", reference) from None
+        self._cache[key] = canonical
+        _remaining(self.deadline)
+        return canonical
+
+    def span(self, row: tuple[Any, ...]) -> str:
+        """Slice the canonical text. The caller or verifier checks the stored hash."""
+        reference = f"span {row[0]}"
+        canonical = self.read(str(row[7]), reference)
+        start, end = row[1:3]
+        if not 0 <= start <= end <= len(canonical):
+            raise _integrity_error("span offsets lie outside the canonical text", reference)
+        return canonical[start:end]
+
+
+def _heading(path: Sequence[str]) -> tuple[str, ...]:
+    """A path that can be repeated in every citation. Real headings are never this long."""
+    if sum(map(len, path)) <= _HEADING_CHARS:
+        return tuple(path)
+    return tuple(h if len(h) <= 100 else h[:100] + "…" for h in path)
+
+
+def _citation(row: tuple[Any, ...], company: i.Company, reads: CanonicalReads) -> i.Citation:
+    """Verify one row of _SPAN_SELECT, shared by all citation-bearing reads."""
+    return _verified(_unverified(row, company, reads))
+
+
+def _verified(citation: i.Citation) -> i.Citation:
+    if content_sha256(citation.text) != citation.text_hash:
+        raise _integrity_error(
+            "recomputed text hash differs from the stored hash", f"span {citation.span_id}"
         )
-    except LookupError:
-        raise _integrity_error("canonical text object is absent", reference) from None
-    except OSError as error:
-        raise i.EvidenceReadError(
-            "unavailable",
-            "Evidence storage is temporarily unavailable.",
-            retryable=True,
-            recovery="Wait, then retry.",
-            retry_after_seconds=_RETRY_AFTER_SECONDS,
-        ) from error
-    if len(raw) > MAX_CANONICAL_BYTES:
-        # §7.4 read cap. A limit violation is invalid_input, not a hash mismatch.
-        raise invalid_input(
-            "canonical_text_bytes",
-            f"must be at most {MAX_CANONICAL_BYTES} bytes",
-        )
-    try:
-        canonical = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise _integrity_error("canonical text is not UTF-8", reference) from None
-    if not 0 <= start <= end <= len(canonical):
-        raise _integrity_error("span offsets lie outside the canonical text", reference)
-    text = canonical[start:end]
-    if content_sha256(text) != text_hash:
-        raise _integrity_error("recomputed text hash differs from the stored hash", reference)
-    return text
+    return citation
+
+
+def _unverified(row: tuple[Any, ...], company: i.Company, reads: CanonicalReads) -> i.Citation:
+    """Only to measure a citation. Pass it to ``_verified`` before returning it (§7.4)."""
+    span_id, start, end = str(row[0]), int(row[1]), int(row[2])
+    reference = f"span {span_id}"
+    if not isinstance(company.cik, str) or _CIK.fullmatch(company.cik) is None:
+        raise _integrity_error("served cohort issuer is not a 10-digit CIK", reference)
+    text = reads.span(row)
+    return i.Citation(
+        span_id=span_id,
+        accession=str(row[10]),
+        form=row[11],
+        company=company,
+        document_id=str(row[8]),
+        document_version_id=str(row[5]),
+        parser_version=str(row[6]),
+        section_path=_heading(row[4]),
+        start_char=start,
+        end_char=end,
+        text=text,
+        text_hash=str(row[3]),
+        document_content_hash=str(row[13]),
+        source_url=str(row[12]),
+        filing_date=row[14],
+        accepted_at=row[15].astimezone(UTC),
+        public_at=row[16].astimezone(UTC),
+        public_at_basis=row[17],
+        timestamp_precision="second",
+    )
+
+
+def _span_query(ref: i.SpanRef, context: i.EvidenceContext) -> tuple[str, dict[str, Any]]:
+    check_request(ref)
+    params = visibility_params(context)
+    if isinstance(ref, i.SpanIdRef):
+        return _SPAN_BY_ID, {**params, "span": ref.span_id}
+    params.update(version=ref.document_version_id, start=ref.start_char, end=ref.end_char)
+    return _SPAN_BY_RANGE, params
+
+
+def _span_rows(
+    conn: DBConnection,
+    visible: dict[str, Any],
+    ids: list[str],
+    entities: list[str],
+) -> dict[str, tuple[Any, ...]]:
+    """Fetch only returned citations under the same snapshot as the fact or search page."""
+    query = _SPAN_SELECT + (
+        " WHERE ss.id = ANY(%(spans)s::uuid[]) AND d.entity_id = ANY(%(entities)s::uuid[])"
+    )
+    params = dict(visible, spans=ids, entities=entities)
+    rows = {str(r[0]): r for r in conn.execute(query, params).fetchall()}
+    if rows.keys() != set(ids):
+        missing = ", ".join(sorted(set(ids) - rows.keys())[:5])
+        raise _integrity_error("inconsistent span provenance", f"spans {missing}")
+    return rows
 
 
 def get_citation(
@@ -216,7 +325,7 @@ def get_citation(
     context: i.EvidenceContext,
     *,
     companies: Mapping[str, i.Company],
-    texts: CanonicalTextStore,
+    texts: CanonicalTextStore | CanonicalReads,
     timeout: float = READ_TIMEOUT_SECONDS,
 ) -> i.CitationResult:
     """One verified Citation, or ``not_found`` for a hidden, stale or missing reference.
@@ -224,16 +333,11 @@ def get_citation(
     ``companies`` maps ``entity_id`` to the served cohort; evidence of an
     issuer outside it is not served.
     """
-    deadline = monotonic() + timeout
-    check_request(ref)
-    params: dict[str, Any] = visibility_params(context)
-    if isinstance(ref, i.SpanIdRef):
-        query = _SPAN_BY_ID
-        params["span"] = ref.span_id
-    else:
-        query = _SPAN_BY_RANGE
-        params.update(version=ref.document_version_id, start=ref.start_char, end=ref.end_char)
-
+    reads = (
+        texts if isinstance(texts, CanonicalReads) else CanonicalReads(texts, monotonic() + timeout)
+    )
+    deadline = reads.deadline
+    query, params = _span_query(ref, context)
     _remaining(deadline)
     with public_read_session(conn):
         _remaining(deadline)
@@ -252,45 +356,10 @@ def get_citation(
     # SQL and canonical-text verification share one budget. An exhausted read
     # must not start another backend operation, even if the store is fast.
     _remaining(deadline)
-    span_id, start, end = str(row[0]), int(row[1]), int(row[2])
-    reference = f"span {span_id}"
     if len(rows) > 1:
-        raise _integrity_error("more than one stored span answers the reference", reference)
-    # Reject before Citation or CoverageNote. The value stays out of the log and the message.
-    if not isinstance(company.cik, str) or _CIK.fullmatch(company.cik) is None:
-        raise _integrity_error("served cohort issuer is not a 10-digit CIK", reference)
-    text = _verified_text(
-        texts,
-        str(row[7]),
-        start,
-        end,
-        str(row[3]),
-        reference,
-        timeout=_remaining(deadline),
-        deadline=deadline,
-    )
-    form = None if row[11] is None else str(row[11])
-    citation = i.Citation(
-        span_id=span_id,
-        accession=str(row[10]),
-        form=form,
-        company=company,
-        document_id=str(row[8]),
-        document_version_id=str(row[5]),
-        parser_version=str(row[6]),
-        section_path=tuple(row[4]),
-        start_char=start,
-        end_char=end,
-        text=text,
-        text_hash=str(row[3]),
-        document_content_hash=str(row[13]),
-        source_url=str(row[12]),
-        filing_date=row[14],
-        accepted_at=row[15].astimezone(UTC),
-        public_at=row[16].astimezone(UTC),
-        public_at_basis=row[17],
-        timestamp_precision="second",
-    )
+        raise _integrity_error("more than one stored span answers the reference", f"span {row[0]}")
+    citation = _citation(row, company, reads)
+    form = citation.form
     window = (
         f"public from {_instant(first)} to {_instant(last)}, "
         f"visible at {_instant(context.effective_as_of)}."
