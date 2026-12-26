@@ -63,6 +63,7 @@ def build_items(
     *,
     index_version_id: str,
     chunker_config: Mapping[str, Any] | None = None,
+    max_row_bytes: int | None = None,
 ) -> BuildResult:
     """Return accepted drafts + rejection diagnostics; identical inputs → identical IDs."""
     config = effective_chunker_config(chunker_config)
@@ -283,13 +284,19 @@ def build_items(
     for rows in derived_rows.values():
         conflicts = _conflicting_anchors(rows)
         for draft in rows:
-            if draft.source_anchor not in conflicts:
+            if draft.source_anchor in conflicts:
+                code = "UNANCHORED_TABLE_ROW"
+                reason = f"{draft.source_anchor} overlaps or is out of order"
+            elif max_row_bytes is not None and len(draft.content.encode("utf-8")) > max_row_bytes:
+                code = "TABLE_ROW_TOO_LARGE"
+                reason = f"{draft.source_anchor} exceeds {max_row_bytes} UTF-8 bytes"
+            else:
                 items.append(draft)
                 continue
             rejections.append(
                 Rejection(
-                    code="UNANCHORED_TABLE_ROW",
-                    reason=f"{draft.source_anchor} overlaps or is out of order",
+                    code=code,
+                    reason=reason,
                     kind="table_row",
                     table_id=draft.table_id,
                     table_row_index=draft.table_row_index,

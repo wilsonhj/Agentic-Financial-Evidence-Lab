@@ -34,6 +34,10 @@ of returning prose. Generic in-memory corpus views are exempt.
 
 The keyword build rolls back on every rejection except `UNANCHORED_TABLE_ROW`.
 The embedding build leaves rejected items out and reports them in its outcome.
+In a dense build, an anchored cell-array row above 8,192 UTF-8 bytes is
+reported as `TABLE_ROW_TOO_LARGE` before staging. The row is never cut.
+Shorter paragraphs inside it remain eligible, and keyword builds retain the
+full verified row. A document with no remaining items still stops publication.
 
 ## Rollout
 
