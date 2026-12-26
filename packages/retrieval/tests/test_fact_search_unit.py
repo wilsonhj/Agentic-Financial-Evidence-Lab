@@ -102,7 +102,9 @@ def test_weeks_name_a_length_and_never_a_metric(question: str, days: list[int]) 
             *(["2020-03-31", "2020-12-31"], [91]),
         ),
         ("Goodwill between March 31 and June 30, 2020", ["2020-03-31", "2020-06-30"], [92]),
-        ("Revenue from 2022-12-31 to 2024-12-31", ["2022-12-31", "2024-12-31"], [365]),
+        ("Revenue change from 2022-12-31 to 2024-12-31", ["2022-12-31", "2024-12-31"], [365]),
+        # More than a year keeps the years between its ends.
+        ("Revenue from 2022-12-31 to 2024-12-31", ["2022-12-31/2024-12-31"], [365]),
         # So does any date in a question about a change ...
         (
             "How much did annual revenue grow from January 1, 2023 to December 30, 2023?",

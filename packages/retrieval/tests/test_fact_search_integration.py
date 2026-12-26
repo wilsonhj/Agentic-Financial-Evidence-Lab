@@ -751,6 +751,25 @@ _CARRIED = [
     *_balances("Goodwill", _YEAR_END),
     *_balances("InventoryNet", _YEAR_END),
 ]
+_SALES = [
+    (name, f"us-gaap:{name}", "2024-01-01", "2024-12-31", {})
+    for name in ("SalesRevenueNet", "SalesRevenueGoodsNet", "SalesRevenueServicesNet")
+]
+_AGGREGATE = ("aggregate", "us-gaap:Revenues", "2024-01-01", "2024-12-31", {})
+_INCLUSIVE = ("inclusive", _REVENUE.replace("Excl", "Incl"), "2024-01-01", "2024-12-31", {})
+# Other tags that say "contract with customer" or "deferred revenue".
+_NEAR_REVENUE = [
+    *_CONTRACTS,
+    _AGGREGATE,
+    *_balances("DeferredRevenueNoncurrent", "2023-12-31"),
+    *(
+        (concept, f"us-gaap:{concept}", "2024-01-01", "2024-12-31", {})
+        for concept in (
+            "ContractWithCustomerLiabilityRevenueRecognized",
+            "IncreaseDecreaseInContractWithCustomerLiability",
+        )
+    ),
+]
 _NORTH_AMERICA = [
     *_balances("Goodwill", _YEAR_END),
     ("segment", "us-gaap:Goodwill", None, _YEAR_END, _SEGMENT),
@@ -817,12 +836,63 @@ _NORTH_AMERICA = [
             "Goodwill in calendar year 2024",
             ["Goodwill 2024-09-30"],
         ),
+        (_SALES, "What were total sales in 2024?", ["SalesRevenueNet"]),
+        (_SALES, "Goods sales in 2024", ["SalesRevenueGoodsNet"]),
+        (
+            [*_SALES, ("cost", "us-gaap:CostOfRevenue", "2024-01-01", "2024-12-31", {})],
+            "Cost of sales in 2024",
+            ["cost"],
+        ),
+        (
+            {"2025-02-15": [*_quarters(2024), _AGGREGATE], "2026-02-15": [_AGGREGATE]},
+            "What was revenue from contracts with customers in 2024?",
+            ["FY 2024"],
+        ),
+        (
+            _NEAR_REVENUE,
+            "What was revenue from contracts with customers in 2024?",
+            ["FY 2024"],
+        ),
+        (
+            _NEAR_REVENUE,
+            "What was deferred revenue from contracts with customers at December 31, 2024?",
+            _LIABILITY,
+        ),
+        (
+            [*_quarters(2024), *_balances("DeferredRevenueCurrent", _YEAR_END)],
+            "What was deferred revenue from contracts with customers at December 31, 2024?",
+            [f"DeferredRevenueCurrent {_YEAR_END}"],
+        ),
+        (
+            [*_quarters(2024), _INCLUSIVE],
+            "What was revenue from contracts with customers including assessed tax in 2024?",
+            ["inclusive"],
+        ),
+        (
+            [*_quarters(2024), _INCLUSIVE],
+            "What was revenue from contracts with customers excluding assessed tax in 2024?",
+            ["FY 2024"],
+        ),
+        (
+            _quarters(*range(2005, 2025)),
+            "Show annual revenue for each year from December 31, 2005 through December 31, 2007.",
+            ["FY 2007", "FY 2006", "FY 2005"],
+        ),
+        (
+            [
+                *_balances("Goodwill", "2024-01-10", _YEAR_END),
+                ("year", _REVENUE, "2023-02-01", "2024-01-31", {}),
+            ],
+            "What was goodwill at the end of calendar year 2024?",
+            [f"Goodwill {_YEAR_END}"],
+        ),
     ],
 )
 def test_every_question_a_review_found_wrong_stays_right(
-    pg_conn: Any, facts: list[Any], question: str, first: list[str], top_k: int
+    pg_conn: Any, facts: Any, question: str, first: list[str], top_k: int
 ) -> None:
-    base, names = _publish(pg_conn, {"2025-02-15": facts}, table_rows=True)
+    filings = facts if isinstance(facts, dict) else {"2025-02-15": facts}
+    base, names = _publish(pg_conn, filings, table_rows=True)
     query = replace(base, query_text=question)
     ranked = [names[str(h.financial_fact_id)] for h in facts_lane(pg_conn, query)]
     assert ranked[: len(first)] == first

@@ -39,13 +39,15 @@ an instrument, “filed February 15, 2025” a filing, “2020 to 2024” and
 dates. Two dates joined by “to”, a dash or “between … and” are one range with its
 own start, end and length, so two ranges in one question do not mix. The first
 date may omit the year (“January 1 to June 30, 2024”). They are two dates, not a
-range, when the first is the last day of a month, or when the question asks for a
-change or comparison (“How did revenue change from … to …”) and names no other
-period. A quarter
+range, when the first is the last day of a month and the second at most a year
+later, or when the question asks for a change or comparison (“How did revenue
+change from … to …”) and names no other period. A range of more than a year names
+every year in it. A quarter
 keeps the year named beside it, so “Q1 2024 vs Q3-2023” does not favor
 Q3 2024. A year alone favors the full year. A period belongs to the year of
 the day 15 days before its end, because 52-week years can end in early January;
-with the words “calendar year”, a balance belongs to the year of its own date.
+with the word “calendar”, a balance belongs to the year of its own date, and years
+and quarters end in December and not with the issuer's fiscal year.
 An impossible date such as February 31 returns nothing. Use `LaneQuery.periods`
 to filter.
 
@@ -70,12 +72,13 @@ dimensions; and last the item id.
 
 These are ranking heuristics, not proof that a value answers the question.
 There is no synonym expansion beyond EPS, R&D, SG&A, “net sales” (revenue),
-“United States” and some standard tags. Four kinds of tag also have a plain name
-(revenue, cost of revenue, deferred revenue, and the metric without “at carrying
-value”), which replaces the tag's own words. Those count only when the question
-has all of them, as a pasted tag does, or says “liability” for a contract
-liability, or “goods”, “services” or “sold” for the cost of goods and services
-sold. “Revenue from contracts with customers” is read as “revenue”. Otherwise
+“United States” and some standard tags. Each tag is matched under
+several names by the same rule, and the best match counts: its own words; for four
+kinds of tag the plain name (revenue, cost of revenue, deferred revenue, and the
+metric without “at carrying value”); and for revenue and deferred revenue the name
+with “from contracts with customers”. The own words of an “at carrying value” tag
+count only when the question has all of them, because people say “carrying value”
+of any metric. Otherwise
 “free cash flow”, “capital expenditures” or “tax provision” match only on the
 words they share with a tag. A segment tagged under another name is not found
 by the printed name. If the requested segment or period is not reported, the

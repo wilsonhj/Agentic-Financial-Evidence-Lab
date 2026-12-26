@@ -20,8 +20,6 @@ _SHORT_FORMS = (  # no word of these could match an XBRL name
     (re.compile(r"\bR ?& ?D\b", re.IGNORECASE), "research and development"),
     (re.compile(r"\bSG ?& ?A\b", re.IGNORECASE), "selling general and administrative"),
     (re.compile(r"\bnet sales\b", re.IGNORECASE), "revenue"),
-    # Otherwise the tags for contract assets and liabilities match more words.
-    (re.compile(r"\brevenues? from contracts? with customers?\b", re.IGNORECASE), "revenue"),
     # Strip the country prefix on accounting standards and currency units
     # before normalizing geography. Bare US can also match a member directly.
     (
@@ -208,19 +206,19 @@ def fact_inputs(text: str) -> FactInputs | None:
     rest = _DATE.sub(" ", text)
     # "January 1 to June 30" is one period, not the quarter that ends on the same
     # day. "How did it change from March 31 to June 30" asks for two, and so does
-    # any range that starts on the last day of a month.
+    # any range of up to a year that starts on the last day of a month.
     change = len(ranges) == 1 and not periods and not _YEAR.search(rest) and _CHANGE.search(rest)
     apart: list[int] = []
     for start, end in ranges:
         length = (end - start).days + 1
-        if change or (start + timedelta(days=1)).day == 1:
+        if length > 380:
+            years.extend(range(start.year, end.year + 1))
+        if change or (length <= 380 and (start + timedelta(days=1)).day == 1):
             periods += [start.isoformat(), end.isoformat()]
             apart.append(length if length <= 380 else 365)
             continue
         periods.append(f"{start.isoformat()}/{end.isoformat()}")
         days.append(length if length <= 380 else 365)
-        if length > 380:
-            years.extend(range(start.year, end.year + 1))
     filed += _FILED_YEAR.findall(rest)
     rest = _FILED_YEAR.sub(" ", rest)
     due = _DUE.findall(rest)  # "notes due 2030" names the notes, not a period
@@ -293,24 +291,23 @@ def _lexemes(text: str) -> str:
     return f"tsvector_to_array(to_tsvector('english', {text}))"
 
 
+# A tag is matched under each of its names, all by the same rule, and the best match
+# counts: its own words, the plain name that filers print beside the number, and for
+# revenue the full name, so that a contract asset does not match more words of
+# "revenue from contracts with customers".
 _CONCEPT = "regexp_replace(n.concept, '^.*:', '')"
-# Some standard tags hide the plain name that filers print beside the number. Their
-# own words would answer for other metrics: "carrying value of goodwill" is not cash.
 _PLAIN = _CONCEPT
 for _tag, _plain in (
-    ("^(RevenueFromContractWithCustomer(In|Ex)cludingAssessedTax|SalesRevenueNet)$", "Revenue"),
+    ("^RevenueFromContractWithCustomer(In|Ex)cludingAssessedTax$", "Revenue"),
+    ("^SalesRevenueNet$", "Revenues"),
     ("^CostOfGoodsAndServicesSold$", "CostOfRevenue"),
     ("^ContractWithCustomerLiability", "DeferredRevenue"),
     ("AtCarryingValue$", ""),
 ):
     _PLAIN = f"regexp_replace({_PLAIN}, '{_tag}', '{_plain}')"
-# So they count only if the question has them all, or if it has the word by which
-# people call these two: "contract liabilities" and "cost of goods sold".
-_OWN_WORDS_SAID = (
-    f"{_lexemes(_words(_CONCEPT))} <@ q.terms"
-    f" OR {_CONCEPT} ~ '^ContractWithCustomerLiability' AND 'liabil' = ANY(q.terms)"
-    f" OR {_CONCEPT} = 'CostOfGoodsAndServicesSold' AND '{{good,servic,sold}}' && q.terms"
-)
+_FULL = f"regexp_replace({_PLAIN}, '^(Deferred)?Revenue(?![a-z])', '\\&FromContractWithCustomer')"
+# "Carrying value" is said of any metric, so there it takes all of the tag's words.
+_OWN_COUNTS = f"{_CONCEPT} !~ 'AtCarryingValue$' OR {_lexemes(_words(_CONCEPT))} <@ q.terms"
 _MEMBER = "regexp_replace(regexp_replace(axis.member, '^.*:', ''), 'Member$', '')"
 _OWN_MEMBER = "axis.member !~ '^(us-gaap|srt|country):'"
 _LEAD = "substring(split.name from '^\\S+ \\S+')"
@@ -376,8 +373,8 @@ WITH q AS MATERIALIZED (
     FROM (SELECT DISTINCT concept, label, dimensions FROM scope) n
     CROSS JOIN q
     CROSS JOIN LATERAL (
-        SELECT {_words(_PLAIN)} AS name
-        UNION SELECT {_words(_CONCEPT)} WHERE {_CONCEPT} <> {_PLAIN} AND ({_OWN_WORDS_SAID})
+        SELECT {_words(_PLAIN)} AS name UNION SELECT {_words(_FULL)}
+        UNION SELECT {_words(_CONCEPT)} WHERE {_OWN_COUNTS}
     ) c
     CROSS JOIN LATERAL (
         SELECT l.*, ARRAY(SELECT unnest(q.terms) EXCEPT SELECT unnest(l.words)) AS others,
@@ -455,19 +452,21 @@ WITH q AS MATERIALIZED (
     CROSS JOIN q
     LEFT JOIN fiscal f ON f.entity_id = s.entity_id
     CROSS JOIN LATERAL (
-        -- A balance on January 10 is not from the calendar year before.
-        SELECT s.ends - CASE WHEN q.calendar AND s.length IS NULL THEN 0 ELSE 15 END AS day
+        -- A calendar year ends in December whatever the issuer's fiscal year does,
+        -- and a balance on January 10 is not from the calendar year before.
+        SELECT s.ends - CASE WHEN q.calendar AND s.length IS NULL THEN 0 ELSE 15 END AS day,
+               CASE WHEN q.calendar THEN 12 ELSE f.month END AS last_month
     ) e
     CROSS JOIN LATERAL (
         SELECT extract(year FROM e.day)::int AS year,
                extract(year FROM e.day)::int
-                   + (extract(month FROM e.day) > f.month)::int AS ending
+                   + (extract(month FROM e.day) > e.last_month)::int AS ending
     ) y
     CROSS JOIN LATERAL (
-        SELECT y.ending - (f.month = 1 AND f.retail)::int AS fiscal_year,
+        SELECT y.ending - (e.last_month = 1 AND f.retail)::int AS fiscal_year,
                -- Only the filing's cover states the name, and it is not stored, so
                -- the other reading of a year that ends in January comes second.
-               CASE WHEN f.month = 1 THEN y.ending - (NOT f.retail)::int END AS other_year
+               CASE WHEN e.last_month = 1 THEN y.ending - (NOT f.retail)::int END AS other_year
     ) n
     CROSS JOIN LATERAL (
         SELECT to_char(s.ends, 'YYYY-MM-DD') AS ends,
@@ -477,7 +476,7 @@ WITH q AS MATERIALIZED (
                          = ANY(q.years) THEN 0.5
                     WHEN q.fiscal AND n.other_year = ANY(q.years) THEN 0.25
                     ELSE 0 END AS year_fit,
-               CASE (extract(month FROM e.day) - f.month + 12)::int %% 12
+               CASE (extract(month FROM e.day) - e.last_month + 12)::int %% 12
                    WHEN 0 THEN 4 WHEN 3 THEN 1 WHEN 6 THEN 2 WHEN 9 THEN 3 END AS quarter
     ) p
 ), copies AS (
