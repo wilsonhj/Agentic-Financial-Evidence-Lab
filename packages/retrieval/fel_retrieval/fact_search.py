@@ -37,15 +37,19 @@ _SHORT_FORMS = (  # no word of these could match an XBRL name
         r"\1 20\2",
     ),
 )
+_MONTH_DAY = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (\d{1,2})"
 _DATE = re.compile(
     r"\b(?:(\d{4}-\d{2}-\d{2})(?:/(\d{4}-\d{2}-\d{2}))?|"
-    r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? "
-    r"(\d{1,2}),? (\d{4}))\b"
+    rf"{_MONTH_DAY},? (\d{{4}}))\b"
     r"((?:(?: ?(?:,|and|&|or|vs\.?|versus|with))+ ?(?:19|20)\d{2}\b(?!-))*)",
     re.IGNORECASE,
 )
-_TO = r"(?:to|through|thru|until|[-‐‑–—])"
-_DATE_RANGE = re.compile(rf" ?(?:{_TO}|(and)) ?", re.IGNORECASE)
+_DASH = "[-‐‑–—]"
+_TO = rf"(?:to|through|thru|until|{_DASH})"
+_JOIN = rf" ?(?:{_TO}|(and)) ?"
+_DATE_RANGE = re.compile(_JOIN, re.IGNORECASE)
+# "January 1 and June 30, 2024": the year stands only beside the last date.
+_YEARLESS = re.compile(rf"\b{_MONTH_DAY}(?=,?{_JOIN}{_MONTH_DAY},? (\d{{4}})\b)", re.IGNORECASE)
 _Y = r"(?:fy ?['’‘‐‑–-]? ?|fiscal (?:year )?)?((?:19|20)\d{2})"
 _RANGE = re.compile(rf"\b{_Y} ?(?:{_TO}|(and)) ?{_Y}\b", re.IGNORECASE)
 _SPANNING = re.compile(r"\b(?:from|between) $", re.IGNORECASE)
@@ -60,8 +64,10 @@ _Q = r"(?:q([1-4])|(first|second|third|fourth)[ -]quarter)"
 _QUARTER_NUMBER = re.compile(rf"\b{_Q}(?=\b|\d{{4}})", re.IGNORECASE)
 # A quarter beside its own year: "Q1 2024", "third quarter of fiscal 2025", "2024 Q1".
 _QUARTER_YEAR = re.compile(
-    rf"\b(?:{_Q},? ?(?:(?:of|in|for) )?(?:the )?{_Y}|{_Y}[ -]?{_Q})\b", re.IGNORECASE
+    rf"\b(?:{_Q}(?:,| ?{_DASH})? ?(?:(?:of|in|for) )?(?:the )?{_Y}|{_Y}(?: |{_DASH})?{_Q})\b",
+    re.IGNORECASE,
 )
+_CALENDAR = re.compile(r"\bcalendar\b", re.IGNORECASE)
 _QUARTER = re.compile(r"\bquarter(?:s|ly)?\b", re.IGNORECASE)
 _LENGTH = re.compile(
     r"\b(three|six|nine|twelve|3|6|9|12)[ -]"
@@ -79,7 +85,7 @@ _DAYS = {"three": 91, "3": 91, "six": 182, "6": 182, "nine": 273, "9": 273}
 _ORDINALS = ("first", "second", "third", "fourth")
 # Words about the period or the document, never about the metric.
 _NOT_METRIC = re.compile(
-    r"\b(?:fy|q[1-4]|(?:first|second|third|fourth)(?=[ -]quarter)|quarter(?:s|ly)?|fiscal|"
+    r"\b(?:fy|q[1-4]|(?:first|second|third|fourth)(?=[ -]quarter)|quarter(?:s|ly)?|fiscal|calendar|"
     r"annual(?:ly)?|years?[ -]end(?:ed|ing)?|years?|"
     r"(?:three|six|nine|twelve)(?=[ -](?:and \w+[ -])?months?)|months?|"
     rf"{_W}(?=[ -](?:and {_W}[ -])?weeks?)|weeks?|ended|ending|"
@@ -97,6 +103,7 @@ class FactInputs:
     periods: list[str]  # "YYYY-MM-DD" or "YYYY-MM-DD/YYYY-MM-DD"
     years: list[int]
     fiscal: bool
+    calendar: bool
     quarters: list[str]  # "2024Q1", or "Q1" when no year is named
     days: list[int]
     filed: list[str]  # "YYYY-MM-DD" or "YYYY"
@@ -104,6 +111,20 @@ class FactInputs:
 
 def _quarter(number: str, word: str) -> int:
     return int(number) if number else _ORDINALS.index(word.lower()) + 1
+
+
+def _spans(text: str, start: int) -> bool:
+    """Whether "from" or "between" stands just before ``start``."""
+    return _SPANNING.search(text[max(0, start - 10) : start]) is not None
+
+
+def _with_year(found: re.Match[str]) -> str:
+    """Give the first date of a pair the year of the last, or the year before it."""
+    month, day, conjunction, last_month, last_day, year = found.groups()
+    first = (_MONTHS.index(month.lower()), int(day))
+    last = (_MONTHS.index(last_month.lower()), int(last_day))
+    is_range = not conjunction or _spans(found.string, found.start())
+    return f"{found[0]}, {int(year) - (is_range and first > last):04}"
 
 
 def fact_inputs(text: str) -> FactInputs | None:
@@ -117,6 +138,7 @@ def fact_inputs(text: str) -> FactInputs | None:
     text = " ".join(text.split())
     for pattern, replacement in _SHORT_FORMS:
         text = pattern.sub(replacement, text)
+    text = _YEARLESS.sub(_with_year, text)
 
     periods: list[str] = []
     introductory_date = None
@@ -146,28 +168,33 @@ def fact_inputs(text: str) -> FactInputs | None:
                     introductory_date = key
                 years.extend(int(other) for other in re.findall(r"\d{4}", more))
                 continue
-            if previous and first > previous[1]:
+            named_dates = [first]
+            if previous and not interval_end and first > previous[1]:
                 before, start = previous
                 joined = _DATE_RANGE.fullmatch(text, before.end(), found.start())
-                opened = _SPANNING.search(text[max(0, before.start() - 10) : before.start()])
-                if joined and (opened or not joined[1]):
-                    # "January 1 to June 30" asks for that length, not for the
+                if joined and (not joined[1] or _spans(text, before.start())):
+                    # "January 1 to June 30" asks for that period, not for the
                     # quarter that ends on the same day.
+                    periods.remove(start.isoformat())
+                    named_dates = [start, first]
+                    key = f"{start.isoformat()}/{key}"
                     length = (first - start).days + 1
                     days.append(length if length <= 380 else 365)
                     if length > 380:
                         years.extend(range(start.year, first.year + 1))
-            previous = (found, first)
+            previous = None if interval_end or len(named_dates) > 1 else (found, first)
             # A specific period must not also boost every other fact from
             # its year above a standalone year requested in a comparison.
             periods.append(key)
             # "December 31, 2024 and 2023" names the same day in both years.
             for other in re.findall(r"\d{4}", more or ""):
-                if interval_end or (first.month, first.day) == (2, 29):
-                    # A range has no single day to repeat. A leap day may not exist.
+                if interval_end or any((d.month, d.day) == (2, 29) for d in named_dates):
+                    # A pasted interval has no single day to repeat. A leap day may not exist.
                     years.append(int(other))
                 else:
-                    periods.append(first.replace(year=int(other)).isoformat())
+                    shift = int(other) - first.year
+                    moved = [d.replace(year=d.year + shift).isoformat() for d in named_dates]
+                    periods.append("/".join(moved))
     except ValueError:
         return None
 
@@ -180,8 +207,7 @@ def fact_inputs(text: str) -> FactInputs | None:
     named = re.search("[a-zA-Z]{2}", rest) is not None
     if named:
         for found in _RANGE.finditer(rest):
-            opened = _SPANNING.search(rest[max(0, found.start() - 10) : found.start()])
-            if opened or not found[2]:
+            if not found[2] or _spans(rest, found.start()):
                 years.extend(range(int(found[1]), int(found[3]) + 1))
         for since in _SINCE.findall(rest):
             years.extend(range(int(since), _MAX_YEAR + 1))
@@ -224,6 +250,7 @@ def fact_inputs(text: str) -> FactInputs | None:
         periods=list(dict.fromkeys(periods)),
         years=sorted(set(years)),
         fiscal=bool(quarters or _FISCAL.search(rest)),
+        calendar=_CALENDAR.search(rest) is not None,
         quarters=quarters,
         days=sorted(set(days)),
         filed=filed,
@@ -243,15 +270,17 @@ def _lexemes(text: str) -> str:
     return f"tsvector_to_array(to_tsvector('english', {text}))"
 
 
-# Some standard tags hide the plain name that filers print beside the number.
 _CONCEPT = "regexp_replace(n.concept, '^.*:', '')"
+# Some standard tags hide the plain name that filers print beside the number. A
+# tag is matched by its own words and by the plain name; the better match counts.
+_PLAIN = _CONCEPT
 for _tag, _plain in (
     ("^(RevenueFromContractWithCustomer(In|Ex)cludingAssessedTax|SalesRevenueNet)$", "Revenue"),
     ("^CostOfGoodsAndServicesSold$", "CostOfRevenue"),
     ("^ContractWithCustomerLiability", "DeferredRevenue"),
     ("AtCarryingValue$", ""),
 ):
-    _CONCEPT = f"regexp_replace({_CONCEPT}, '{_tag}', '{_plain}')"
+    _PLAIN = f"regexp_replace({_PLAIN}, '{_tag}', '{_plain}')"
 _MEMBER = "regexp_replace(regexp_replace(axis.member, '^.*:', ''), 'Member$', '')"
 _OWN_MEMBER = "axis.member !~ '^(us-gaap|srt|country):'"
 _LEAD = "substring(split.name from '^\\S+ \\S+')"
@@ -277,7 +306,10 @@ WITH q AS MATERIALIZED (
     SELECT plainto_tsquery('english', %s) AS query,
            tsvector_to_array(to_tsvector('english', %s)) AS terms,
            %s::text[] AS periods, %s::int[] AS years, %s::bool AS fiscal,
-           %s::text[] AS quarters, %s::int[] AS days, %s::text[] AS filed
+           %s::bool AS calendar, %s::text[] AS quarters, %s::int[] AS days, %s::text[] AS filed
+), ranges AS MATERIALIZED (
+    SELECT split_part(x, '/', 1) AS starts, split_part(x, '/', 2) AS ends
+    FROM q, unnest(q.periods) x WHERE strpos(x, '/') > 0
 ), scope AS MATERIALIZED (
     SELECT {", ".join(columns)}, ri.entity_id,
            ff.concept, ff.label, ff.dimensions, ff.unit, ff.period_start,
@@ -303,12 +335,14 @@ WITH q AS MATERIALIZED (
     CROSS JOIN LATERAL (SELECT {_words(_MEMBER)} AS name) split
     GROUP BY 1 HAVING count(*) >= 3
 ), named AS MATERIALIZED (
-    SELECT n.concept, n.label, n.dimensions, m.hits,
-           m.hits + m.hits::numeric / GREATEST(cardinality(m.words), 1)
-               + CASE WHEN m.first && q.terms THEN 0.15 ELSE 0 END + segment.fit AS fit
+    SELECT n.concept, n.label, n.dimensions, max(m.hits) AS hits,
+           max(m.hits + m.hits::numeric / GREATEST(cardinality(m.words), 1)
+               + CASE WHEN m.first && q.terms THEN 0.15 ELSE 0 END + segment.fit) AS fit
     FROM (SELECT DISTINCT concept, label, dimensions FROM scope) n
     CROSS JOIN q
-    CROSS JOIN LATERAL (SELECT {_words(_CONCEPT)} AS name) c
+    CROSS JOIN LATERAL (
+        SELECT {_words(_CONCEPT)} AS name UNION SELECT {_words(_PLAIN)}
+    ) c
     CROSS JOIN LATERAL (
         SELECT l.*, ARRAY(SELECT unnest(q.terms) EXCEPT SELECT unnest(l.words)) AS others,
                (SELECT count(*) FROM unnest(l.words) w WHERE w = ANY(q.terms)) AS hits
@@ -342,6 +376,7 @@ WITH q AS MATERIALIZED (
         -- Company Facts stores observation provenance alongside segment axes.
         WHERE axis.name NOT IN ('accn', 'form', 'fy', 'fp', 'frame')
     ) segment
+    GROUP BY n.concept, n.label, n.dimensions
 ), fiscal AS MATERIALIZED (
     -- The month in which most of an issuer's reported full years end. Moving an
     -- end date back 15 days puts 52/53-week year ends in the usual month.
@@ -362,7 +397,12 @@ WITH q AS MATERIALIZED (
     WHERE n.hits > 0 OR s.literal
 ), hinted AS (
     SELECT s.*, s.fit + CASE WHEN s.literal THEN 1 ELSE 0 END
-        + CASE WHEN p.ends = ANY(q.periods) OR p.starts || '/' || p.ends = ANY(q.periods)
+        -- A range names the period with its end and, within two weeks, its start.
+        -- A balance has no start, so both ends of the range name one.
+        + CASE WHEN p.ends = ANY(q.periods) OR EXISTS (
+                   SELECT 1 FROM ranges r
+                   WHERE r.ends = p.ends AND abs(s.period_start - r.starts::date) <= 14
+                      OR s.length IS NULL AND p.ends IN (r.starts, r.ends))
                THEN 1 ELSE 0 END
         + CASE WHEN CASE WHEN q.fiscal THEN COALESCE(p.fiscal_year, p.year) ELSE p.year END
                = ANY(q.years) THEN 0.5
@@ -383,10 +423,11 @@ WITH q AS MATERIALIZED (
                    + (extract(month FROM s.ends - 15) > f.month)::int AS ending
     ) y
     CROSS JOIN LATERAL (
-        SELECT to_char(s.period_start, 'YYYY-MM-DD') AS starts,
-               to_char(s.ends, 'YYYY-MM-DD') AS ends,
+        SELECT to_char(s.ends, 'YYYY-MM-DD') AS ends,
                to_char(s.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS filed,
-               extract(year FROM s.ends - 15)::int AS year,
+               -- A balance on January 10 is not from the calendar year before.
+               extract(year FROM s.ends - CASE WHEN q.calendar AND s.length IS NULL
+                                               THEN 0 ELSE 15 END)::int AS year,
                y.ending - (f.month = 1 AND f.retail)::int AS fiscal_year,
                -- Only the filing's cover states the name, and it is not stored, so
                -- the other reading of a year that ends in January comes second.

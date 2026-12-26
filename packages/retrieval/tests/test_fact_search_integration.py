@@ -539,20 +539,93 @@ def test_compared_quarters_keep_their_own_year(pg_conn: Any) -> None:
     ask = _search(pg_conn, {"2025-02-15": facts})
     assert ask("Compare Q1 2024 vs Q3 2023 revenue")[:2] == ["Q1 2024", "Q3 2023"]
     assert ask("Compare Q1 2023 vs Q3 2024 revenue")[:2] == ["Q3 2024", "Q1 2023"]
+    assert ask("Compare Q1-2024 vs Q3-2023 revenue")[:2] == ["Q1 2024", "Q3 2023"]
 
 
-def _answer(conn: Any, query: LaneQuery) -> list[str]:
-    """Cells cited by the claims generated from all four lanes, in order."""
+def test_compared_date_ranges_keep_their_own_start_and_end(pg_conn: Any) -> None:
+    facts = [
+        ("Q3 2023", _REVENUE, "2023-07-01", "2023-09-30", {}),
+        ("9M 2023", _REVENUE, "2023-01-01", "2023-09-30", {}),
+        ("Q2 2024", _REVENUE, "2024-04-01", "2024-06-30", {}),
+        ("6M 2024", _REVENUE, "2024-01-01", "2024-06-30", {}),
+        ("goodwill 2023", "us-gaap:Goodwill", None, "2023-12-31", {}),
+        ("goodwill 2024", "us-gaap:Goodwill", None, "2024-06-30", {}),
+        ("goodwill new", "us-gaap:Goodwill", None, "2024-09-30", {}),
+    ]
+    ask = _search(pg_conn, {"2024-11-15": facts})
+    assert ask("Revenue between January 1 and June 30, 2024")[0] == "6M 2024"
+    question = "Revenue from January 1, 2024 to June 30, 2024 vs July 1, 2023 to September 30, 2023"
+    assert ask(question)[:2] == ["6M 2024", "Q3 2023"]
+    # A 52-week issuer's period starts and a question's range may differ by days.
+    assert ask("Revenue from December 31, 2023 to June 30, 2024")[0] == "6M 2024"
+    # A balance has no start: either end of the range names it.
+    question = "Change in goodwill from December 31, 2023 to June 30, 2024"
+    assert ask(question)[:2] == ["goodwill 2024", "goodwill 2023"]
+
+
+def test_a_calendar_year_does_not_reach_into_january(pg_conn: Any) -> None:
+    facts = [
+        ("December", "us-gaap:Goodwill", None, "2024-12-31", {}),
+        ("January", "us-gaap:Goodwill", None, "2025-01-10", {}),
+        # A 52-week year that ends in January is still mostly the year before.
+        ("revenue 2024", _REVENUE, "2024-01-01", "2025-01-03", {}),
+        ("revenue 2025", _REVENUE, "2025-01-04", "2026-01-02", {}),
+    ]
+    ask = _search(pg_conn, {"2026-02-15": facts})
+    assert ask("Goodwill in calendar year 2024")[0] == "December"
+    assert ask("Revenue in calendar year 2024")[0] == "revenue 2024"
+    assert ask("Revenue in fiscal 2024")[0] == "revenue 2024"
+
+
+def test_a_plain_name_is_added_to_a_tag_and_hides_none_of_its_words(pg_conn: Any) -> None:
+    year = ("2024-01-01", "2024-12-31", {})
+    balance = (None, "2024-12-31", {})
+    facts = [
+        ("asset", "us-gaap:ContractWithCustomerAssetNetCurrent", *balance),
+        ("liability", "us-gaap:ContractWithCustomerLiabilityCurrent", *balance),
+        ("cost", "us-gaap:CostOfGoodsAndServicesSold", *year),
+        ("revenue", _REVENUE, *year),
+        ("cost of revenue", "us-gaap:CostOfRevenue", *year),
+        ("notes", "us-gaap:NotesPayable", *balance),
+        ("notes carried", "us-gaap:NotesPayableAtCarryingValue", *balance),
+    ]
+    ask = _search(pg_conn, {"2025-02-15": facts})
+    for question, first in (
+        ("What were current contract liabilities at December 31, 2024?", "liability"),
+        ("us-gaap:ContractWithCustomerLiabilityCurrent", "liability"),
+        ("Contract liabilities in 2024", "liability"),
+        ("Deferred revenue at December 31, 2024", "liability"),
+        ("Current contract assets", "asset"),
+        ("Cost of goods sold in 2024", "cost"),
+        ("CostOfGoodsAndServicesSold", "cost"),
+        ("Revenue in 2024", "revenue"),
+        ("Revenue from contracts with customers in 2024", "revenue"),
+        ("RevenueFromContractWithCustomerExcludingAssessedTax", "revenue"),
+        ("Carrying value of notes payable", "notes carried"),
+        ("NotesPayableAtCarryingValue", "notes carried"),
+    ):
+        assert ask(question)[0] == first, question
+
+
+_BUDGETS = pytest.mark.parametrize("top_k", [1, 5, 100])  # 100 is the API's default
+
+
+def _answer(conn: Any, query: LaneQuery, top_k: int) -> list[str]:
+    """Cells cited by the claims generated from all four lanes, in order.
+
+    As in the API, one budget limits each lane, the fused list and, up to 16, the
+    context.
+    """
     [vector] = MockEmbeddingProvider(512).embed([query.query_text])
-    query = replace(query, query_vector=vector)
+    query = replace(query, query_vector=vector, top_k=top_k)
     lanes = {
         **{"dense": dense_lane, "lexical": lexical_lane},
         **{"facts": facts_lane, "tables": tables_lane},
     }
-    fused = fuse({name: lane(conn, query) for name, lane in lanes.items()}, fused_top_k=100)
+    fused = fuse({name: lane(conn, query) for name, lane in lanes.items()}, fused_top_k=top_k)
     by_id = {c.item_id: c for c in fused.candidates}
     context = []
-    for item_id in fused.context_ids(10):
+    for item_id in fused.context_ids(min(top_k, 16)):
         hit = by_id[item_id]
         [text] = conn.execute(
             "SELECT content FROM retrieval_items WHERE id = %s", (item_id,)
@@ -566,15 +639,17 @@ def _answer(conn: Any, query: LaneQuery) -> list[str]:
     return [citation.quote for claim in result.claims for citation in claim.citations]
 
 
+@_BUDGETS
 def test_other_lanes_do_not_reorder_facts_in_the_answer(
-    pg_conn: Any, index: tuple[LaneQuery, dict[str, str]]
+    pg_conn: Any, index: tuple[LaneQuery, dict[str, str]], top_k: int
 ) -> None:
     base, _ = index
     # To the dense lane both amounts are bare numbers, and it prefers the total here.
     question = "Example's North America goodwill balance at 2024-10-31?"
-    assert _answer(pg_conn, replace(base, query_text=question))[0] == "3,120"
+    assert _answer(pg_conn, replace(base, query_text=question), top_k)[0] == "3,120"
 
 
+@_BUDGETS
 @pytest.mark.parametrize(
     "question,first,rows_match",
     [
@@ -585,7 +660,7 @@ def test_other_lanes_do_not_reorder_facts_in_the_answer(
     ],
 )
 def test_table_rows_do_not_crowd_the_ranked_facts_out(
-    pg_conn: Any, question: str, first: str, rows_match: bool
+    pg_conn: Any, question: str, first: str, rows_match: bool, top_k: int
 ) -> None:
     concept, end = "us-gaap:Goodwill", "2024-12-31"
     prior = ("prior", concept, None, "2023-12-31", {})
@@ -601,10 +676,11 @@ def test_table_rows_do_not_crowd_the_ranked_facts_out(
     base, names = _publish(pg_conn, filings, table_rows=True)
     query = replace(base, query_text=question)
     assert bool(tables_lane(pg_conn, query)) == rows_match
-    assert names[_answer(pg_conn, query)[0]] == first
+    assert names[_answer(pg_conn, query, top_k)[0]] == first
 
 
-def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any) -> None:
+@_BUDGETS
+def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any, top_k: int) -> None:
     def goodwill(name: str) -> tuple[Any, ...]:
         return (name, "us-gaap:Goodwill", None, "2024-12-31", {})
 
@@ -626,5 +702,5 @@ def test_newest_canonical_print_of_a_fact_comes_first(pg_conn: Any) -> None:
         query = replace(base, query_text=question)
         found = [names[str(h.financial_fact_id)] for h in facts_lane(pg_conn, query)]
         assert found[0] == first
-        assert _answer(pg_conn, query)[0] == cell
+        assert _answer(pg_conn, query, top_k)[0] == cell
     assert "restated" not in found

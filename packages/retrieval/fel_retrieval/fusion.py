@@ -16,7 +16,7 @@ single, deterministically ordered candidate set with an ordered decision trace
    deterministic: best (lowest) rank across lane appearances, ties broken by
    ascending item id.
 3. **RRF k=60.** Each surviving item scores ``Σ_lanes 1/(60 + lane_rank)``.
-   Fused order is RRF descending with an ascending-item-id stable tie-break, and
+   Fused order is RRF descending; ties put facts first, then ascending item id, and
    every per-lane contribution (lane, rank, raw score, RRF term) stays attached
    for the trace.
 4. **Reranker hook.** The top-100 fused candidates are handed to a ``Reranker``
@@ -353,7 +353,7 @@ def _rrf_term(lane_rank: int) -> Decimal:
 def _fuse_survivors(
     survivors: Mapping[str, list[LaneCandidate]],
 ) -> list[FusedCandidate]:
-    """Score each survivor with RRF k=60 and order RRF-desc, item-id-asc.
+    """Score each survivor with RRF k=60 and order RRF-desc, facts first, item-id-asc.
 
     Contributions are attached in ``LANE_ORDER`` so the candidate is byte-stable
     regardless of the order lanes were collected in.
@@ -395,8 +395,9 @@ def _fuse_survivors(
         )
         scored.append((total, item_id, fused))
 
-    # RRF descending; ascending item id is the stable tie-break.
-    scored.sort(key=lambda entry: (-entry[0], entry[1]))
+    # RRF descending. On a tie a fact precedes text, because the first hit of one lane
+    # ties with the first of another; ascending item id is the stable tie-break.
+    scored.sort(key=lambda entry: (-entry[0], entry[2].kind != "fact", entry[1]))
     ranked: list[FusedCandidate] = []
     for rank, (_total, _item_id, fused) in enumerate(scored, start=1):
         ranked.append(_with_rank(fused, rank))
@@ -448,10 +449,12 @@ def fuse(
     """Dedupe, RRF-fuse, rerank-hook and truncate ``lane_results``.
 
     ``fused_top_k`` is the plan budget the final candidate list is truncated to
-    (after the reranker sees the top-100). ``reranker`` defaults to
-    ``NoopReranker``. ``now`` optionally stamps each decision's ``occurred_at``;
-    when ``None`` the persistence layer stamps them. The result is deterministic
-    for any iteration order of ``lane_results``.
+    (after the reranker sees the top-100). Candidates that ``context_ids`` would
+    choose from the whole list survive the cut, and come first if the budget alone
+    would have dropped one. ``reranker`` defaults to ``NoopReranker``. ``now``
+    optionally stamps each decision's ``occurred_at``; when ``None`` the persistence
+    layer stamps them. The result is deterministic for any iteration order of
+    ``lane_results``.
     """
     if fused_top_k < 0:
         raise ValueError("fused_top_k must be non-negative")
@@ -485,7 +488,15 @@ def fuse(
 
     # A no-op rerank leaves fused order intact; a real reranker's output order is
     # honored while the tail beyond top-100 keeps its fused order.
-    final = [*reranked, *fused[RERANK_TOP_N:]][:fused_top_k]
+    ordered = [*reranked, *fused[RERANK_TOP_N:]]
+    final = ordered[:fused_top_k]
+    # The budget must not drop what the context would choose from the whole list:
+    # table rows alone can fill a small one. Scores and fused ranks do not change.
+    by_id = {c.item_id: c for c in ordered}
+    context = FusionResult(tuple(ordered), ()).context_ids(fused_top_k)
+    if not {c.item_id for c in final}.issuperset(context):
+        rest = [c for c in final if c.item_id not in context]
+        final = [*(by_id[item_id] for item_id in context), *rest][:fused_top_k]
 
     if now is not None:
         stamp = now()

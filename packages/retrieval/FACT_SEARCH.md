@@ -25,8 +25,9 @@ Facts are ranked by one score, which is a sum:
   often the brand; nor do two words that begin three or more of its members.
   The issuer's name itself is not available to this query. The standard “operating segments” member costs only 0.1
   beside another dimension, where filers add it to a named segment;
-- one point when the literal cell text matches or an exact date or ISO
-  `start/end` pair matches;
+- one point when the literal cell text matches, and one when the period ends on
+  a date in the question. A date range must also match the start, within 14
+  days; a balance matches either end of the range;
 - half a point each for the year, the fiscal quarter, the length of the
   period (in months or weeks; a balance at the fiscal year end
   counts as annual) and the filing date.
@@ -35,11 +36,15 @@ Facts are ranked by one score, which is a sum:
 does not give the same year bonus to unrelated periods. “Due 2030” names
 an instrument, “filed February 15, 2025” a filing, “2020 to 2024” and
 “since 2021” every year in the range, and “December 31, 2024 and 2023” both
-dates. A range between two full dates also asks for its own length. A quarter
-keeps the year named beside it, so “Q1 2024 vs Q3 2023” does not favor
-Q3 2024. A year alone favors the full year. An impossible date such as
-February 31 returns nothing. Use
-`LaneQuery.periods` to filter.
+dates. Two dates joined by “to”, a dash or “between … and” are one range with its
+own start, end and length, so two ranges in one question do not mix. The first
+date may omit the year (“January 1 to June 30, 2024”). A quarter
+keeps the year named beside it, so “Q1 2024 vs Q3-2023” does not favor
+Q3 2024. A year alone favors the full year. A period belongs to the year of
+the day 15 days before its end, because 52-week years can end in early January;
+with the words “calendar year”, a balance belongs to the year of its own date.
+An impossible date such as February 31 returns nothing. Use `LaneQuery.periods`
+to filter.
 
 The fiscal year and quarter numbers come from the month in which the issuer's
 reported full years end. When no full year is in scope, the quarter number is
@@ -62,7 +67,10 @@ dimensions; and last the item id.
 
 These are ranking heuristics, not proof that a value answers the question.
 There is no synonym expansion beyond EPS, R&D, SG&A, “net sales” (revenue),
-“United States” and some standard tags (revenue, cost of revenue, deferred revenue and carrying value):
+“United States” and some standard tags. Four kinds of tag also have a plain name
+(revenue, cost of revenue, deferred revenue, and the metric without “at carrying
+value”). The plain name is an addition: the tag's own words still match, and the
+better of the two scores counts. Otherwise
 “free cash flow”, “capital expenditures” or “tax provision” match only on the
 words they share with a tag. A segment tagged under another name is not found
 by the printed name. If the requested segment or period is not reported, the
@@ -82,10 +90,13 @@ Only redundant representations are marked `duplicate_source_span`; a distinct
 fact outside the budget is marked `beyond_context_budget`. Fused ranks decide
 where facts stand among passages and tables; the facts lane's own order then
 decides which fact takes each of those places, because every other lane sees a
-fact only as a bare number. A table row matches the lexical and the tables lane
+fact only as a bare number. On equal fused scores a fact precedes text. A table row matches the lexical and the tables lane
 with the same text, so for a short question rows could fill every place:
 therefore each row in the context follows at least as many facts, while the
-facts lane has any left. The trace keeps the fused ranks. The original cell,
+facts lane has any left. The same choice is made before `fused_top_k` cuts the
+list, so a small `top_k` keeps the best facts too. With `top_k=1` a passage that
+two lanes rank first can still take the only place. The trace keeps the fused
+ranks. The original cell,
 span, offsets and hash remain the citation source. Equal values at different
 spans are not presumed to be the same evidence.
 

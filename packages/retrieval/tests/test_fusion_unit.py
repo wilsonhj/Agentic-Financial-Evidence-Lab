@@ -91,6 +91,12 @@ def test_rrf_tie_break_is_item_id_ascending() -> None:
 
 
 # --- Dedupe ----------------------------------------------------------------
+def test_a_fact_precedes_text_of_the_same_score() -> None:
+    fact = _cand("b", LANE_FACTS, 1, kind="fact", financial_fact_id="f")
+    result = fuse({LANE_DENSE: [_cand("a", LANE_DENSE, 1)], LANE_FACTS: [fact]}, fused_top_k=1)
+    assert [c.item_id for c in result.candidates] == ["b"]
+
+
 def test_dedupe_survivor_is_best_rank() -> None:
     # Two distinct items on the SAME span; best (lowest) rank survives.
     span = "shared-span"
@@ -308,6 +314,35 @@ def test_budget_truncates_to_fused_top_k() -> None:
     # Fusion decision still lists the full fused set before truncation.
     fusion = [d for d in result.decisions if d.stage == "fusion"][0]
     assert len(fusion.item_ids) == 5
+
+
+def test_the_budget_keeps_what_the_context_would_choose_from_the_whole_list() -> None:
+    def rows(lane: str) -> list[LaneCandidate]:
+        return [
+            _cand(f"row{n:02}", lane, n, kind="table_row", table_id="t", table_row_index=n)
+            for n in range(1, 21)
+        ]
+
+    lanes = {
+        LANE_DENSE: [_cand("text", LANE_DENSE, 1)],
+        LANE_LEXICAL: rows(LANE_LEXICAL),
+        LANE_FACTS: [
+            _cand(f"fact{n}", LANE_FACTS, n, kind="fact", financial_fact_id=f"f{n}")
+            for n in range(1, 10)
+        ],
+        LANE_TABLES: rows(LANE_TABLES),
+    }
+    everything = fuse(lanes, fused_top_k=100)
+    ranks = {c.item_id: c.fused_rank for c in everything.candidates}
+    assert ranks["fact1"] > 20
+    for budget in range(1, 31):
+        result = fuse(lanes, fused_top_k=budget)
+        assert len(result.candidates) == min(budget, 30)
+        assert result.context_ids(budget) == everything.context_ids(budget)
+        # The trace still tells where fusion had put each candidate.
+        assert {c.item_id: c.fused_rank for c in result.candidates}.items() <= ranks.items()
+    assert fuse(lanes, fused_top_k=1).context_ids(1) == ["fact1"]
+    assert fuse(lanes, fused_top_k=5).context_ids(5)[:2] == ["fact1", "row01"]
 
 
 # --- Lane failure ----------------------------------------------------------
