@@ -160,19 +160,20 @@ def update_workspace(
     if not changes:
         raise api_error(400, "EMPTY_UPDATE", "At least one field is required.")
     expected_version = if_match.strip().strip('"')
-    if not expected_version.isdigit():
+    if not (expected_version.isascii() and expected_version.isdigit()):
         raise api_error(400, "BAD_PRECONDITION", "If-Match must be a version ETag.")
     # Column identifiers come from the pydantic model's fixed field set and
-    # are composed with psycopg.sql, never interpolated as text.
+    # are composed with psycopg.sql, never interpolated as text. The version is
+    # compared as text, so one too long for an integer is stale, not an error.
     statement = sql.SQL(
         "UPDATE workspaces SET {sets}, version = version + 1"
-        " WHERE id = %s AND version = %s RETURNING *"
+        " WHERE id = %s AND version::text = %s RETURNING *"
     ).format(
         sets=sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(col)) for col in changes)
     )
     with tenant_connection(ctx) as conn:
         row = conn.execute(
-            statement, (*changes.values(), workspace_id, int(expected_version))
+            statement, (*changes.values(), workspace_id, expected_version)
         ).fetchone()
         if row is None:
             exists = conn.execute(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import psycopg
 import pytest
@@ -353,3 +354,40 @@ def test_idempotency_key_length_follows_the_contract(
         json=_create_body(),
     )
     assert response.status_code == status, response.text
+
+
+@pytest.mark.parametrize(
+    ("etag", "status", "code"),
+    [
+        ('"' + "9" * 5000 + '"', 412, "PRECONDITION_FAILED"),
+        ('"99999999999999999999"', 412, "PRECONDITION_FAILED"),
+        ('"\u00b2"', 400, "BAD_PRECONDITION"),
+        ('"1\u00b2"', 400, "BAD_PRECONDITION"),
+        ('""', 400, "BAD_PRECONDITION"),
+    ],
+)
+def test_unusable_if_match_is_a_typed_precondition_error(
+    lenient_client: TestClient,
+    org_fixture: tuple[str, str],
+    etag: str,
+    status: int,
+    code: str,
+) -> None:
+    created = lenient_client.post(
+        "/v1/workspaces",
+        headers={**_headers(org_fixture), "Idempotency-Key": f"etag-{uuid.uuid4()}"},
+        json=_create_body(),
+    )
+    path = f"/v1/workspaces/{created.json()['id']}"
+
+    async def with_raw_etag(scope: Any, receive: Any, send: Any) -> None:
+        # TestClient re-encodes header values as UTF-8; a server passes bytes on.
+        scope["headers"] = [*scope["headers"], (b"if-match", etag.encode("latin-1"))]
+        await lenient_client.app(scope, receive, send)
+
+    response = TestClient(with_raw_etag, raise_server_exceptions=False).patch(
+        path, headers=_headers(org_fixture), json={"name": "changed"}
+    )
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["code"] == code
+    assert lenient_client.get(path, headers=_headers(org_fixture)).json() == created.json()
