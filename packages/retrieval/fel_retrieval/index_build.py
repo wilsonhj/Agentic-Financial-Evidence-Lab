@@ -7,7 +7,9 @@ service/worker role (fel_app is SELECT-only on these shared tables).
 
 Lifecycle honoured from ``db/migrations/0003_retrieval_core.sql``:
 ``draft -> building -> ready`` (published_at set, optionally is_active), with
-``building -> failed`` on a build error.
+``building -> failed`` on a permanent error. Transient provider failures,
+retryable database errors and texts rejected before any provider call leave the
+version in ``building``.
 
 Because the schema couples ``status='ready'`` with a non-null ``published_at``
 and forbids activating an already-``ready`` row, activation happens *at* the
@@ -19,14 +21,21 @@ partial single-active unique index never sees two active rows.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, suppress
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from fel_retrieval.embeddings import EmbeddingProvider, embed_drafts, format_halfvec
-from fel_retrieval.index_version import IndexVersionSpec
-from fel_retrieval.item_builder import build_items
+from fel_retrieval.config import CHUNKER_VERSION, config_hash
+from fel_retrieval.embeddings import (
+    EmbeddingInputError,
+    EmbeddingProvider,
+    embed_batches,
+    format_halfvec,
+)
+from fel_retrieval.index_version import IndexVersionSpec, index_version_id
+from fel_retrieval.item_builder import build_items, effective_chunker_config
 from fel_retrieval.models import BuildResult, RetrievalItemDraft
 
 
@@ -42,11 +51,21 @@ class DBConnection(Protocol):
     def transaction(self) -> AbstractContextManager[Any]: ...
 
 
+class BuildConnection(DBConnection, Protocol):
+    """A connection whose session, and so its advisory lock, the build may end."""
+
+    def close(self) -> None: ...
+
+
 _TERMINAL_PUBLISHED = ("ready", "superseded")
+
+# SQLSTATE classes for connection, rollback (deadlock), resource, lock and
+# cancellation errors. A rerun can succeed, unlike with invalid data.
+_RETRYABLE_SQLSTATE_CLASSES = frozenset({"08", "40", "53", "55", "57"})
 
 
 class IndexBuildError(RuntimeError):
-    """Raised when a build targets a terminal (failed) index version."""
+    """Raised when index pins or lifecycle state prevent a build or publish."""
 
 
 @dataclass(frozen=True)
@@ -91,12 +110,64 @@ _INSERT_EMBEDDING = """
 """
 
 
-def _current_status(conn: DBConnection, index_version_id: str) -> str | None:
+# A previous batch or document may already have embedded this text. Copy the
+# pinned halfvec inside Postgres, including to newly staged anchors, and return
+# only completed texts rather than materializing every vector on a resume.
+_REUSE_EMBEDDINGS = """
+    WITH known AS (
+        SELECT DISTINCT ON (e.content_sha256) e.content_sha256, i.content,
+            e.provider, e.model, e.dimensions, e.embedding
+        FROM retrieval_embeddings e
+        JOIN retrieval_items i ON i.id = e.retrieval_item_id
+        WHERE e.index_version_id = %s AND e.content_sha256 = ANY(%s)
+        ORDER BY e.content_sha256, e.retrieval_item_id
+    ), copied AS (
+        INSERT INTO retrieval_embeddings (
+            retrieval_item_id, index_version_id, provider, model, dimensions,
+            embedding, content_sha256
+        )
+        SELECT i.id, i.index_version_id, k.provider, k.model, k.dimensions,
+            k.embedding, i.content_sha256
+        FROM retrieval_items i
+        JOIN known k USING (content_sha256, content)
+        WHERE i.index_version_id = %s AND i.id = ANY(%s::uuid[])
+        ON CONFLICT (retrieval_item_id, provider, model, dimensions) DO NOTHING
+    )
+    SELECT content FROM known
+"""
+
+
+def _current_status(conn: DBConnection, spec: IndexVersionSpec) -> str | None:
+    """Lock the version and return its status, or None if its stored pins differ."""
     row = conn.execute(
-        "SELECT status FROM retrieval_index_versions WHERE id = %s",
-        (index_version_id,),
+        "SELECT status FROM retrieval_index_versions WHERE id = %s "
+        "AND chunker_version = %s AND chunker_config = %s::jsonb "
+        "AND corpus_version_id = %s AND config_hash = %s AND embedding_provider = %s "
+        "AND embedding_model = %s AND dimensions = %s AND distance = %s FOR UPDATE",
+        (
+            spec.id,
+            spec.chunker_version,
+            json.dumps(spec.chunker_config),
+            spec.corpus_version_id,
+            spec.config_hash,
+            spec.embedding_provider,
+            spec.embedding_model,
+            spec.dimensions,
+            spec.distance,
+        ),
     ).fetchone()
     return None if row is None else str(row[0])
+
+
+_WITHOUT_ITEMS = """
+    SELECT cvd.document_version_id
+    FROM retrieval_index_versions v
+    JOIN corpus_version_documents cvd ON cvd.corpus_version_id = v.corpus_version_id
+    WHERE v.id = %s AND NOT EXISTS (
+        SELECT FROM retrieval_items i
+        WHERE i.index_version_id = v.id AND i.document_version_id = cvd.document_version_id
+    )
+"""
 
 
 def _count_items(conn: DBConnection, index_version_id: str) -> int:
@@ -140,19 +211,7 @@ def _item_params(draft: RetrievalItemDraft) -> tuple[Any, ...]:
     )
 
 
-def build_index(
-    conn: DBConnection,
-    *,
-    spec: IndexVersionSpec,
-    corpus: Mapping[str, Any],
-    provider: EmbeddingProvider,
-) -> BuildOutcome:
-    """Insert (or resume) the version and stage items + embeddings.
-
-    Identical pinned inputs reuse the same row: a version already ``ready`` or
-    ``superseded`` returns untouched; a ``draft``/``building`` row is resumed
-    idempotently. Leaves the version in ``building`` for a later publish.
-    """
+def _start_build(conn: DBConnection, spec: IndexVersionSpec) -> BuildOutcome | None:
     conn.execute(
         _INSERT_VERSION,
         (
@@ -167,9 +226,9 @@ def build_index(
             spec.distance,
         ),
     )
-    status = _current_status(conn, spec.id)
-    if status is None:  # pragma: no cover - insert-or-conflict guarantees a row
-        raise IndexBuildError(f"index version {spec.id} vanished after insert")
+    status = _current_status(conn, spec)
+    if status is None:
+        raise IndexBuildError(f"index version {spec.id} does not match its stored pins")
 
     if status in _TERMINAL_PUBLISHED:
         return BuildOutcome(
@@ -193,44 +252,210 @@ def build_index(
             (spec.id,),
         )
 
+    return None
+
+
+def _stage_items(
+    conn: DBConnection, spec: IndexVersionSpec, corpus: Mapping[str, Any]
+) -> tuple[BuildResult, dict[str, list[RetrievalItemDraft]]]:
+    result = build_items(corpus, index_version_id=spec.id, chunker_config=spec.chunker_config)
+    pending: dict[str, list[RetrievalItemDraft]] = {}
+    for draft in result.items:
+        conn.execute(_INSERT_ITEM, _item_params(draft))
+        pending.setdefault(draft.content, []).append(draft)
+    completed = conn.execute(
+        _REUSE_EMBEDDINGS,
+        (spec.id, [d.content_sha256 for d in result.items], spec.id, [d.id for d in result.items]),
+    ).fetchall()
+    for (content,) in completed:
+        pending.pop(content, None)
+    return result, pending
+
+
+def _mark_failed(conn: DBConnection, index_version_id: str) -> None:
+    conn.execute(
+        "UPDATE retrieval_index_versions SET status = 'failed' "
+        "WHERE id = %s AND status = 'building'",
+        (index_version_id,),
+    )
+
+
+def _is_resumable(exc: Exception) -> bool:
+    """Whether a rerun could finish the version, so its paid vectors must be kept."""
+    return (
+        isinstance(exc, EmbeddingInputError)
+        or getattr(exc, "is_transient", False) is True
+        or str(getattr(exc, "sqlstate", None))[:2] in _RETRYABLE_SQLSTATE_CLASSES
+    )
+
+
+def _require_read_committed(conn: DBConnection) -> None:
+    """Reject a stale snapshot, which could miss another builder's staged items."""
+    isolation = conn.execute("SHOW transaction_isolation").fetchone()
+    if isolation is None or isolation[0] != "read committed":
+        raise IndexBuildError("index build and publish require READ COMMITTED isolation")
+
+
+@contextmanager
+def _sole_builder(conn: BuildConnection, index_version_id: str) -> Iterator[None]:
+    """Hold a session lock across provider calls, so no batch is paid for twice.
+
+    Each statement gets its own transaction: left open on a connection without
+    autocommit, one would turn the durable checkpoints into savepoints.
+    """
+    requested = False
     try:
-        result = build_items(
-            corpus,
-            index_version_id=spec.id,
-            chunker_config=spec.chunker_config,
-        )
-        for draft in result.items:
-            conn.execute(_INSERT_ITEM, _item_params(draft))
-        for draft, vector in embed_drafts(provider, result.items, dimensions=spec.dimensions):
-            conn.execute(
-                _INSERT_EMBEDDING,
-                (
-                    draft.id,
-                    spec.id,
-                    spec.embedding_provider,
-                    spec.embedding_model,
-                    spec.dimensions,
-                    format_halfvec(vector),
-                    draft.content_sha256,
-                ),
-            )
+        with conn.transaction():
+            _require_read_committed(conn)
+            # Session locks are reentrant. Exclude our own two-int key (objsubid 2)
+            # before asking Postgres to arbitrate between sessions.
+            requested = True
+            row = conn.execute(
+                "SELECT pg_try_advisory_lock(487, hashtext(%s)) WHERE NOT EXISTS ("
+                "SELECT FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() "
+                "AND classid = 487 AND objid = hashtext(%s)::oid AND objsubid = 2)",
+                (index_version_id, index_version_id),
+            ).fetchone()
+    except BaseException:
+        # A rollback keeps a session lock, so end the session if one may be held.
+        if requested:
+            conn.close()
+        raise
+    if row is None or row[0] is not True:
+        raise IndexBuildError(f"index version {index_version_id} has another builder running")
+    built = False
+    try:
+        yield
+        built = True
+    finally:
+        try:
+            with conn.transaction():
+                conn.execute("SELECT pg_advisory_unlock(487, hashtext(%s))", (index_version_id,))
+        except Exception:
+            # An aborted caller transaction cannot unlock, but ending the session does.
+            conn.close()
+            # Do not replace the error that stopped the build.
+            if built:
+                raise
+
+
+def _check_embedding_pins(provider: EmbeddingProvider, spec: IndexVersionSpec) -> None:
+    if (
+        spec.chunker_version != CHUNKER_VERSION
+        or spec.chunker_config["chunker_version"] != spec.chunker_version
+        or config_hash(spec.chunker_config) != spec.config_hash
+    ):
+        raise IndexBuildError("chunker configuration does not match index pins")
+    if spec.id != index_version_id(
+        corpus_version_id=spec.corpus_version_id,
+        config_hash=spec.config_hash,
+        provider=spec.embedding_provider,
+        model=spec.embedding_model,
+        dimensions=spec.dimensions,
+        distance=spec.distance,
+    ):
+        raise IndexBuildError("index ID does not match its pins")
+    # The legacy mock has no identity and supports arbitrary fixture names.
+    # Never let it stand in for an actual OpenAI embedding model.
+    identity = (getattr(provider, "provider", None), getattr(provider, "model", None))
+    pinned = (spec.embedding_provider, spec.embedding_model)
+    requires_identity = spec.embedding_provider == "openai" and spec.embedding_model.startswith(
+        "text-embedding-"
+    )
+    if provider.dimensions != spec.dimensions or (
+        (requires_identity or identity != (None, None)) and identity != pinned
+    ):
+        raise IndexBuildError("embedding provider, model or dimensions do not match index pins")
+
+
+def build_index(
+    conn: BuildConnection,
+    *,
+    spec: IndexVersionSpec,
+    corpus: Mapping[str, Any],
+    provider: EmbeddingProvider,
+) -> BuildOutcome:
+    """Stage one document. Published pins are immutable; building pins resume.
+
+    Use an idle connection for durable checkpoints. An existing transaction
+    remains caller-owned, with each checkpoint nested as a savepoint. A second
+    builder of the same version is refused while the first one runs.
+    """
+    # The frozen spec still contains mutable dictionaries and lists.
+    spec = replace(spec, chunker_config=deepcopy(effective_chunker_config(spec.chunker_config)))
+    _check_embedding_pins(provider, spec)
+    with _sole_builder(conn, spec.id):
+        return _build_document(conn, spec, corpus, provider)
+
+
+def _build_document(
+    conn: DBConnection,
+    spec: IndexVersionSpec,
+    corpus: Mapping[str, Any],
+    provider: EmbeddingProvider,
+) -> BuildOutcome:
+    # Don't expose an empty, publishable version while staging. A savepoint
+    # lets even a failed SQL insert leave a durable failed version.
+    staging_error = None
+    try:
+        with conn.transaction():
+            previous = _start_build(conn, spec)
+            if previous is not None:
+                return previous
+            try:
+                with conn.transaction():
+                    result, pending = _stage_items(conn, spec, corpus)
+            except Exception as exc:
+                if _is_resumable(exc):
+                    raise
+                staging_error = exc
+                _mark_failed(conn, spec.id)
     except Exception:
-        conn.execute(
-            "UPDATE retrieval_index_versions SET status = 'failed' "
-            "WHERE id = %s AND status = 'building'",
-            (spec.id,),
-        )
+        # A failure to mark the version must not replace the staging error.
+        if staging_error is None:
+            raise
+    if staging_error is not None:
+        raise staging_error
+
+    try:
+        for batch in embed_batches(provider, pending, dimensions=spec.dimensions):
+            with conn.transaction():
+                for text, vector in batch.items():
+                    literal = format_halfvec(vector)
+                    for draft in pending[text]:
+                        conn.execute(
+                            _INSERT_EMBEDDING,
+                            (
+                                draft.id,
+                                spec.id,
+                                spec.embedding_provider,
+                                spec.embedding_model,
+                                spec.dimensions,
+                                literal,
+                                draft.content_sha256,
+                            ),
+                        )
+    except Exception as exc:
+        # Failing the version would discard vectors already paid for. Items left
+        # staged without embeddings keep it unpublishable.
+        if _is_resumable(exc):
+            raise
+        # Without a usable connection the version stays `building`. The error
+        # that stopped the build, with any billing usage, still has to surface.
+        with suppress(Exception), conn.transaction():
+            _mark_failed(conn, spec.id)
         raise
 
-    return BuildOutcome(
-        index_version_id=spec.id,
-        status="building",
-        reused=False,
-        item_count=_count_items(conn, spec.id),
-        embedding_count=_count_embeddings(conn, spec.id),
-        rejection_count=len(result.rejections),
-        build_result=result,
-    )
+    with conn.transaction():
+        return BuildOutcome(
+            index_version_id=spec.id,
+            status="building",
+            reused=False,
+            item_count=_count_items(conn, spec.id),
+            embedding_count=_count_embeddings(conn, spec.id),
+            rejection_count=len(result.rejections),
+            build_result=result,
+        )
 
 
 def publish_index_version(
@@ -238,28 +463,45 @@ def publish_index_version(
     index_version_id: str,
     *,
     activate: bool = True,
+    without_items: Collection[str] = (),
 ) -> None:
     """Atomically ready (and optionally activate) a ``building`` version.
+
+    Every document version of the corpus must have items. To publish without the
+    evidence of some of them, name their ids in ``without_items``.
 
     When activating, the current active version is superseded first, inside the
     same transaction, so the single-active partial unique index is never
     violated. Any failure rolls the whole flip back — no partial activation.
     """
     with conn.transaction():
+        _require_read_committed(conn)
+        # Lock before checking completeness: the item/embedding triggers take
+        # FOR SHARE on this same row. Keyword-only indexes never drive REST.
+        target = conn.execute(
+            "SELECT status, embedding_provider, embedding_model "
+            "FROM retrieval_index_versions WHERE id = %s FOR UPDATE",
+            (index_version_id,),
+        ).fetchone()
+        if target is None or target[0] != "building":
+            raise IndexBuildError(
+                f"index version {index_version_id} is unavailable or not in 'building' status."
+            )
+        if target[1:] == ("none", "none"):
+            if activate:
+                raise IndexBuildError("Publish keyword indexes with activate=False.")
+        elif _count_items(conn, index_version_id) != _count_embeddings(conn, index_version_id):
+            raise IndexBuildError(f"index version {index_version_id} has missing embeddings")
+        # Counts cannot show a document whose staging was rolled back or refused.
+        empty = {
+            str(id_) for (id_,) in conn.execute(_WITHOUT_ITEMS, (index_version_id,)).fetchall()
+        }
+        if missing := sorted(empty.difference(without_items)):
+            raise IndexBuildError(
+                f"index version {index_version_id} has no items for document versions "
+                + ", ".join(missing)
+            )
         if activate:
-            # The global active row drives REST embedding-provider resolution.
-            # Lock the new target before superseding the active row. Under READ COMMITTED a
-            # missing row could otherwise appear as a keyword build on the next statement.
-            target = conn.execute(
-                "SELECT status FROM retrieval_index_versions WHERE id = %s "
-                "AND (embedding_provider, embedding_model) <> ('none', 'none') FOR UPDATE",
-                (index_version_id,),
-            ).fetchone()
-            if target is None or target[0] != "building":
-                raise IndexBuildError(
-                    f"index version {index_version_id} is unavailable or not in 'building' status. "
-                    "Publish keyword indexes with activate=False."
-                )
             conn.execute(
                 "UPDATE retrieval_index_versions "
                 "SET is_active = false, status = 'superseded' "
@@ -287,6 +529,7 @@ def hnsw_search(
 ) -> list[str]:
     """Approximate top-k item ids via the cosine HNSW index (``<=>``)."""
     conn.execute("SET hnsw.ef_search = 100")
+    conn.execute("SET hnsw.iterative_scan = relaxed_order")  # filtered query (ADR-0006)
     rows = conn.execute(
         "SELECT retrieval_item_id FROM retrieval_embeddings "
         "WHERE index_version_id = %s "
@@ -297,17 +540,18 @@ def hnsw_search(
 
 
 def build_and_publish(
-    conn: DBConnection,
+    conn: BuildConnection,
     *,
     spec: IndexVersionSpec,
     corpus: Mapping[str, Any],
     provider: EmbeddingProvider,
     activate: bool = True,
+    without_items: Collection[str] = (),
 ) -> BuildOutcome:
     """Convenience: build then publish, unless the version was already ready."""
     outcome = build_index(conn, spec=spec, corpus=corpus, provider=provider)
     if outcome.status == "building":
-        publish_index_version(conn, spec.id, activate=activate)
+        publish_index_version(conn, spec.id, activate=activate, without_items=without_items)
         return BuildOutcome(
             index_version_id=outcome.index_version_id,
             status="ready",

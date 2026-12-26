@@ -64,6 +64,10 @@ class FakeConn:
     def execute(self, query: str, params: Any = None) -> FakeCursor:
         self.calls.append((query, params))
         stripped = " ".join(query.split())
+        if stripped.startswith("SELECT pg_try_advisory_lock"):
+            return FakeCursor((True,), 1)
+        if stripped == "SHOW transaction_isolation":
+            return FakeCursor(("read committed",), 1)
         if stripped.startswith("SELECT status"):
             return FakeCursor((self._status,), 1)
         if stripped.startswith("SELECT count"):
