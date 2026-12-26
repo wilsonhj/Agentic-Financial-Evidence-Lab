@@ -249,9 +249,8 @@ class _OpenElement:
     start: int
     left_out: bool
     """A browser shows nothing of it."""
-    own_visibility: str | None
-    visibility: str
-    """Its own or the inherited CSS visibility: visible, hidden or collapse."""
+    visibility: str | None
+    """The CSS visibility that it sets: visible, hidden, collapse or none."""
 
 
 def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None]:
@@ -317,6 +316,7 @@ class _FilingHTMLParser(HTMLParser):
         self._open_at: defaultdict[str, list[int]] = defaultdict(list)  # tag -> indexes in _open
         self._blocks_at: list[int] = []  # Indexes in _open of the _BLOCKS.
         self._bounds_at: list[int] = []  # The same without <address>, <div> and <p>.
+        self._visibility_at: list[int] = []  # Those that set a visibility.
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         # iXBRL header (hidden resources) state.
@@ -394,16 +394,18 @@ class _FilingHTMLParser(HTMLParser):
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS and tag not in ("html", "body"):
             left_out, own = _hiding(tag, attrs)
-            visibility = own or self._visibility()
             # A collapsed row takes its cells with it, whatever they set.
-            left_out |= visibility == "collapse" and tag in ("tr", *_ROW_GROUPS)
+            if tag in ("tr", *_ROW_GROUPS):
+                left_out |= (own or self._visibility()) == "collapse"
             index = len(self._open)
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
                 self._blocks_at.append(index)
                 if tag not in ("address", "div", "p"):
                     self._bounds_at.append(index)
-            self._open.append(_OpenElement(tag, self._pos, left_out, own, visibility))
+            if own is not None:
+                self._visibility_at.append(index)
+            self._open.append(_OpenElement(tag, self._pos, left_out, own))
             self._track_visibility()
 
     def _innermost(self, tag: str) -> int:
@@ -439,19 +441,14 @@ class _FilingHTMLParser(HTMLParser):
         """End one element while the blocks inside it stay open."""
         self._open_at[self._open[index].tag].pop()
         self._open_at[""].append(index)
-        inherited = self._open[index - 1].visibility if index else "visible"
-        self._open[index] = _OpenElement("", self._pos, False, None, inherited)
-        for element in self._open[index + 1 :]:
-            if element.own_visibility is not None:
-                break
-            element.visibility = inherited
+        self._open[index] = _OpenElement("", self._pos, False, None)
         self._track_visibility()
 
     def _close_from(self, index: int) -> None:
         while len(self._open) > index:
             element = self._open.pop()
             self._open_at[element.tag].pop()
-            for indexes in (self._blocks_at, self._bounds_at):
+            for indexes in (self._blocks_at, self._bounds_at, self._visibility_at):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
             self._record_hidden(element)
@@ -460,11 +457,17 @@ class _FilingHTMLParser(HTMLParser):
     def _record_hidden(self, element: _OpenElement) -> None:
         if element.left_out:
             self._hidden_ranges.append((element.start, self._pos))
-        elif element.own_visibility is not None and self._invisible_from is not None:
+        elif element.visibility is not None and self._invisible_from is not None:
             self._hidden_ranges.append((max(element.start, self._invisible_from), self._pos))
 
     def _visibility(self) -> str:
-        return self._open[-1].visibility if self._open else "visible"
+        """The visibility of text here, from the innermost open element that sets one."""
+        while self._visibility_at:
+            visibility = self._open[self._visibility_at[-1]].visibility
+            if visibility is not None:
+                return visibility
+            self._visibility_at.pop()  # That element ended early.
+        return "visible"
 
     def _track_visibility(self) -> None:
         """Start or end a hidden range where the text turns invisible or visible."""
