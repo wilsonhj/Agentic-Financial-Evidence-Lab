@@ -76,6 +76,14 @@ def indexed(pg_conn: Any, evidence_helpers: Any, seed_document: Any) -> Any:
     return service, store, listed, spec.id
 
 
+def _corpus_documents(conn: Any, corpus: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT document_version_id FROM corpus_version_documents WHERE corpus_version_id = %s",
+        (corpus,),
+    ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
 def test_no_provider_keyword_build_search_and_pinned_replay(
     indexed: Any, pg_conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -87,7 +95,7 @@ def test_no_provider_keyword_build_search_and_pinned_replay(
         pytest.fail("public search or index build attempted a provider or dense lane")
 
     monkeypatch.setattr(MockEmbeddingProvider, "__init__", forbidden)
-    monkeypatch.setattr(index_build, "embed_drafts", forbidden)
+    monkeypatch.setattr(index_build, "embed_batches", forbidden)
     monkeypatch.setattr(lanes, "dense_lane", forbidden)
     request = i.ContextRequest(LATER, PUBLIC, corpus_version_id=corpus, require_index=True)
     assert service.resolve_context(request).index_version_id == dense
@@ -204,7 +212,14 @@ def test_a_quarantined_version_of_a_visible_filing_cannot_affect_search(
     )
     provider = MockEmbeddingProvider(512)
     index_build.build_index(pg_conn, spec=spec, corpus=view, provider=provider)
-    build_and_publish(pg_conn, spec=spec, corpus=listed.corpus, provider=provider)
+    indexed_versions = {other.document_version_id, listed.document_version_id}
+    build_and_publish(
+        pg_conn,
+        spec=spec,
+        corpus=listed.corpus,
+        provider=provider,
+        without_items=_corpus_documents(pg_conn, corpus) - indexed_versions,
+    )
     pg_conn.execute(
         "UPDATE document_versions SET status = 'quarantined' WHERE id = %s",
         (other.document_version_id,),
@@ -219,6 +234,25 @@ def test_a_quarantined_version_of_a_visible_filing_cannot_affect_search(
     assert len(hits) == 4 and versions == {listed.document_version_id}
     lexical = [c.lane_rank for hit in hits for c in hit.lanes if c.lane == "lexical"]
     assert sorted(lexical) == [1, 2, 3, 4]
+
+
+def test_keyword_build_names_an_eligible_document_without_items(indexed: Any, pg_conn: Any) -> None:
+    _, store, listed, _ = indexed
+    corpus, version = listed.corpus_version_id, str(uuid.uuid4())
+    # A parsed version of a visible filing that recorded no evidence.
+    pg_conn.execute(
+        "INSERT INTO document_versions (id, document_id, parser_version, normalizer_version, "
+        "canonical_text_key) SELECT %s, document_id, 'p/0', normalizer_version, "
+        "canonical_text_key FROM document_versions WHERE id = %s",
+        (version, listed.document_version_id),
+    )
+    pg_conn.execute("INSERT INTO corpus_version_documents VALUES (%s, %s)", (corpus, version))
+    with pytest.raises(index_build.IndexBuildError, match=f"no items.*{version}"):
+        build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+    built = build_keyword_index(
+        pg_conn, corpus_version_id=corpus, store=store, without_items=[version]
+    )
+    assert built.status == "ready" and not built.reused
 
 
 def test_ingested_cell_arrays_cannot_be_guessed_into_table_citations(

@@ -8,7 +8,7 @@ No public tool calls this function or holds the privileges needed to run it.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -137,8 +137,13 @@ def build_keyword_index(
     corpus_version_id: str,
     store: CanonicalTextStore,
     chunker_config: Mapping[str, Any] | None = None,
+    without_items: Collection[str] = (),
 ) -> BuildOutcome:
-    """Publish all eligible documents atomically, leaving the active REST index alone."""
+    """Publish all eligible documents atomically, leaving the active REST index alone.
+
+    An eligible document that yields no items stops the build unless its version
+    id is in ``without_items``.
+    """
     spec = make_index_version_spec(
         corpus_version_id=corpus_version_id,
         embedding_provider="none",
@@ -185,7 +190,8 @@ def build_keyword_index(
             )
         rejected = 0
         params = {"corpus": corpus_version_id, "as_of": datetime.max.replace(tzinfo=UTC)}
-        for doc in conn.execute(_DOCUMENTS, params).fetchall():
+        documents = conn.execute(_DOCUMENTS, params).fetchall()
+        for doc in documents:
             result = build_items(
                 _document(conn, doc, store),
                 index_version_id=spec.id,
@@ -201,5 +207,14 @@ def build_keyword_index(
             for draft in result.items:
                 conn.execute(_INSERT_ITEM, _item_params(draft))
             rejected += len(result.rejections)
-        publish_index_version(conn, spec.id, activate=False)
+        # Ineligible documents are left out on purpose: public reads never show them.
+        members = conn.execute(
+            "SELECT document_version_id FROM corpus_version_documents "
+            "WHERE corpus_version_id = %s",
+            (corpus_version_id,),
+        ).fetchall()
+        ineligible = {str(id_) for (id_,) in members} - {str(doc[2]) for doc in documents}
+        publish_index_version(
+            conn, spec.id, activate=False, without_items=ineligible.union(without_items)
+        )
         return BuildOutcome(spec.id, "ready", False, _count_items(conn, spec.id), 0, rejected, None)
