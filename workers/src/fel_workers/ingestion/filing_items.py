@@ -23,11 +23,12 @@ MAX_HEADING_CHARS: Final = 300
 # (item number, start of the title, rest of the title), in the order of the
 # form. Text is compared without case, spaces and punctuation, because inline
 # markup can split a word ("Ris k Factors") and filers vary the punctuation.
-_MANAGEMENT: Final = ("managements?discussionandanalysis", r"\w*operations?")
+_MANAGEMENT: Final = ("managements?discussionandanalysis", r"(?:of\w{0,40}operations?)?")
 _MARKET_RISK: Final = (
     "(?:quantitativeandqualitative|qualitativeandquantitative)disclosures?",
-    r"\w*risks?",
+    r"(?:about|of|on)\w{0,20}risks?",
 )
+_SUPPLEMENTARY: Final = "(?:andsupplementary(?:financial)?(?:data|information|schedules?))?"
 _RESERVED: Final = "(?:removedand)?reserved"
 _Outline = tuple[tuple[str, str, str], ...]
 _TEN_K: Final[_Outline] = (
@@ -38,12 +39,12 @@ _TEN_K: Final[_Outline] = (
     ("2", "(?:descriptionof)?propert(?:y|ies)", ""),
     ("3", "legalproceedings", ""),
     ("4", f"(?:minesafetydisclosures?|submissionofmatters|{_RESERVED})", r"(?:\w*holders)?"),
-    ("4a", r"(?:information\w{0,20})?executiveofficers", r"(?:of\w*)?"),
+    ("4a", r"(?:information\w{0,20})?executiveofficers", r"(?:ofthe(?:registrant|company))?"),
     ("5", "marketfor", r"\w*securities"),
     ("6", f"(?:selected(?:consolidated)?financialdata|{_RESERVED})", ""),
     ("7", *_MANAGEMENT),
     ("7a", *_MARKET_RISK),
-    ("8", "(?:consolidated)?financialstatements", r"(?:andsupplementary\w*)?"),
+    ("8", "(?:consolidated)?financialstatements", _SUPPLEMENTARY),
     ("9", "changesinanddisagreements", r"\w*disclosures?"),
     ("9a", "controlsandprocedures", ""),
     ("9b", "otherinformation", ""),
@@ -61,7 +62,7 @@ _TEN_Q: Final[_Outline] = (
     (
         "1",
         "(?:unaudited)?(?:interim)?(?:condensed)?(?:consolidated)?(?:interim)?financialstatements",
-        r"(?:andsupplementary\w*|unaudited)?",
+        f"(?:{_SUPPLEMENTARY}|unaudited)",
     ),
     ("2", *_MANAGEMENT),
     ("3", *_MARKET_RISK),
@@ -156,7 +157,8 @@ def find_item_headings(text: str, blocks: Sequence[tuple[int, int]]) -> list[int
     contents: list[tuple[int, str]] = []
     for start, end in blocks:
         content = _squash(re.sub(r"\([^)]*\)", "", text[start:end]))
-        if "item" in content:
+        # Prose names an item in other ways ("Item 8, ..." or "Item 8 of ...").
+        if "item" in content and _ITEM_LINE.match(text[start:end]):
             contents.append((start, content))
     if not contents:
         return []

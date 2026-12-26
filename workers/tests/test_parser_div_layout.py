@@ -396,6 +396,15 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("display:none;/* SEC filing override */display:block", False),
         ("/* display:none */", False),
         ("--marker:';display:none'", False),
+        ("display:none;display:bogus", True),
+        ("display:none;display:", True),
+        ("display:none;display:bl ock", True),
+        ("display:none;display:in/**/line", True),
+        ("visibility:hidden;visibility:bogus", True),
+        ("visibility:hidden;visibility:inherit", False),
+        ("display:'none'", False),
+        ("display:none!important;display:block", True),
+        ("display:none;display:block ! important", False),
     ],
 )
 def test_css_comments_and_strings_do_not_change_what_a_style_hides(
@@ -546,6 +555,21 @@ def test_item_references_and_sub_items_do_not_disturb_the_outline() -> None:
 def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> None:
     html = _filing(TEN_Q).replace(_div(TEN_Q[3]), extra + _div(TEN_Q[3]))
     assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
+
+
+@pytest.mark.parametrize(
+    ("following", "reference"),
+    [
+        (6, "Item 8, “Financial Statements and Supplementary Data,” Note 5 describes our hedges."),
+        (6, "Item 8. “Financial Statements and Supplementary Data” describes our hedges in it."),
+        (5, "Item 7, “Management’s Discussion and Analysis,” explains how rates hit operations."),
+        (5, "Item 7. “Management’s Discussion and Analysis” explains how rates hit our operations"),
+    ],
+)
+def test_a_sentence_about_the_next_item_is_not_its_heading(following: int, reference: str) -> None:
+    heading = _div(TEN_K[following])
+    html = _filing(TEN_K).replace(heading, _div(reference) + _div(BODY) + heading)
+    assert _headings(_parse(html)) in ([ROOT_HEADING, *TEN_K], [ROOT_HEADING])
 
 
 def test_a_visible_item_line_after_hidden_text_still_needs_a_section() -> None:

@@ -109,6 +109,16 @@ _ENDS_TABLE_PART = {
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
+# A browser ignores a declaration with any other value and keeps an earlier one.
+_CSS_VALUES = {
+    "display": frozenset(
+        "none block contents flex flow-root grid inline inline-block inline-flex inline-grid"
+        " inline-table list-item table table-caption table-cell table-column table-column-group"
+        " table-footer-group table-header-group table-row table-row-group"
+        " inherit initial revert unset".split()
+    ),
+    "visibility": frozenset("visible hidden collapse inherit initial revert unset".split()),
+}
 # Neither can hold a declaration, and a "/*" inside a string opens no comment.
 _CSS_STRING_OR_COMMENT = re.compile(r"""'[^']*'|"[^"]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
 ROOT_HEADING = "(document)"
@@ -267,15 +277,24 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
     if tag in _UNSEEN_TAGS or "hidden" in attrs:
         return True, None
     style: dict[str, str] = {}
-    css = _CSS_STRING_OR_COMMENT.sub("", attrs.get("style") or "")
-    for declaration in "".join(css.lower().split()).split(";"):
+    important: set[str] = set()
+    css = _CSS_STRING_OR_COMMENT.sub(" ", attrs.get("style") or "").lower()
+    for declaration in css.split(";"):
         name, _, value = declaration.partition(":")
-        if value.endswith("!important") or not style.get(name, "").endswith("!important"):
+        value, mark, priority = value.partition("!")
+        name, value = name.strip(), value.strip()
+        if value not in _CSS_VALUES.get(name, ()) or priority.strip() != (
+            "important" if mark else ""
+        ):
+            continue
+        if mark or name not in important:
             style[name] = value
-    visibility = style.get("visibility", "").removesuffix("!important")
+        if mark:
+            important.add(name)
+    visibility = style.get("visibility")
     visibility = "visible" if visibility == "initial" else visibility
     return (
-        style.get("display", "").startswith("none"),
+        style.get("display") == "none",
         visibility if visibility in ("visible", "hidden", "collapse") else None,
     )
 
