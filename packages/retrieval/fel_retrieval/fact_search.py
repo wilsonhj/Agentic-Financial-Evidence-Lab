@@ -15,7 +15,7 @@ _DATE = re.compile(
 )
 _YEAR = re.compile(r"\b(?:fy)?((?:19|20)\d{2})\b", re.IGNORECASE)
 _FY = re.compile(r"\bfy\s*['’‐‑–-]?\d{4}\b", re.IGNORECASE)
-_FISCAL = re.compile(r"\bfiscal\b", re.IGNORECASE)
+_FISCAL_YEAR = re.compile(r"\bfiscal(?:\s+year)?\s+\d{4}\b", re.IGNORECASE)
 _QUARTER = re.compile(r"\b(?:quarter(?:ly)?|q[1-4]|(?:three|3) months)\b", re.IGNORECASE)
 _ANNUAL = re.compile(r"\b(?:annual|year ended|fiscal year)\b", re.IGNORECASE)
 
@@ -57,9 +57,10 @@ def fact_inputs(text: str) -> tuple[list[Any], list[str], list[Any]] | None:
     if dates:
         matches.append(end + " = ANY(%s::date[])")
         params.append(dates)
-    if years and not fy and not _FISCAL.search(text):
-        # Years inside dates can boost ranking but must not widen exact matches.
-        calendar_years = [int(y) for y in _YEAR.findall(undated_text)]
+    if years:
+        # Remove only the fiscal labels, not other calendar years in the comparison.
+        calendar_text = _FISCAL_YEAR.sub(" ", _FY.sub(" ", undated_text))
+        calendar_years = [int(y) for y in _YEAR.findall(calendar_text)]
         if calendar_years:
             if not matches:
                 matches.append(end + " IS NULL")

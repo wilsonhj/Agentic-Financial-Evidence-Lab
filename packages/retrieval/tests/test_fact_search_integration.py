@@ -205,6 +205,11 @@ def test_comparison_keeps_each_interval_paired(
             {"2024", "1,009", "3,120", "4,210"},
         ),
         ("Goodwill for 2024-08-01/2024-10-31 vs 2023", {"4,210", "2024"}),
+        (
+            "Compare goodwill in calendar year 2023 with the fiscal year ended October 31, 2024",
+            {"2024", "1,009", "3,120", "4,210"},
+        ),
+        ("Goodwill for 2024-08-01/2024-10-31 vs fiscal year 2023", {"4,210"}),
         ("Goodwill for 2024-08-01/2024-10-31 vs FY-2023", {"4,210"}),
     ],
 )
