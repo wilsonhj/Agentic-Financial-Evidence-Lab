@@ -400,6 +400,15 @@ def test_css_comments_and_strings_do_not_change_what_a_style_hides(
     assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
 
 
+@pytest.mark.parametrize(
+    ("display", "hidden"),
+    [("block", False), ("inline !important", False), ("none", True), ("bogus", True), ("", True)],
+)
+def test_an_inline_display_overrides_the_hidden_attribute(display: str, hidden: bool) -> None:
+    html = f'<p hidden style="display:{display}">Net revenue grew.</p><p>Seen.</p>'
+    assert _texts(_parse(html)) == (["Seen."] if hidden else ["Net revenue grew.", "Seen."])
+
+
 def test_a_hidden_fact_is_kept_but_its_paragraph_is_not_a_passage() -> None:
     parsed = _parse(_IX_HEADER + f"<div hidden>Assets were {_FACT.format('7')}.</div><p>Seen.</p>")
     assert [fact.raw_text for fact in parsed.facts] == ["7"]

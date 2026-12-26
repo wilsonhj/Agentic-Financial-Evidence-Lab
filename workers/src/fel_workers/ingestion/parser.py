@@ -11,7 +11,8 @@ Stdlib-only (``html.parser``); no new root dependency. Produces:
   character offsets into the canonical text, and a sha256 text hash. Prose
   outside tables gets one span per ``<p>`` or, in filings laid out with
   ``<div>``, one per run of text between block boundaries (issue #478).
-  Text that the filing hides from its reader is never a passage;
+  Text that the filing hides from its reader with an attribute or an inline
+  style is never a passage. The rules of a ``<style>`` element are not read;
 - extracted tables (caption, header row, body rows) with nested-table
   support — both the outer and inner tables are emitted, outer rows intact;
 - raw inline-XBRL facts (nesting supported via a fact stack) with their
@@ -106,6 +107,12 @@ _ENDS_TABLE_PART = {
 }
 # The end tag of one of these takes effect even while a block inside it is open.
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
+# A value of these overrides the hidden attribute.
+_SHOWN = frozenset(
+    "block contents flex flow-root grid inline inline-block inline-flex inline-grid inline-table"
+    " list-item table table-caption table-cell table-footer-group table-header-group table-row"
+    " table-row-group".split()
+)
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 # Neither can hold a declaration, and a "/*" inside a string opens no comment.
@@ -261,7 +268,7 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
     Nothing inside an element that is left out can be seen, but a descendant
     of an invisible one can make itself visible again.
     """
-    if tag in _UNSEEN_TAGS or "hidden" in attrs:
+    if tag in _UNSEEN_TAGS:
         return True, None
     style: dict[str, str] = {}
     css = _CSS_STRING_OR_COMMENT.sub("", attrs.get("style") or "")
@@ -271,8 +278,9 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
             style[name] = value
     visibility = style.get("visibility", "").removesuffix("!important")
     visibility = "visible" if visibility == "initial" else visibility
+    display = style.get("display", "").removesuffix("!important")
     return (
-        style.get("display", "").startswith("none"),
+        display.startswith("none") or ("hidden" in attrs and display not in _SHOWN),
         visibility if visibility in ("visible", "hidden", "collapse") else None,
     )
 
