@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
-_MAX_YEAR = 2099
+_MIN_YEAR, _MAX_YEAR = 1900, 2099
 
 # The parser first makes every run of white space one space. Patterns must match
 # single spaces: two adjacent repetitions of one character backtrack for seconds.
@@ -212,7 +212,7 @@ def fact_inputs(text: str) -> FactInputs | None:
     for start, end in ranges:
         length = (end - start).days + 1
         if length > 380:
-            years.extend(range(start.year, end.year + 1))
+            years.extend(range(max(start.year, _MIN_YEAR), min(end.year, _MAX_YEAR) + 1))
         if change or (length <= 380 and (start + timedelta(days=1)).day == 1):
             periods += [start.isoformat(), end.isoformat()]
             apart.append(length if length <= 380 else 365)

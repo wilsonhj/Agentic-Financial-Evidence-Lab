@@ -161,6 +161,14 @@ _PIECES = [
 _ENDS = ["", "202X", "2023 to FY 202X", " January 1, 2024", " months", "!"]
 
 
+def test_a_range_over_millennia_names_only_years_that_a_filing_can_have() -> None:
+    # Every fact is compared with every quarter, so the list must stay short.
+    inputs = fact_inputs("revenue Q1 Q2 Q3 Q4 from 0001-01-01 to 9999-12-31")
+    assert inputs is not None
+    assert (inputs.years[0], inputs.years[-1]) == (1900, 2099)
+    assert len(inputs.quarters) == 800
+
+
 def test_the_longest_question_is_parsed_in_bounded_time() -> None:
     gap = " " * 1988
     slowest, slowest_question = 0.0, ""
