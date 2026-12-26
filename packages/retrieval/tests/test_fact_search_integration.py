@@ -351,6 +351,8 @@ def test_ordinary_questions_rank_the_requested_facts_first(pg_conn: Any) -> None
         "Revenue 2022-2024": [f"revenue {y}" for y in (2024, 2023, 2022)],
         "Revenue since 2023": [f"revenue {y}" for y in (2025, 2024, 2023)],
         "Goodwill as of December 31, 2024 and 2023": ["goodwill 2024", "goodwill 2023"],
+        "As of December 31, 2024, what was goodwill?": ["goodwill 2024"],
+        "As of December 31, 2024, 2023 revenue?": ["revenue 2023"],
         "Compare goodwill at December 31, 2024 with 2022": ["goodwill 2024", "goodwill 2022"],
         "What revenue did the 10-K filed February 15, 2025 report?": ["revenue 2024"],
         "Cost of revenue in 2024": ["cost 2024"],

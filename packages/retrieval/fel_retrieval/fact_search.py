@@ -100,6 +100,7 @@ def fact_inputs(text: str) -> FactInputs | None:
         text = pattern.sub(replacement, text)
 
     periods: list[str] = []
+    introductory_date = None
     filed: list[str] = []
     years: list[int] = []
     try:
@@ -115,14 +116,14 @@ def fact_inputs(text: str) -> FactInputs | None:
                 key = first.isoformat()
             prefix = text[: found.start()]
             filing = _FILED.search(prefix)
-            # An introductory cutoff is not a balance date. A trailing year
-            # belongs to the question ("As of DATE, 2024 revenue?"), not DATE.
-            cutoff = re.fullmatch(r"\s*as\s+of\s+", prefix, re.I) and text[
-                found.start(6) :
-            ].lstrip().startswith(",")
-            if filing or cutoff:
+            # "As of DATE, ..." may name a balance date or supply context
+            # for a different requested period. Prefer the latter if present.
+            intro = re.fullmatch(r"\s*as\s+of\s+", prefix, re.I)
+            if filing or (intro and text[found.start(6) :].lstrip().startswith(",")):
                 if filing:
                     filed.append(key)
+                else:
+                    introductory_date = key
                 years.extend(int(other) for other in re.findall(r"\d{4}", more))
                 continue
             # A specific period must not also boost every other fact from
@@ -164,6 +165,9 @@ def fact_inputs(text: str) -> FactInputs | None:
         days = [91]
     elif not days and (_ANNUAL.search(rest) or _FISCAL.search(rest) or (years and not periods)):
         days = [365]  # a year on its own asks for the whole year
+
+    if introductory_date and not periods and not years:
+        periods.append(introductory_date)
 
     words = _NOT_METRIC.sub(" ", rest)
     # Also accept a pasted XBRL name; keep "iPhone" whole as well.
