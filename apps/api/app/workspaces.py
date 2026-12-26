@@ -3,35 +3,36 @@ Idempotency-Key replay, ETag optimistic concurrency, and audit events."""
 
 from __future__ import annotations
 
-import json
 import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from psycopg import sql
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import Field
 
 from app.auth import TenantContext
 from app.db import tenant_connection
 from app.dependencies import get_tenant_context
 from app.errors import api_error
+from app.extraction import receipts
 from app.observability import record_audit_event
 from app.pagination import Order, page_headers, read_page, scope
+from app.request_types import RequestBody, UtcInstant
 
 router = APIRouter(prefix="/v1/workspaces", tags=["workspaces"])
 
 
-class WorkspaceCreate(BaseModel):
+class WorkspaceCreate(RequestBody):
     name: str = Field(min_length=1)
     entity_id: uuid.UUID
     base_currency: str = Field(pattern="^[A-Z]{3}$")
     fiscal_calendar: str
-    as_of: AwareDatetime
+    as_of: UtcInstant
 
 
-class WorkspaceUpdate(BaseModel):
+class WorkspaceUpdate(RequestBody):
     name: str | None = Field(default=None, min_length=1)
-    as_of: AwareDatetime | None = None
+    as_of: UtcInstant | None = None
     active_scenario_id: uuid.UUID | None = None
 
 
@@ -58,21 +59,20 @@ def create_workspace(
     request: Request,
     response: Response,
     ctx: Annotated[TenantContext, Depends(get_tenant_context)],
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)],
 ) -> dict[str, Any]:
     if ctx.role not in ("owner", "editor"):
         raise api_error(403, "FORBIDDEN", "Role may not create workspaces.")
+    endpoint = "POST /v1/workspaces"
+    command = body.model_dump(mode="json", exclude_none=True)
     with tenant_connection(ctx) as conn:
-        replay = conn.execute(
-            "SELECT response_status, response_body FROM idempotency_keys"
-            " WHERE key = %s AND org_id = %s AND endpoint = %s",
-            (idempotency_key, ctx.org_id, "POST /v1/workspaces"),
-        ).fetchone()
+        replay = receipts.begin(
+            conn, ctx.org_id, endpoint, idempotency_key, command, allow_bare=True
+        )
         if replay:
-            response.status_code = replay["response_status"]
-            replayed = dict(replay["response_body"])
-            response.headers["ETag"] = f'"{replayed["version"]}"'
-            return replayed
+            response.status_code = replay.status
+            response.headers["ETag"] = f'"{replay.body["version"]}"'
+            return replay.body
         workspace_id = uuid.uuid4()
         row = conn.execute(
             """
@@ -94,11 +94,7 @@ def create_workspace(
         if row is None:
             raise api_error(500, "INTERNAL", "Insert returned no row.")
         payload = _row_to_body(row)
-        conn.execute(
-            "INSERT INTO idempotency_keys (key, org_id, endpoint, response_status, response_body)"
-            " VALUES (%s, %s, %s, %s, %s)",
-            (idempotency_key, ctx.org_id, "POST /v1/workspaces", 201, json.dumps(payload)),
-        )
+        receipts.save(conn, ctx.org_id, endpoint, idempotency_key, command, 201, payload, {})
         record_audit_event(
             conn,
             ctx,
@@ -164,19 +160,20 @@ def update_workspace(
     if not changes:
         raise api_error(400, "EMPTY_UPDATE", "At least one field is required.")
     expected_version = if_match.strip().strip('"')
-    if not expected_version.isdigit():
+    if not (expected_version.isascii() and expected_version.isdigit()):
         raise api_error(400, "BAD_PRECONDITION", "If-Match must be a version ETag.")
     # Column identifiers come from the pydantic model's fixed field set and
-    # are composed with psycopg.sql, never interpolated as text.
+    # are composed with psycopg.sql, never interpolated as text. The version is
+    # compared as text, so one too long for an integer is stale, not an error.
     statement = sql.SQL(
         "UPDATE workspaces SET {sets}, version = version + 1"
-        " WHERE id = %s AND version = %s RETURNING *"
+        " WHERE id = %s AND version::text = %s RETURNING *"
     ).format(
         sets=sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(col)) for col in changes)
     )
     with tenant_connection(ctx) as conn:
         row = conn.execute(
-            statement, (*changes.values(), workspace_id, int(expected_version))
+            statement, (*changes.values(), workspace_id, expected_version)
         ).fetchone()
         if row is None:
             exists = conn.execute(

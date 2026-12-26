@@ -1,8 +1,9 @@
-"""Exact extraction receipts in the existing tenant transaction and table."""
+"""Exact mutation receipts in the existing tenant transaction and table."""
 
 import json
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -24,9 +25,16 @@ def begin(
     endpoint: str,
     key: str,
     request: dict[str, Any],
+    *,
+    allow_bare: bool = False,
 ) -> Receipt | None:
-    """Acquire before any run/group/proposal/head lock; replay before preconditions."""
-    digest = hash_json([org_id, endpoint, key]).removeprefix("sha256:")
+    """Acquire before any run/group/proposal/head lock; replay before preconditions.
+
+    ``allow_bare`` is for endpoints that stored the response body alone before they
+    adopted this envelope. Those rows have no request hash, so they always replay.
+    """
+    # The table compares org_id as a uuid, so every spelling must take one lock.
+    digest = hash_json([str(UUID(org_id)), endpoint, key]).removeprefix("sha256:")
     lock = int.from_bytes(bytes.fromhex(digest[:16]), "big", signed=True)
     conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
     row = conn.execute(
@@ -37,6 +45,8 @@ def begin(
     if row is None:
         return None
     envelope = row["response_body"]
+    if allow_bare and "receipt_version" not in envelope:
+        return Receipt(row["response_status"], envelope, {})
     if envelope.get("receipt_version") != "extraction-receipt/v1" or envelope.get(
         "request_hash"
     ) != hash_json(request):
