@@ -17,6 +17,11 @@ jobs:
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
+    # gitleaks-action lists a PR's commits through the API. In a private repository
+    # that call needs pull-requests: read, or the scan stops with a 403.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -126,16 +131,16 @@ jobs:
         run: |
           python scripts/db/migrate.py --database-url "$TEST_DATABASE_URL"
           python scripts/db/migrate.py --database-url "$TEST_DATABASE_URL" --check
-      - run: black --check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/ontology packages/calculation-engine scripts
-      - run: ruff check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/ontology packages/calculation-engine scripts
-      - run: mypy apps/api/app workers/src evals/graders packages/providers/fel_providers packages/retrieval/fel_retrieval packages/retrieval-evals/fel_retrieval_evals packages/ontology/fel_ontology packages/calculation-engine/fel_calculation_engine scripts/db
+      - run: black --check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/mcp-server packages/ontology packages/calculation-engine scripts
+      - run: ruff check apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/mcp-server packages/ontology packages/calculation-engine scripts
+      - run: mypy apps/api/app workers/src evals/graders packages/providers/fel_providers packages/retrieval/fel_retrieval packages/retrieval-evals/fel_retrieval_evals packages/mcp-server/fel_mcp packages/ontology/fel_ontology packages/calculation-engine/fel_calculation_engine scripts/db
       - run: pytest --cov --cov-report=term-missing --cov-report=json:coverage/python.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: python-coverage
           path: coverage/python.json
-      - run: bandit -q -r apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/ontology packages/calculation-engine scripts -c pyproject.toml
+      - run: bandit -q -r apps workers evals packages/providers packages/retrieval packages/retrieval-evals packages/mcp-server packages/ontology packages/calculation-engine scripts -c pyproject.toml
       - run: pip-audit -r requirements.lock
       - run: pip-audit -r requirements-dev.lock
       - run: pip-audit -r scripts/runtime/build.lock

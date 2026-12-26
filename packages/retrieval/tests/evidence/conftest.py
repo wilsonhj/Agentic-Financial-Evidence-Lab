@@ -12,7 +12,7 @@ import os
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -113,6 +113,21 @@ class SeededFiling:
     accession: str
 
 
+def canonical_key(text: str) -> str:
+    return "text/sha256/" + content_sha256(text).removeprefix("sha256:")
+
+
+def store_text(conn: Any, store: MemoryTexts, filing: SeededFiling, text: str) -> SeededFiling:
+    """Give the filing another canonical text, under the key ingestion would use."""
+    key = canonical_key(text)
+    store.objects[key] = text.encode()
+    conn.execute(
+        "UPDATE document_versions SET canonical_text_key = %s WHERE id = %s",
+        (key, filing.document_version_id),
+    )
+    return replace(filing, text_key=key)
+
+
 def new_corpus(conn: Any, status: str = "superseded") -> str:
     """A corpus version. ``superseded`` is published and retained, not active."""
     corpus_version_id = str(uuid.uuid4())
@@ -171,7 +186,7 @@ def seed_filing(
             "date" if public_at is None else "second",
         ),
     )
-    text_key = f"text/sha256/{document_id}"
+    text_key = canonical_key(CANONICAL_TEXT)
     conn.execute(
         "INSERT INTO document_versions (id, document_id, parser_version, "
         "normalizer_version, status, canonical_text_key) VALUES (%s, %s, 'p/1', 'n/1', %s, %s)",
@@ -225,5 +240,6 @@ def evidence_helpers() -> Any:
         make_context = staticmethod(make_context)
         new_corpus = staticmethod(new_corpus)
         seed_filing = staticmethod(seed_filing)
+        store_text = staticmethod(store_text)
 
     return Helpers
