@@ -116,7 +116,10 @@ def fact_inputs(text: str) -> FactInputs | None:
             periods.append(key)
             # "December 31, 2024 and 2023" names the same day in both years.
             for other in re.findall(r"\d{4}", more or ""):
-                if (first.month, first.day) != (2, 29):
+                if interval_end or (first.month, first.day) == (2, 29):
+                    # A range has no single day to repeat. A leap day may not exist.
+                    years.append(int(other))
+                else:
                     periods.append(first.replace(year=int(other)).isoformat())
     except ValueError:
         return None
@@ -198,6 +201,8 @@ def ranked_facts_sql(columns: tuple[str, ...], where: str) -> str:
     name: an issuer has tens of thousands of facts but about a thousand names.
     """
     output = ", ".join(column.split(".")[1] for column in columns)
+    # Only the fixed provenance projection and literal predicates from lanes.py
+    # are composed here. All user values, including filters and limit, bind via %s.
     return f"""
 WITH q AS MATERIALIZED (
     SELECT plainto_tsquery('english', %s) AS query,
@@ -305,4 +310,4 @@ ORDER BY score DESC, copy, ends DESC,
          CASE WHEN length IS NULL THEN 0 WHEN length BETWEEN 350 AND 380 THEN 1
               WHEN length BETWEEN 77 AND 105 THEN 2 ELSE 3 END,
          public_at DESC, concept, dimensions::text, id
-LIMIT %s"""
+LIMIT %s"""  # nosec B608
