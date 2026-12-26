@@ -29,6 +29,8 @@ from typing import Any, Protocol
 
 from fel_retrieval.config import CHUNKER_VERSION, config_hash
 from fel_retrieval.embeddings import (
+    BatchAdmission,
+    EmbeddingAdmissionError,
     EmbeddingInputError,
     EmbeddingProvider,
     embed_batches,
@@ -283,7 +285,7 @@ def _mark_failed(conn: DBConnection, index_version_id: str) -> None:
 def _is_resumable(exc: Exception) -> bool:
     """Whether a rerun could finish the version, so its paid vectors must be kept."""
     return (
-        isinstance(exc, EmbeddingInputError)
+        isinstance(exc, (EmbeddingInputError, EmbeddingAdmissionError))
         or getattr(exc, "is_transient", False) is True
         or str(getattr(exc, "sqlstate", None))[:2] in _RETRYABLE_SQLSTATE_CLASSES
     )
@@ -331,11 +333,11 @@ def _sole_builder(conn: BuildConnection, index_version_id: str) -> Iterator[None
         try:
             with conn.transaction():
                 conn.execute("SELECT pg_advisory_unlock(487, hashtext(%s))", (index_version_id,))
-        except Exception:
+        except BaseException as exc:
             # An aborted caller transaction cannot unlock, but ending the session does.
             conn.close()
-            # Do not replace the error that stopped the build.
-            if built:
+            # Preserve a build error over ordinary cleanup failures, but not interrupts.
+            if built or not isinstance(exc, Exception):
                 raise
 
 
@@ -374,6 +376,7 @@ def build_index(
     spec: IndexVersionSpec,
     corpus: Mapping[str, Any],
     provider: EmbeddingProvider,
+    admit_batch: BatchAdmission | None = None,
 ) -> BuildOutcome:
     """Stage one document. Published pins are immutable; building pins resume.
 
@@ -385,7 +388,7 @@ def build_index(
     spec = replace(spec, chunker_config=deepcopy(effective_chunker_config(spec.chunker_config)))
     _check_embedding_pins(provider, spec)
     with _sole_builder(conn, spec.id):
-        return _build_document(conn, spec, corpus, provider)
+        return _build_document(conn, spec, corpus, provider, admit_batch)
 
 
 def _build_document(
@@ -393,6 +396,7 @@ def _build_document(
     spec: IndexVersionSpec,
     corpus: Mapping[str, Any],
     provider: EmbeddingProvider,
+    admit_batch: BatchAdmission | None,
 ) -> BuildOutcome:
     # Don't expose an empty, publishable version while staging. A savepoint
     # lets even a failed SQL insert leave a durable failed version.
@@ -418,7 +422,9 @@ def _build_document(
         raise staging_error
 
     try:
-        for batch in embed_batches(provider, pending, dimensions=spec.dimensions):
+        for batch in embed_batches(
+            provider, pending, dimensions=spec.dimensions, admit_batch=admit_batch
+        ):
             with conn.transaction():
                 for text, vector in batch.items():
                     literal = format_halfvec(vector)
@@ -545,11 +551,14 @@ def build_and_publish(
     spec: IndexVersionSpec,
     corpus: Mapping[str, Any],
     provider: EmbeddingProvider,
+    admit_batch: BatchAdmission | None = None,
     activate: bool = True,
     without_items: Collection[str] = (),
 ) -> BuildOutcome:
     """Convenience: build then publish, unless the version was already ready."""
-    outcome = build_index(conn, spec=spec, corpus=corpus, provider=provider)
+    outcome = build_index(
+        conn, spec=spec, corpus=corpus, provider=provider, admit_batch=admit_batch
+    )
     if outcome.status == "building":
         publish_index_version(conn, spec.id, activate=activate, without_items=without_items)
         return BuildOutcome(

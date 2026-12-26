@@ -8,12 +8,14 @@ is a pure function of content, so identical items always embed identically.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Protocol
 
 from fel_retrieval.hashing import content_sha256
 from fel_retrieval.index_version import DIMENSIONS
 from fel_retrieval.models import RetrievalItemDraft
+
+BatchAdmission = Callable[[tuple[str, ...]], bool]
 
 
 class EmbeddingProvider(Protocol):
@@ -22,6 +24,10 @@ class EmbeddingProvider(Protocol):
     dimensions: int
 
     def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class EmbeddingAdmissionError(RuntimeError):
+    """The caller did not grant permission to spend on this batch."""
 
 
 class EmbeddingInputError(ValueError):
@@ -54,12 +60,23 @@ def _plan_batches(texts: Iterable[str]) -> list[list[str]]:
 
 
 def embed_batches(
-    provider: EmbeddingProvider, texts: Iterable[str], *, dimensions: int
+    provider: EmbeddingProvider,
+    texts: Iterable[str],
+    *,
+    dimensions: int,
+    admit_batch: BatchAdmission | None = None,
 ) -> Iterator[dict[str, list[float]]]:
     """Yield one validated batch at a time, in order of first occurrence."""
     if dimensions != DIMENSIONS:
         raise ValueError(f"dimensions must be {DIMENSIONS} (halfvec(512))")
     for batch in _plan_batches(texts):
+        if admit_batch is not None:
+            try:
+                approved = admit_batch(tuple(batch))
+            except Exception:
+                approved = False
+            if approved is not True:
+                raise EmbeddingAdmissionError("embedding batch admission denied or unavailable")
         vectors = provider.embed(batch)
         if len(vectors) != len(batch):
             raise ValueError("provider returned a different vector count than inputs")
@@ -76,10 +93,13 @@ def embed_drafts(
     drafts: Sequence[RetrievalItemDraft],
     *,
     dimensions: int = DIMENSIONS,
+    admit_batch: BatchAdmission | None = None,
 ) -> list[tuple[RetrievalItemDraft, list[float]]]:
     """Embed each draft's content; fail closed if a vector is not 512d."""
     vectors: dict[str, list[float]] = {}
-    for batch in embed_batches(provider, (d.content for d in drafts), dimensions=dimensions):
+    for batch in embed_batches(
+        provider, (d.content for d in drafts), dimensions=dimensions, admit_batch=admit_batch
+    ):
         vectors.update(batch)
     return [(draft, vectors[draft.content].copy()) for draft in drafts]
 
