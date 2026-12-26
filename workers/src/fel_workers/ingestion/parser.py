@@ -612,28 +612,29 @@ def parse_filing(
             )
         )
 
-    spans: list[SourceSpan] = []
-    span_by_range: dict[tuple[int, int, int], str] = {}
+    span_by_range: dict[tuple[int, int], SourceSpan] = {}
 
-    def add_span(section_index: int, start: int, end: int, span_id: str | None = None) -> str:
-        key = (section_index, start, end)
+    def add_span(
+        section_index: int, start: int, end: int, span_id: str | None = None
+    ) -> SourceSpan:
+        # The UUID identifies a range even when a heading closes between the
+        # inline fact and its enclosing paragraph. Reuse the span's section too.
+        key = (start, end)
         if key in span_by_range:
             return span_by_range[key]
         covered = text[start:end]
         if span_id is None:
             span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
-        spans.append(
-            SourceSpan(
-                id=span_id,
-                section_id=section_ids[section_index],
-                start_char=start,
-                end_char=end,
-                text_hash=text_hash(covered),
-                text=covered,
-            )
+        span = SourceSpan(
+            id=span_id,
+            section_id=section_ids[section_index],
+            start_char=start,
+            end_char=end,
+            text_hash=text_hash(covered),
+            text=covered,
         )
-        span_by_range[key] = span_id
-        return span_id
+        span_by_range[key] = span
+        return span
 
     # Register rows first so a paragraph or fact with the same range shares
     # the row's anchor. The version-scoped table UUID and original body index
@@ -716,6 +717,7 @@ def parse_filing(
                 ReasonCode.INVALID_SCALE,
                 f"inline fact '{concept}' has non-integer scale {scale_text!r}",
             ) from exc
+        span = add_span(section_index, start, end)
         facts.append(
             InlineFact(
                 concept=concept,
@@ -726,8 +728,8 @@ def parse_filing(
                 sign=attrs.get("sign"),
                 format=attrs.get("format"),
                 raw_text=text[start:end],
-                span_id=add_span(section_index, start, end),
-                section_id=section_ids[section_index],
+                span_id=span.id,
+                section_id=span.section_id,
                 start_char=start,
                 end_char=end,
             )
@@ -738,7 +740,7 @@ def parse_filing(
         parser_version=PARSER_VERSION,
         text=text,
         sections=tuple(sections),
-        spans=tuple(spans),
+        spans=tuple(span_by_range.values()),
         tables=tuple(tables),
         contexts=MappingProxyType(dict(parser.contexts)),
         units=MappingProxyType(dict(parser.units)),

@@ -5,32 +5,30 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
+
 from fel_providers.mocks import MockStorageProvider
 from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.evidence.keyword import build_keyword_index
 from fel_retrieval.evidence.service import EvidenceService
+from fel_retrieval.index_build import IndexBuildError
 from fel_workers.ingestion.pipeline import ingest_filing
 from fel_workers.ingestion.publication import Publication
 
 
-def test_keyword_search_preserves_stored_row_and_shared_fact(
-    pg_conn: Any, evidence_helpers: Any
-) -> None:
-    public = datetime(2023, 9, 1, 14, tzinfo=UTC)
-    company = i.Company(str(uuid4()), "0001108524", "CRM", "Salesforce")
+def _ingest(
+    pg_conn: Any, evidence_helpers: Any, raw: bytes, public: datetime, entity_id: str
+) -> tuple[str, str, Any]:
     storage = MockStorageProvider()
-    fixture = (
-        Path(__file__).resolve().parents[4] / "workers/tests/fixtures/sec_excerpt_crm_20230731.html"
-    )
     serial = uuid4().int
     outcome = ingest_filing(
         pg_conn,
         storage,
-        entity_id=company.entity_id,
+        entity_id=entity_id,
         accession=f"{serial % 10**10:010d}-23-{(serial >> 40) % 10**6:06d}",
         source_url="https://example.invalid/crm-20230731.htm",
-        raw=fixture.read_bytes(),
+        raw=raw,
         published_at=public,
         publication=Publication(public, public, "acceptance", "second"),
         form="10-Q",
@@ -47,7 +45,55 @@ def test_keyword_search_preserves_stored_row_and_shared_fact(
         "SELECT canonical_text_key FROM document_versions WHERE id = %s", (version,)
     ).fetchone()
     store = evidence_helpers.MemoryTexts({key: storage.get(key)})
+    return corpus, version, store
+
+
+def test_truncated_rows_cannot_publish_an_orphan_span_as_prose(
+    pg_conn: Any, evidence_helpers: Any
+) -> None:
+    corpus, version, store = _ingest(
+        pg_conn,
+        evidence_helpers,
+        b"<p>Summary</p><table><tr><td>A</td></tr><tr><td>B</td></tr></table>",
+        datetime(2023, 9, 1, 14, tzinfo=UTC),
+        str(uuid4()),
+    )
+    original = build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+    assert original.item_count == 3
+    pg_conn.execute(
+        "UPDATE tables_meta SET rows = rows - 1 WHERE document_version_id = %s", (version,)
+    )
+    with pytest.raises(IndexBuildError, match="unexplained passage span"):
+        build_keyword_index(
+            pg_conn, corpus_version_id=corpus, store=store, chunker_config={"revision": 2}
+        )
+    assert pg_conn.execute(
+        "SELECT id::text FROM retrieval_index_versions WHERE corpus_version_id = %s", (corpus,)
+    ).fetchall() == [(original.index_version_id,)]
+
+
+def test_keyword_search_preserves_stored_row_and_shared_fact(
+    pg_conn: Any, evidence_helpers: Any
+) -> None:
+    public = datetime(2023, 9, 1, 14, tzinfo=UTC)
+    company = i.Company(str(uuid4()), "0001108524", "CRM", "Salesforce")
+    fixture = (
+        Path(__file__).resolve().parents[4] / "workers/tests/fixtures/sec_excerpt_crm_20230731.html"
+    )
+    corpus, _, store = _ingest(
+        pg_conn, evidence_helpers, fixture.read_bytes(), public, company.entity_id
+    )
+    # Reserve the old ready index's identity on this same corpus. An upgrade
+    # must not return it before inspecting the stored row anchors (M2-FR-002).
+    previous = build_keyword_index(
+        pg_conn,
+        corpus_version_id=corpus,
+        store=store,
+        chunker_config={"chunker_version": "fel-chunker/1.0.0"},
+    )
     built = build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+    assert not built.reused and built.index_version_id != previous.index_version_id
+    assert build_keyword_index(pg_conn, corpus_version_id=corpus, store=store).reused
     service = EvidenceService(
         pg_conn, {company.entity_id: company}, store, CursorCodec(b"k" * 32, lambda: public)
     )
@@ -55,6 +101,12 @@ def test_keyword_search_preserves_stored_row_and_shared_fact(
         i.ContextRequest(public, corpus_version_id=corpus, require_index=True)
     )
     assert context.index_version_id == built.index_version_id
+    replay = service.resolve_context(
+        i.ContextRequest(
+            public, corpus_version_id=corpus, index_version_id=previous.index_version_id
+        )
+    )
+    assert replay.index_version_id == previous.index_version_id
     hits = service.search(i.SearchRequest("1,818", 10), context).results
     assert sorted(hit.kind for hit in hits) == ["fact", "table_row"]
     assert hits[0].citation == hits[1].citation

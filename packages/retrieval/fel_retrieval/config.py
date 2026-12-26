@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-CHUNKER_VERSION = "fel-chunker/1.0.0"
+CHUNKER_VERSION = "fel-chunker/1.1.0"
 
 
 def config_hash(config: dict[str, Any]) -> str:
