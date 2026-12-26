@@ -1267,6 +1267,28 @@ def test_rerun_key_reused_for_another_query_is_a_conflict(
     assert client.post(path, headers=headers).json() == rerun.json()
 
 
+def test_key_reused_by_another_member_is_a_conflict(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    member = str(uuid.uuid4())
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO memberships (org_id, user_id, role) VALUES (%s, %s, 'editor')",
+            (org[0], member),
+        )
+    key = {"Idempotency-Key": str(uuid.uuid4())}
+    respelled = _headers(org[0], "{" + org[1].upper() + "}")
+    query = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    rerun = f"/v1/queries/{_create(client, org, seeded['workspace_id'])['query_id']}/reruns"
+    for path, body in ((query, {"question": "What was revenue?"}), (rerun, None)):
+        first = client.post(path, json=body, headers={**_headers(*org), **key})
+        assert first.status_code == 202, first.text
+        other = client.post(path, json=body, headers={**_headers(org[0], member, "editor"), **key})
+        assert other.status_code == 409, other.text
+        assert other.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+        assert client.post(path, json=body, headers={**respelled, **key}).json() == first.json()
+
+
 def test_query_receipt_stored_before_request_hashes_still_replays(
     client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
 ) -> None:

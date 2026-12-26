@@ -65,6 +65,11 @@ class EvidenceFeedback(RequestBody):
 _FEEDBACK_LABELS = frozenset({"relevant", "irrelevant", "duplicate", "temporally_invalid"})
 
 
+def _by_actor(ctx: TenantContext, request: dict[str, Any]) -> dict[str, Any]:
+    """Rows and costs record their author, so another member's request is another one."""
+    return {**request, "actor": str(uuid.UUID(ctx.user_id))}
+
+
 def _idempotent_replay(
     conn: psycopg.Connection[Any],
     ctx: TenantContext,
@@ -73,7 +78,9 @@ def _idempotent_replay(
     request: dict[str, Any],
 ) -> dict[str, Any] | None:
     """Lock the key until commit; a stored result replays only for the same request."""
-    receipt = receipts.begin(conn, ctx.org_id, endpoint, key, request, allow_bare=True)
+    receipt = receipts.begin(
+        conn, ctx.org_id, endpoint, key, _by_actor(ctx, request), allow_bare=True
+    )
     return receipt.body if receipt else None
 
 
@@ -86,7 +93,7 @@ def _idempotent_store(
     status: int,
     body: dict[str, Any],
 ) -> None:
-    receipts.save(conn, ctx.org_id, endpoint, key, request, status, body, {})
+    receipts.save(conn, ctx.org_id, endpoint, key, _by_actor(ctx, request), status, body, {})
 
 
 def _resolve_index(conn: psycopg.Connection[Any], body: CreateQuery) -> dict[str, Any]:
@@ -208,9 +215,7 @@ def create_retrieval_feedback(
 ) -> Response:
     if body.label not in _FEEDBACK_LABELS:
         raise api_error(422, "INVALID_LABEL", "Unknown feedback label.")
-    # The row records its author, so another member's submission is another request.
     request = {
-        "actor": ctx.user_id,
         "resource": str(run_id),
         "body": body.model_dump(mode="json", exclude_none=True),
     }
