@@ -233,6 +233,23 @@ def test_a_hidden_html_heading_opens_no_section() -> None:
     assert _headings(items) == [ROOT_HEADING, *TEN_K]
 
 
+@pytest.mark.parametrize(
+    ("heading", "title"),
+    [
+        ("<span hidden>2</span>Financial Statements", "Financial Statements"),
+        ("Revenue <span hidden>Draft</span>", "Revenue"),
+        ("Net <span hidden>Draft</span> income", "Net income"),
+    ],
+)
+def test_a_partly_hidden_heading_keeps_its_section_and_visible_title(
+    heading: str, title: str
+) -> None:
+    parsed = _parse(f"<h1>Risk Factors</h1><h1>{heading}</h1><p>Revenue rose.</p>")
+    assert _headings(parsed) == [ROOT_HEADING, "Risk Factors", title]
+    assert parsed.sections[2].heading_path == (ROOT_HEADING, title)
+    assert [s.section_id for s in parsed.spans] == [parsed.sections[2].id]
+
+
 def test_an_unclosed_hiding_tag_does_not_hide_a_later_heading() -> None:
     assert _headings(_parse("<div hidden><h1>Seen</h1><p>Text.</p>")) == [ROOT_HEADING, "Seen"]
 
@@ -244,14 +261,19 @@ def test_an_unclosed_hiding_tag_does_not_hide_a_later_heading() -> None:
         ("<ul><li hidden>Draft<li>Visible growth</ul>", ["Visible growth"]),
         ("<ul><li hidden>Draft<ul><li>Inner</ul>Tail<li>Seen</ul>", ["Seen"]),
         ("<p hidden>Secret<blockquote>Quoted text</blockquote>", ["Quoted text"]),
+        ("<p hidden>Secret<figure>Shown</figure>", ["Shown"]),
+        ("<dl><dt><p hidden>Secret<dd>Shown</dl>", ["Shown"]),
+        ("<p>One<template><section>Secret</section></template>Two</p>", ["One", "Two"]),
+        ("<ul><li>One<template><li>Secret</li></template>Two</ul>", ["One", "Two"]),
     ],
 )
 def test_optional_end_tags_bound_what_is_hidden(html: str, texts: list[str]) -> None:
     assert _texts(_parse(html)) == texts
 
 
-def test_a_css_comment_does_not_disarm_a_hiding_style() -> None:
-    html = '<div style="display: /*a;b*/ none">Secret.</div><p>Seen.</p>'
+@pytest.mark.parametrize("style", ["display: /*a;b*/ none", "--marker:'/*';display:none"])
+def test_a_css_comment_does_not_disarm_a_hiding_style(style: str) -> None:
+    html = f'<div style="{style}">Secret.</div><p>Seen.</p>'
     assert _texts(_parse(html)) == ["Seen."]
 
 
@@ -377,6 +399,26 @@ def test_item_references_and_sub_items_do_not_disturb_the_outline() -> None:
     extra = "".join(map(_div, prose)) + _div("Item 2 (a) Overview")
     html = _filing(TEN_Q).replace(_div(TEN_Q[2]), extra + _div(TEN_Q[2]))
     assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "<div hidden>Item 3. Draft</div>",
+        "<div hidden><div>Page</div>Item 3. Draft</div>",
+        "<div>Item 601(b)(10) of Regulation S-K requires disclosure.</div>",
+        "<div>Items 601(b)(10) and 601(b)(31) of Regulation S-K.</div>",
+    ],
+)
+def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> None:
+    html = _filing(TEN_Q).replace(_div(TEN_Q[3]), extra + _div(TEN_Q[3]))
+    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
+
+
+def test_a_visible_item_line_after_hidden_text_still_needs_a_section() -> None:
+    odd = "<div><span hidden>Draft</span>Item 3. Our Exposure to Rates</div>"
+    html = _filing(TEN_Q).replace(_div(TEN_Q[3]), odd + _div(TEN_Q[3]))
+    assert _headings(_parse(html)) == [ROOT_HEADING]
 
 
 def test_a_heading_repeated_on_later_pages_opens_one_section() -> None:

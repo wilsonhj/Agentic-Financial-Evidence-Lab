@@ -82,7 +82,8 @@ _PART: Final = "(?:part(?:i{1,3}|iv)(?:financialinformation|otherinformation)?)?
 _GAP: Final = r"[^\S\n]*"
 _ITEM_LINE: Final = re.compile(
     rf"^[ \u200b]*(?i:(?:part{_GAP}[iv]+\b[^\w\n]*(?:(?:financial|other) information[^\w\n]*)?)?"
-    rf"i\s?t\s?e\s?m(?:s{_GAP}(?P<many>\d+)|{_GAP}(?:no\b[. ]*)?(?P<one>\d+{_GAP}(?:[a-c]\b)?)))"
+    rf"i\s?t\s?e\s?m(?:s{_GAP}(?P<many>\d{{1,2}})(?!\d)"
+    rf"|{_GAP}(?:no\b[. ]*)?(?P<one>\d{{1,2}}{_GAP}(?:[a-c]\b)?)))"
     rf"(?(many)|(?!\d|\.\d|{_GAP}(?:[a-z0-9,;)]|[A-C]\b)))",
     re.MULTILINE,
 )
@@ -149,7 +150,8 @@ def _outline_of(
 def find_item_headings(text: str, blocks: Sequence[tuple[int, int]]) -> list[int]:
     """Return the start of each Item heading, or nothing if the outline is unsure.
 
-    ``blocks`` are the ranges that may hold a heading, in document order.
+    ``text`` has spaces in place of hidden text. ``blocks`` are the ranges that
+    may hold a heading, in document order.
     """
     contents: list[tuple[int, str]] = []
     for start, end in blocks:

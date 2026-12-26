@@ -88,8 +88,9 @@ _VOID_TAGS = frozenset(
 )
 # A browser ends an open <p> at any of these, whether or not </p> follows.
 _ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(
-    "address article aside blockquote center dl fieldset footer form header hr main nav ol pre"
-    " section ul".split()
+    "address article aside blockquote center dd details dialog dir dl dt fieldset figcaption"
+    " figure footer form header hgroup hr listing main menu nav ol plaintext pre search section"
+    " summary ul xmp".split()
 )
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
@@ -232,8 +233,15 @@ def _is_hidden(tag: str, attrs: Mapping[str, str | None]) -> bool:
     """Whether a browser shows nothing of this element."""
     if tag in _UNSEEN_TAGS or "hidden" in attrs:
         return True
+    css = attrs.get("style") or ""
+    # A "/*" inside a CSS string opens no comment, so read the style both ways.
+    return _hides(css) or (
+        "/*" in css and _hides(re.sub(r"/\*.*?(?:\*/|$)", "", css, flags=re.DOTALL))
+    )
+
+
+def _hides(css: str) -> bool:
     style: dict[str, str] = {}
-    css = re.sub(r"/\*.*?(?:\*/|$)", "", attrs.get("style") or "", flags=re.DOTALL)
     for declaration in "".join(css.lower().split()).split(";"):
         name, _, value = declaration.partition(":")
         if value.endswith("!important") or not style.get(name, "").endswith("!important"):
@@ -344,10 +352,12 @@ class _FilingHTMLParser(HTMLParser):
             self.heading_blocks.append((start, self._pos))
 
     def _open_element(self, tag: str, attrs: Mapping[str, str | None]) -> None:
-        if tag in _ENDS_PARAGRAPH:
+        # A tag inside a <template> does not end an element outside it.
+        unseen = max(map(self._innermost, _UNSEEN_TAGS))
+        if tag in _ENDS_PARAGRAPH and self._innermost("p") > unseen:
             self._close_element("p")
         if tag == "li" and self._innermost("li") > max(
-            self._innermost("ul"), self._innermost("ol")
+            self._innermost("ul"), self._innermost("ol"), unseen
         ):
             self._close_element("li")
         # A void tag never closes, and </body> does not close what is still open.
@@ -395,6 +405,14 @@ class _FilingHTMLParser(HTMLParser):
             start, cut = self._hidden[cut][1], cut + 1
         return [(a, b) for a, b in (*parts, (start, end)) if a < b]
 
+    def visible_text(self) -> str:
+        """The canonical text with spaces for hidden text: offsets and lines stay."""
+        text, parts, shown = self.canonical_text, [], 0
+        for start, end in self._hidden:
+            parts += [text[shown:start], re.sub(r"[^\n]", " ", text[start:end])]
+            shown = end
+        return "".join((*parts, text[shown:]))
+
     def _cut_hidden_text(self) -> None:
         text = self.canonical_text
         visible: list[tuple[int, int, int]] = []
@@ -411,12 +429,15 @@ class _FilingHTMLParser(HTMLParser):
         ]
 
     def _drop_hidden_sections(self) -> None:
+        text = self.canonical_text
         headings, self.sections = self.sections[1:], self.sections[:1]
         self._section_stack = [0]
         moved = [0]  # Old section index -> the section that is open without it.
         for section in headings:
-            if self.visible_parts(section.start_char, section.start_char + 1):
-                self._open_section(section.level, section.heading, section.start_char)
+            start = section.start_char
+            parts = self.visible_parts(start, start + len(section.heading))
+            if heading := "".join(text[a:b] for a, b in parts).strip():
+                self._open_section(section.level, heading, start)
             moved.append(len(self.sections) - 1)
         self.paragraph_ranges = [(moved[i], start, end) for i, start, end in self.paragraph_ranges]
         for table in self.tables:
@@ -782,7 +803,7 @@ def parse_filing(
     item_starts: list[int] = []
     if len(ordered) == 1:
         blocks = [_trim_range(text, start, end) for start, end in parser.heading_blocks]
-        item_starts = find_item_headings(text, blocks)
+        item_starts = find_item_headings(parser.visible_text(), blocks)
         cited = [(start, end) for _, start, end in parser.paragraph_ranges]
         cited += [(fact.start, fact.end) for fact in parser.raw_facts]
         for start, end in (_trim_range(text, *cited_range) for cited_range in cited):
