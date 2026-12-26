@@ -23,9 +23,11 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
+from fel_retrieval.config import CHUNKER_VERSION, config_hash
 from fel_retrieval.embeddings import (
     EmbeddingInputError,
     EmbeddingProvider,
@@ -33,7 +35,7 @@ from fel_retrieval.embeddings import (
     format_halfvec,
 )
 from fel_retrieval.index_version import IndexVersionSpec, index_version_id
-from fel_retrieval.item_builder import build_items
+from fel_retrieval.item_builder import build_items, effective_chunker_config
 from fel_retrieval.models import BuildResult, RetrievalItemDraft
 
 
@@ -133,10 +135,13 @@ def _current_status(conn: DBConnection, spec: IndexVersionSpec) -> str | None:
     """Lock the version and return its status, or None if its stored pins differ."""
     row = conn.execute(
         "SELECT status FROM retrieval_index_versions WHERE id = %s "
+        "AND chunker_version = %s AND chunker_config = %s::jsonb "
         "AND corpus_version_id = %s AND config_hash = %s AND embedding_provider = %s "
         "AND embedding_model = %s AND dimensions = %s AND distance = %s FOR UPDATE",
         (
             spec.id,
+            spec.chunker_version,
+            json.dumps(spec.chunker_config),
             spec.corpus_version_id,
             spec.config_hash,
             spec.embedding_provider,
@@ -275,8 +280,13 @@ def _sole_builder(conn: DBConnection, index_version_id: str) -> Iterator[None]:
     autocommit, one would turn the durable checkpoints into savepoints.
     """
     with conn.transaction():
+        # Session locks are reentrant. Exclude our own two-int key (objsubid 2)
+        # before asking Postgres to arbitrate between sessions.
         row = conn.execute(
-            "SELECT pg_try_advisory_lock(487, hashtext(%s))", (index_version_id,)
+            "SELECT pg_try_advisory_lock(487, hashtext(%s)) WHERE NOT EXISTS ("
+            "SELECT FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() "
+            "AND classid = 487 AND objid = hashtext(%s)::oid AND objsubid = 2)",
+            (index_version_id, index_version_id),
         ).fetchone()
     if row is None or row[0] is not True:
         raise IndexBuildError(f"index version {index_version_id} has another builder running")
@@ -290,6 +300,12 @@ def _sole_builder(conn: DBConnection, index_version_id: str) -> Iterator[None]:
 
 
 def _check_embedding_pins(provider: EmbeddingProvider, spec: IndexVersionSpec) -> None:
+    if (
+        spec.chunker_version != CHUNKER_VERSION
+        or spec.chunker_config["chunker_version"] != spec.chunker_version
+        or config_hash(spec.chunker_config) != spec.config_hash
+    ):
+        raise IndexBuildError("chunker configuration does not match index pins")
     if spec.id != index_version_id(
         corpus_version_id=spec.corpus_version_id,
         config_hash=spec.config_hash,
@@ -325,6 +341,8 @@ def build_index(
     remains caller-owned, with each checkpoint nested as a savepoint. A second
     builder of the same version is refused while the first one runs.
     """
+    # The frozen spec still contains mutable dictionaries and lists.
+    spec = replace(spec, chunker_config=deepcopy(effective_chunker_config(spec.chunker_config)))
     _check_embedding_pins(provider, spec)
     with _sole_builder(conn, spec.id):
         return _build_document(conn, spec, corpus, provider)

@@ -361,13 +361,16 @@ def test_second_builder_is_refused_without_a_request(
                 pytest.raises(IndexBuildError, match="another builder"),
             ):
                 build_index(conn, spec=spec, corpus=doc.corpus, provider=second.provider)
+            # PostgreSQL lets a session take its own advisory lock again.
+            with pytest.raises(IndexBuildError, match="another builder"):
+                build_index(first_conn, spec=spec, corpus=doc.corpus, provider=second.provider)
             return super().handle(request)
 
     # Without autocommit the lock must not swallow the durable checkpoints.
     first = Contended(fail_at=2)
-    with psycopg.connect(retrieval_db_url) as conn:
+    with psycopg.connect(retrieval_db_url) as first_conn:
         with pytest.raises(OpenAIEmbeddingError, match="http_error"):
-            build_index(conn, spec=spec, corpus=doc.corpus, provider=first.provider)
+            build_index(first_conn, spec=spec, corpus=doc.corpus, provider=first.provider)
         assert not second.calls
         # The lock is released with the first connection still open.
         outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=second.provider)
@@ -413,7 +416,31 @@ def test_retryable_database_error_keeps_paid_work(
     assert resumed.calls == ([] if stage == "staging" else [endpoint.calls[1]])
 
 
-def test_resume_rejects_stored_pins_that_differ(pg_conn: Any, seed_document: Any) -> None:
+@pytest.mark.parametrize("changed", ["config", "version", "config_version"])
+def test_mismatched_chunker_pins_rejected_before_spend(
+    pg_conn: Any, seed_document: Any, changed: str
+) -> None:
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id,
+        embedding_provider="openai",
+        embedding_model=MODEL,
+        chunker_config={"chunker_version": "stale"} if changed == "config_version" else None,
+    )
+    if changed == "config":
+        spec.chunker_config["kinds"] = ["passage"]
+    elif changed == "version":
+        spec = replace(spec, chunker_version="stale")
+    endpoint = Endpoint()
+    with pytest.raises(IndexBuildError, match="pin"):
+        build_and_publish(pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider)
+    assert not endpoint.calls and not endpoint.usage
+
+
+@pytest.mark.parametrize("changed", ["model", "config", "version"])
+def test_resume_rejects_stored_pins_that_differ(
+    pg_conn: Any, seed_document: Any, changed: str
+) -> None:
     doc = seed_document()
     spec = make_index_version_spec(
         corpus_version_id=doc.corpus_version_id, embedding_provider="openai", embedding_model=MODEL
@@ -421,9 +448,16 @@ def test_resume_rejects_stored_pins_that_differ(pg_conn: Any, seed_document: Any
     # A checkpoint from a builder that never verified its ID against its pins.
     pg_conn.execute(
         "INSERT INTO retrieval_index_versions (id, corpus_version_id, status, chunker_version, "
-        "config_hash, embedding_provider, embedding_model) "
-        "VALUES (%s, %s, 'draft', %s, %s, 'openai', %s)",
-        (spec.id, spec.corpus_version_id, spec.chunker_version, spec.config_hash, LARGE_MODEL),
+        "chunker_config, config_hash, embedding_provider, embedding_model) "
+        "VALUES (%s, %s, 'draft', %s, %s::jsonb, %s, 'openai', %s)",
+        (
+            spec.id,
+            spec.corpus_version_id,
+            "stale" if changed == "version" else spec.chunker_version,
+            "{}" if changed == "config" else json.dumps(spec.chunker_config),
+            spec.config_hash,
+            LARGE_MODEL if changed == "model" else MODEL,
+        ),
     )
     endpoint = Endpoint()
     with pytest.raises(IndexBuildError, match="stored pins"):
@@ -432,6 +466,27 @@ def test_resume_rejects_stored_pins_that_differ(pg_conn: Any, seed_document: Any
     assert pg_conn.execute(
         "SELECT status FROM retrieval_index_versions WHERE id = %s", (spec.id,)
     ).fetchone() == ("draft",)
+
+
+def test_staging_uses_pinned_copy_of_nested_config(
+    pg_conn: Any, seed_document: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc = seed_document()
+    spec = make_index_version_spec(
+        corpus_version_id=doc.corpus_version_id,
+        embedding_provider="openai",
+        embedding_model=MODEL,
+        chunker_config={"kinds": ["passage"]},
+    )
+
+    def during_staging(*args: Any, **kwargs: Any) -> Any:
+        spec.chunker_config["kinds"].append("fact")
+        return build_items(*args, **kwargs)
+
+    monkeypatch.setattr("fel_retrieval.index_build.build_items", during_staging)
+    outcome = build_index(pg_conn, spec=spec, corpus=doc.corpus, provider=Endpoint().provider)
+    assert outcome.build_result is not None
+    assert outcome.build_result.config_hash == spec.config_hash
 
 
 def test_new_build_not_publishable_before_staging(
