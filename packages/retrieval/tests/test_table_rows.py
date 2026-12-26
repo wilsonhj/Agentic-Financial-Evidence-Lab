@@ -17,7 +17,9 @@ def _corpus(html: str) -> dict[str, Any]:
         "entity_id": "entity",
         "document_id": "doc",
         "document_version_id": "version",
+        "parser_version": doc.parser_version,
         "canonical_text": doc.text,
+        "sections": [asdict(s) for s in doc.sections],
         "source_spans": [asdict(s) for s in doc.spans],
         "tables": [asdict(t) for t in doc.tables],
     }
@@ -85,7 +87,44 @@ def test_malformed_row_never_republishes_a_dedicated_span_as_prose(malformed: ob
     corpus["tables"][0]["rows"] = [malformed]
     result = build_items(corpus, index_version_id=INDEX)
     assert not result.items
-    assert [r.code for r in result.rejections] == ["UNANCHORED_TABLE_ROW"]
+    assert [r.code for r in result.rejections] == ["ROW_MISMATCH"]
+
+
+def test_truncated_rows_leave_a_diagnostic_instead_of_prose() -> None:
+    corpus = _corpus("<p>Summary</p><table><tr><td>A</td></tr><tr><td>B</td></tr></table>")
+    corpus["tables"][0]["rows"] = corpus["tables"][0]["rows"][:1]
+    for version in ("fel-parser/1.2.0", "fel-parser/2.0.0"):
+        result = build_items({**corpus, "parser_version": version}, index_version_id=INDEX)
+        assert {i.content for i in result.items} == {"Summary", "A"}
+        assert [r.code for r in result.rejections] == ["UNEXPLAINED_SPAN"]
+
+
+def test_identical_text_in_another_section_is_not_the_row() -> None:
+    corpus = _corpus(
+        "<h1>FY 2024</h1><p>Debt 35</p>"
+        "<h1>FY 2025</h1><table><tr><td>Debt</td><td>35</td></tr></table>"
+    )
+    row = next(s for s in corpus["source_spans"] if s["section_id"] == corpus["sections"][2]["id"])
+    assert len(build_items(corpus, index_version_id=INDEX).items) == 2
+    row.update(start_char=8, end_char=15)
+    result = build_items(corpus, index_version_id=INDEX)
+    assert [i.kind for i in result.items] == ["passage"]
+    assert [r.code for r in result.rejections] == ["SECTION_MISMATCH"]
+
+
+@pytest.mark.parametrize(
+    "text,code",
+    [("Cost 99\n", "HASH_MISMATCH"), ("Co", "OFFSET_MISMATCH"), ("", "OFFSET_MISMATCH")],
+)
+def test_changed_canonical_text_is_corruption_not_a_missing_anchor(text: str, code: str) -> None:
+    # As in the publishers, span text comes from the current canonical object.
+    corpus = _corpus("<table><tr><td>Cost</td><td>12</td></tr></table>")
+    span = corpus["source_spans"][0]
+    corpus["canonical_text"] = text
+    span["text"] = text[span["start_char"] : span["end_char"]]
+    result = build_items(corpus, index_version_id=INDEX)
+    assert not result.items
+    assert [r.code for r in result.rejections] == [code]
 
 
 @pytest.mark.parametrize("starts", [(0, 0), (4, 0), (0, 2)])
@@ -118,7 +157,8 @@ def test_no_cross_scope_anchor(field: str, collection: str) -> None:
     corpus[collection][0][field] = "different"
     result = build_items(corpus, index_version_id=INDEX)
     assert not result.items
-    assert [r.code for r in result.rejections] == ["UNANCHORED_TABLE_ROW"]
+    expected = "SECTION_MISMATCH" if field == "section_id" else "UNANCHORED_TABLE_ROW"
+    assert [r.code for r in result.rejections] == [expected]
 
 
 @pytest.mark.parametrize("field", ["section_id", "text", "start_char", "end_char", "text_hash"])
@@ -139,6 +179,7 @@ def test_no_ambiguous_or_inconsistent_anchor(defect: str) -> None:
         corpus["source_spans"].append(span.copy())
     elif defect == "cells":
         corpus["tables"][0]["rows"] = [["Cost", "18"]]
+        expected = "ROW_MISMATCH"
     elif defect == "hash":
         span["text_hash"] = content_sha256("Cost 18")
         expected = "HASH_MISMATCH"

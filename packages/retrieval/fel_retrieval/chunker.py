@@ -44,6 +44,7 @@ class TableRowCandidate:
     text_hash: str | None
     heading_path: tuple[str, ...]
     from_cells: bool = False
+    defect: str | None = None
 
 
 def _path(value: Any) -> tuple[str, ...]:
@@ -110,25 +111,49 @@ def fact_candidates(corpus: Mapping[str, Any]) -> list[FactCandidate]:
     return out
 
 
-def _matches_row(
-    corpus: Mapping[str, Any], table: Mapping[str, Any], row: Any, span: Mapping[str, Any]
+def _available(
+    corpus: Mapping[str, Any], table: Mapping[str, Any], span: Mapping[str, Any]
 ) -> bool:
-    if str(span.get("section_id")) != str(table["section_id"]):
-        return False
+    """Whether this document's view carries every field needed to verify the anchor."""
     for record in (table, span):
         for field in ("document_id", "document_version_id"):
             if field in record and str(record[field]) != str(corpus[field]):
                 return False
-    if not all(isinstance(span.get(field), int) for field in ("start_char", "end_char")):
-        return False
-    text = span.get("text")
-    if not isinstance(text, str) or not text.strip() or not span.get("text_hash"):
-        return False
-    # Only compare direct cells after looking up the ID. The item builder
-    # verifies the original text and hash, including any block newlines.
-    if isinstance(row, (list, tuple)):
-        return all(isinstance(cell, str) for cell in row) and " ".join(row).split() == text.split()
-    return True
+    return (
+        all(isinstance(span.get(field), int) for field in ("start_char", "end_char"))
+        and isinstance(span.get("text"), str)
+        and bool(span.get("text_hash"))
+        and span.get("section_id") is not None
+    )
+
+
+def _row_defect(
+    bounds: Mapping[str, tuple[int, int]],
+    table: Mapping[str, Any],
+    row: Any,
+    span: Mapping[str, Any],
+) -> str | None:
+    """Name the conflict between a stored row and the span that its ID resolves to."""
+    section_id = str(table["section_id"])
+    if str(span["section_id"]) != section_id:
+        return "SECTION_MISMATCH"
+    if section_id in bounds:
+        start, end = bounds[section_id]
+        if not start <= span["start_char"] <= span["end_char"] <= end:
+            return "SECTION_MISMATCH"
+    text = span["text"]
+    if not text.strip():
+        return "ROW_MISMATCH"
+    if isinstance(row, Mapping) and row.get("source_span_id") is not None:
+        return None
+    # Compare cells ignoring layout whitespace, including any block newlines.
+    if (
+        isinstance(row, (list, tuple))
+        and all(isinstance(cell, str) for cell in row)
+        and " ".join(row).split() == text.split()
+    ):
+        return None
+    return "ROW_MISMATCH"
 
 
 def table_row_candidates(corpus: Mapping[str, Any]) -> list[TableRowCandidate]:
@@ -136,6 +161,10 @@ def table_row_candidates(corpus: Mapping[str, Any]) -> list[TableRowCandidate]:
     for source in corpus.get("source_spans", []):
         key = str(source["id"])
         spans[key] = None if key in spans else source
+    bounds = {
+        str(section["id"]): (int(section["start_char"]), int(section["end_char"]))
+        for section in corpus.get("sections", [])
+    }
     out: list[TableRowCandidate] = []
     for table in corpus.get("tables", []):
         table_id = str(table["id"])
@@ -144,11 +173,9 @@ def table_row_candidates(corpus: Mapping[str, Any]) -> list[TableRowCandidate]:
         rows = table.get("rows", [])
         for index, row in enumerate(rows):
             explicit_id = row.get("source_span_id") if isinstance(row, Mapping) else None
-            span_id = (
-                _row_span_id(table_id, index) if isinstance(row, (list, tuple)) else explicit_id
-            )
+            span_id = explicit_id if explicit_id is not None else _row_span_id(table_id, index)
             span = spans.get(str(span_id)) if span_id is not None else None
-            if span is None or not _matches_row(corpus, table, row, span):
+            if span is None or not _available(corpus, table, span):
                 out.append(
                     TableRowCandidate(
                         table_id=table_id,
@@ -174,7 +201,8 @@ def table_row_candidates(corpus: Mapping[str, Any]) -> list[TableRowCandidate]:
                     content=str(span["text"]),
                     text_hash=str(span["text_hash"]),
                     heading_path=heading or _path(span.get("heading_path")),
-                    from_cells=isinstance(row, (list, tuple)),
+                    from_cells=explicit_id is None,
+                    defect=_row_defect(bounds, table, row, span),
                 )
             )
     return out

@@ -8,7 +8,6 @@ No public tool calls this function or holds the privileges needed to run it.
 from __future__ import annotations
 
 import json
-import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -30,9 +29,6 @@ from fel_retrieval.index_build import (
 from fel_retrieval.index_version import make_index_version_spec
 from fel_retrieval.item_builder import build_items
 
-_INGESTION_NAMESPACE: Final = uuid.uuid5(
-    uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion"
-)
 _DOCUMENTS: Final = " ".join(
     [
         "SELECT d.entity_id, d.id, dv.id, d.form, dv.canonical_text_key, dv.parser_version FROM",
@@ -100,6 +96,13 @@ def _document(
         }
         for fact in fact_rows
     ]
+    sections = [
+        {"id": str(section), "start_char": start, "end_char": end}
+        for section, start, end in conn.execute(
+            "SELECT id, start_char, end_char FROM sections WHERE document_version_id = %s",
+            (version,),
+        ).fetchall()
+    ]
     # The chunker verifies cell arrays by table ID and stored body-row position.
     # Preserve legacy mappings too; unanchored rows are rejected by build_items.
     tables = [
@@ -121,6 +124,7 @@ def _document(
         "parser_version": parser_version,
         "form": form,
         "canonical_text": text,
+        "sections": sections,
         "source_spans": spans,
         "financial_facts": facts,
         "tables": tables,
@@ -182,9 +186,8 @@ def build_keyword_index(
         rejected = 0
         params = {"corpus": corpus_version_id, "as_of": datetime.max.replace(tzinfo=UTC)}
         for doc in conn.execute(_DOCUMENTS, params).fetchall():
-            corpus = _document(conn, doc, store)
             result = build_items(
-                corpus,
+                _document(conn, doc, store),
                 index_version_id=spec.id,
                 chunker_config=spec.chunker_config,
             )
@@ -196,16 +199,6 @@ def build_keyword_index(
                         f"document version {doc[2]}: {rejection.code}: {rejection.reason}"
                     )
             for draft in result.items:
-                # A truncated tables_meta.rows can leave a row UUID outside the
-                # chunker's known positions. Only the 1.2.0 ingestion path here
-                # guarantees that ordinary spans use version-seeded range IDs.
-                if corpus["parser_version"] == "fel-parser/1.2.0" and draft.kind == "passage":
-                    name = f"{draft.document_version_id}|span|{draft.start_char}|{draft.end_char}"
-                    if draft.source_span_id != str(uuid.uuid5(_INGESTION_NAMESPACE, name)):
-                        raise IndexBuildError(
-                            f"document version {draft.document_version_id}: "
-                            f"unexplained passage span {draft.source_span_id}"
-                        )
                 conn.execute(_INSERT_ITEM, _item_params(draft))
             rejected += len(result.rejections)
         publish_index_version(conn, spec.id, activate=False)

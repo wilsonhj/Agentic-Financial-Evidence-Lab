@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -26,6 +27,13 @@ def effective_chunker_config(
     if chunker_config:
         config.update(dict(chunker_config))
     return config
+
+
+# The filing parser derives every span ID from this namespace: ordinary spans
+# from their version and range, table rows from their table and body index.
+_INGESTION_NAMESPACE = uuid.uuid5(
+    uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion"
+)
 
 
 def _approx_tokens(text: str) -> int:
@@ -66,6 +74,8 @@ def build_items(
     canonical_text = str(corpus["canonical_text"])
     form = str(corpus["form"]) if corpus.get("form") is not None else None
 
+    from_filing_parser = str(corpus.get("parser_version")).startswith("fel-parser/")
+
     items: list[RetrievalItemDraft] = []
     rejections: list[Rejection] = []
 
@@ -82,6 +92,21 @@ def build_items(
                 Rejection(
                     code=code,
                     reason=f"passage span {passage.source_span_id} failed re-verify",
+                    kind="passage",
+                    source_span_id=passage.source_span_id,
+                )
+            )
+            continue
+        # A truncated tables_meta.rows leaves a row span outside the positions
+        # that the chunker knows. Never publish it as prose.
+        name = f"{document_version_id}|span|{passage.start_char}|{passage.end_char}"
+        if from_filing_parser and passage.source_span_id != str(
+            uuid.uuid5(_INGESTION_NAMESPACE, name)
+        ):
+            rejections.append(
+                Rejection(
+                    code="UNEXPLAINED_SPAN",
+                    reason=f"unexplained passage span {passage.source_span_id}",
                     kind="passage",
                     source_span_id=passage.source_span_id,
                 )
@@ -197,12 +222,16 @@ def build_items(
                 )
             )
             continue
-        code = verify_span_slice(
-            canonical_text,
-            start_char=row.start_char,
-            end_char=row.end_char,
-            expected_content=row.content,
-            expected_hash=row.text_hash,
+        # Check the stored slice first: changed text also breaks the comparisons.
+        code = (
+            verify_span_slice(
+                canonical_text,
+                start_char=row.start_char,
+                end_char=row.end_char,
+                expected_content=row.content,
+                expected_hash=row.text_hash,
+            )
+            or row.defect
         )
         if code is not None:
             rejections.append(
