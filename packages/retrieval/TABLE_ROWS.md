@@ -14,19 +14,26 @@ and inline facts covering exactly the same range share the span.
 
 Pass the stored arrays through unchanged. As for passages, supply each span's
 `text` from its stored offsets into the selected version's canonical text.
-Retrieval looks up the row ID directly, checks section and supplied document
-metadata, and compares cell text ignoring layout whitespace. It rechecks
-offsets and the hash against **unmodified** canonical text. Within one table,
+Also supply `parser_version` and `sections` (`id`, `start_char`, `end_char`);
+without them the span ID and section bounds checks below are skipped.
+Retrieval looks up the row ID directly and rechecks offsets and the hash
+against **unmodified** canonical text. It then requires the slice to lie in
+the table's section and compares cell text ignoring layout whitespace.
+`HASH_MISMATCH`, `OFFSET_MISMATCH`, `SECTION_MISMATCH` and `ROW_MISMATCH` mean
+corrupt evidence. `UNANCHORED_TABLE_ROW` means the row has no usable or
+unambiguous span, as for empty rows. Within one table,
 verified array rows must have disjoint slices in body order. Both sides of a
 conflict are rejected; explicit legacy references and facts can share a slice.
 There is no text search fallback. Dedicated row spans are not indexed again
 as passages, even if the stored row is malformed.
 
-When building a keyword index from persisted `fel-parser/1.2.0` filings,
-each passage must have the ingestion UUIDv5 for its document version and
-character range. If a truncated row list leaves an unexplained span ID, the
-build rolls back instead of publishing that span as prose. This check does
-not apply to other parser versions or generic in-memory corpus views.
+In filings from any `fel-parser/` version, each passage must have the ingestion
+UUIDv5 for its document version and character range. If a truncated row list
+leaves another span ID, `build_items` rejects it as `UNEXPLAINED_SPAN` instead
+of returning prose. Generic in-memory corpus views are exempt.
+
+The keyword build rolls back on every rejection except `UNANCHORED_TABLE_ROW`.
+The embedding build leaves rejected items out and reports them in its outcome.
 
 ## Rollout
 

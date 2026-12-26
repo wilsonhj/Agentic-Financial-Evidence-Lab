@@ -72,6 +72,45 @@ def test_truncated_rows_cannot_publish_an_orphan_span_as_prose(
     ).fetchall() == [(original.index_version_id,)]
 
 
+@pytest.mark.parametrize("change", ["value", "truncated"])
+def test_changed_canonical_text_cannot_publish_without_the_row(
+    pg_conn: Any, evidence_helpers: Any, change: str
+) -> None:
+    corpus, _, store = _ingest(
+        pg_conn,
+        evidence_helpers,
+        b"<p>Summary</p><table><tr><td>Cash</td><td>12</td></tr></table>",
+        datetime(2023, 9, 1, 14, tzinfo=UTC),
+        str(uuid4()),
+    )
+    ((key, raw),) = store.objects.items()
+    assert raw == b"Summary\nCash 12\n"
+    store.objects[key] = b"Summary\nCash 99\n" if change == "value" else b"Summary\n"
+    with pytest.raises(IndexBuildError, match="HASH_MISMATCH|OFFSET_MISMATCH"):
+        build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+
+
+def test_row_displaced_into_another_section_cannot_publish(
+    pg_conn: Any, evidence_helpers: Any
+) -> None:
+    corpus, version, store = _ingest(
+        pg_conn,
+        evidence_helpers,
+        b"<h1>FY 2024</h1><p>Debt 35</p>"
+        b"<h1>FY 2025</h1><table><tr><td>Debt</td><td>35</td></tr></table>",
+        datetime(2023, 9, 1, 14, tzinfo=UTC),
+        str(uuid4()),
+    )
+    moved = pg_conn.execute(
+        "UPDATE source_spans SET start_char = 8, end_char = 15 "
+        "WHERE document_version_id = %s AND start_char > 15",
+        (version,),
+    )
+    assert moved.rowcount == 1
+    with pytest.raises(IndexBuildError, match="SECTION_MISMATCH"):
+        build_keyword_index(pg_conn, corpus_version_id=corpus, store=store)
+
+
 def test_keyword_search_preserves_stored_row_and_shared_fact(
     pg_conn: Any, evidence_helpers: Any
 ) -> None:

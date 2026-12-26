@@ -10,6 +10,7 @@ from psycopg.rows import dict_row
 from fel_providers import MockEmbeddingProvider
 from fel_providers.mocks import MockStorageProvider
 from fel_retrieval import build_and_publish, content_sha256, make_index_version_spec
+from fel_workers.ingestion.parser import PARSER_VERSION
 from fel_workers.ingestion.pipeline import create_corpus_version, ingest_filing
 
 
@@ -52,6 +53,7 @@ def test_index_stored_sec_table_row(corpus_conn: psycopg.Connection) -> None:
             "entity_id": entity_id,
             "document_id": outcome.document_id,
             "document_version_id": version,
+            "parser_version": PARSER_VERSION,
             "canonical_text": text,
             "tables": tables,
             "source_spans": spans,
@@ -90,3 +92,21 @@ def test_index_stored_sec_table_row(corpus_conn: psycopg.Connection) -> None:
                 fact["source_span_id"],
             )
         ]
+        # A truncated row list must not turn the row's span into prose.
+        tables[0]["rows"] = []
+        truncated = build_and_publish(
+            corpus_conn,
+            spec=make_index_version_spec(
+                corpus_version_id=spec.corpus_version_id,
+                embedding_provider="mock",
+                embedding_model="mock-embed-v1",
+                chunker_config={"revision": 2},
+            ),
+            corpus=corpus,
+            provider=MockEmbeddingProvider(512),
+        )
+        assert truncated.build_result is not None
+        assert [r.code for r in truncated.build_result.rejections] == ["UNEXPLAINED_SPAN"]
+        assert fact["source_span_id"] not in {
+            str(i.source_span_id) for i in truncated.build_result.items if i.kind == "passage"
+        }
