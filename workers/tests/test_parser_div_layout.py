@@ -181,13 +181,12 @@ def test_inline_xbrl_header_text_is_not_prose() -> None:
         "<br hidden>",
         '<img style="display:none">',
         '<div style="display:none"/>',
-        '<div style="display:none">',
         "<p hidden>",
         "<div><span hidden></div>",
         "<div hidden></span></p></div>",
     ],
 )
-def test_a_stray_hiding_tag_does_not_hide_the_rest_of_the_filing(stray: str) -> None:
+def test_a_hiding_tag_that_ends_does_not_hide_the_rest_of_the_filing(stray: str) -> None:
     assert _texts(_parse(f"{stray}<div>Seen.</div><p>Also.</p>")) == ["Seen.", "Also."]
 
 
@@ -260,8 +259,12 @@ def test_a_partly_hidden_heading_keeps_its_section_and_visible_title(
     assert [s.section_id for s in parsed.spans] == [parsed.sections[2].id]
 
 
-def test_an_unclosed_hiding_tag_does_not_hide_a_later_heading() -> None:
-    assert _headings(_parse("<div hidden><h1>Seen</h1><p>Text.</p>")) == [ROOT_HEADING, "Seen"]
+@pytest.mark.parametrize("hiding", HIDING)
+@pytest.mark.parametrize("tag", ["div", "span", "section"])
+def test_an_unclosed_hiding_tag_hides_what_follows(tag: str, hiding: str) -> None:
+    parsed = _parse(f"<h1>Seen</h1><div>Income was <{tag} {hiding}>999<h1>Draft</h1><p>x</p>")
+    assert _texts(parsed) == ["Income was"]
+    assert _headings(parsed) == [ROOT_HEADING, "Seen"]
 
 
 @pytest.mark.parametrize(
@@ -298,11 +301,12 @@ def test_optional_end_tags_bound_what_is_hidden(html: str, texts: list[str]) -> 
     [
         "<span><div hidden>Draft</span> secret figure</div>",
         "<b><div hidden>Draft</b> secret figure</div>",
-        "<span hidden><div>Draft</span></div>",
+        "<div><span hidden><div>Draft</span></div>x</div>",
         "<div><b hidden><table><tr><td><p>x</p></b><p>Draft</p></td></tr></table></b></div>",
         "<div><table><tr><td hidden>Draft</div><p>secret figure</p></td></tr></table></div>",
         "<div><b><p><i hidden>Draft</b> secret</i></p></div>",
         "<dl><dd><b hidden>x<dd>Draft</dd></b></dd></dl>",
+        "<ul><li hidden>Draft<ul></li> secret figure</ul></ul>",
         "<b><p><object hidden>Draft</b> secret</object></p>",
         "<b><button hidden>Draft</b> secret</button>",
         "<div><object hidden>Draft</div> secret</object></div>",
@@ -337,13 +341,6 @@ def test_a_collapsed_row_hides_even_its_visible_cells(collapsed: str) -> None:
     row = '<table><tr><td style="visibility:visible"><p>Draft</p></td></tr></table>'
     row = row.replace(f"<{collapsed}>", f'<{collapsed} style="visibility:collapse">')
     assert _texts(_parse(row + "<p>Seen.</p>")) == ["Seen."]
-
-
-@pytest.mark.parametrize("hiding", ["hidden", 'style="visibility:hidden"'])
-@pytest.mark.parametrize("stray", ["hidden", 'style="visibility:hidden"'])
-def test_an_element_that_hides_itself_stays_hidden_in_a_stray_one(hiding: str, stray: str) -> None:
-    html = f"<div {stray}><span {hiding}>Draft</span><p {hiding}>x</p><p>Seen.</p>"
-    assert _texts(_parse(html)) == ["Seen."]
 
 
 def test_a_visible_row_in_a_collapsed_table_stays_hidden() -> None:
@@ -576,6 +573,18 @@ def test_a_visible_item_line_after_hidden_text_still_needs_a_section() -> None:
     odd = "<div><span hidden>Draft</span>Item 3. Our Exposure to Rates</div>"
     html = _filing(TEN_Q).replace(_div(TEN_Q[3]), odd + _div(TEN_Q[3]))
     assert _headings(_parse(html)) == [ROOT_HEADING]
+
+
+def test_part_two_items_of_a_10_q_are_not_taken_for_part_one_items() -> None:
+    first, second = TEN_Q[:3], "Item 4. {}"
+    for title, sections in (
+        ("Submission of Matters to a Vote of Security Holders", 4),
+        ("Votes of Our Holders", 0),
+    ):
+        items = "".join(_div(i) + _div(BODY * 9) for i in first)
+        html = items + _div("PART II - OTHER INFORMATION") + _div(second.format(title))
+        headings = _headings(_parse(html + _div(BODY * 9)))
+        assert len(headings) == 1 + sections, title
 
 
 def test_a_heading_repeated_on_later_pages_opens_one_section() -> None:

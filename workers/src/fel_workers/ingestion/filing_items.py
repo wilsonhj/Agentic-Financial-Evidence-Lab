@@ -71,12 +71,13 @@ _TEN_Q: Final[_Outline] = (
     ("1a", "riskfactors", ""),
     ("2", "unregisteredsales", r"\w*(?:proceeds|securities)"),
     ("3", "defaultsuponseniorsecurities", ""),
-    ("4", f"(?:minesafetydisclosures?|{_RESERVED})", ""),
+    ("4", f"(?:minesafetydisclosures?|submissionofmatters|{_RESERVED})", r"(?:\w*holders)?"),
     ("5", "otherinformation", ""),
     ("6", "exhibits?", r"\w{0,40}"),
 )
 # Without these a filing has no usable outline, whatever its text lists.
 _REQUIRED: Final = {_TEN_K: (0, 10, 12), _TEN_Q: (0, 1)}
+_TEN_Q_PART_ONE: Final = 4  # Its first items. Part II uses their numbers again.
 _PART: Final = "(?:part(?:i{1,3}|iv)(?:financialinformation|otherinformation)?)?"
 # A line that starts like an Item heading: a number, then no lowercase word
 # ("Item 7 of our report"), comma or longer number ("Item 601", "Item 5.02").
@@ -86,6 +87,10 @@ _ITEM_LINE: Final = re.compile(
     rf"i\s?t\s?e\s?m(?:s{_GAP}(?P<many>\d{{1,2}})(?!\d)"
     rf"|{_GAP}(?:no\b[. ]*)?(?P<one>\d{{1,2}}{_GAP}(?:[a-c]\b)?)))"
     rf"(?(many)|(?!\d|\.\d|{_GAP}(?:[a-z0-9,;)]|[A-C]\b)))",
+    re.MULTILINE,
+)
+_PART_TWO_LINE: Final = re.compile(
+    rf"^[^\w\n]*(?i:part{_GAP}ii)\b(?=[^\w\n]*$|[^\w\n]*(?i:other information|i\s?t\s?e\s?m)\b)",
     re.MULTILINE,
 )
 
@@ -109,6 +114,7 @@ def _outline_of(
     text_length: int,
     squashed: str,
     lines: Sequence[tuple[int, str]],
+    part_two: Sequence[int],
     blocks: Sequence[tuple[int, str]],
     outline: _Outline,
 ) -> list[int]:
@@ -141,8 +147,13 @@ def _outline_of(
         return []
     for end, number in lines:
         section = bisect_right(starts, end) - 1
-        if section >= 0 and number != numbers[section]:
+        if section < 0:
+            continue
+        if number != numbers[section]:
             return []
+        if outline is _TEN_Q and found[section][0] < _TEN_Q_PART_ONE:
+            if bisect_right(part_two, starts[section]) < bisect_right(part_two, end):
+                return []
     # Some filers put an index of items beside the report instead of in it.
     outside = starts[0] + text_length - starts[-1]
     return starts if outside * 2 <= text_length else []
@@ -164,7 +175,8 @@ def find_item_headings(text: str, blocks: Sequence[tuple[int, int]]) -> list[int
         return []
     squashed = _squash(text)
     lines = _item_lines(text)
+    part_two = [line.end() for line in _PART_TWO_LINE.finditer(text)]
     for outline in (_TEN_K, _TEN_Q):
-        if starts := _outline_of(len(text), squashed, lines, contents, outline):
+        if starts := _outline_of(len(text), squashed, lines, part_two, contents, outline):
             return starts
     return []

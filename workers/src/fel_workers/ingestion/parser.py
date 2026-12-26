@@ -467,14 +467,12 @@ class _FilingHTMLParser(HTMLParser):
         else:
             table_part = tag in ("caption", "tr", *_CELLS, *_ROW_GROUPS)
             bound = within if table_part else cell
+            if tag == "li":
+                bound = max(bound, self._innermost("ul"), self._innermost("ol"))
         if index >= bound:
             self._close_from(index)
-            return
-        if tag in _FORMATTING_TAGS and index > cell:
+        elif tag in _FORMATTING_TAGS and index > cell:
             self._end_formatting(index)
-        else:
-            # What it held so far stays hidden, even if it proves to be a stray.
-            self._record_hidden(self._open[index])
 
     def _end_formatting(self, index: int) -> None:
         """End one element while the blocks inside it stay open.
@@ -511,8 +509,6 @@ class _FilingHTMLParser(HTMLParser):
     def _record_hidden(self, element: _OpenElement) -> None:
         if element.left_out:
             self._hidden_ranges.append((element.start, self._pos))
-        elif element.visibility is not None and self._invisible_from is not None:
-            self._hidden_ranges.append((max(element.start, self._invisible_from), self._pos))
 
     def _visibility(self) -> str:
         """The visibility of text here, from the innermost open element that sets one."""
@@ -533,12 +529,8 @@ class _FilingHTMLParser(HTMLParser):
             self._invisible_from = None
 
     def _merge_hidden_ranges(self) -> None:
-        # These may lack an end tag, or show nothing up to the end without one.
-        # Any other element still open is a stray tag, which must not hide the
-        # rest of the filing.
-        for tag in ("p", "li", "dd", "dt", *_UNSEEN_TAGS):
-            if self._open_at[tag]:
-                self._close_from(self._open_at[tag][0])
+        # As in a browser, an element without an end tag hides all that follows.
+        self._close_from(0)
         text = self.canonical_text
         merged: list[tuple[int, int]] = []
         for start, end in sorted(self._hidden_ranges):
