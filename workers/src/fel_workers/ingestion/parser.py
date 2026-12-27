@@ -80,7 +80,7 @@ ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.de
 _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_LEVELS})
 # Their text reaches the canonical rendering, but no reader sees it as prose.
-_UNSEEN_TAGS = frozenset({"title", "style", "script", "template"})
+_UNSEEN_TAGS = frozenset("title style script template iframe noembed noframes".split())
 # A browser shows their text only in some cases.
 _SELDOM_SEEN_TAGS = frozenset("datalist details noscript svg".split())
 _VOID_TAGS = frozenset(
@@ -96,6 +96,7 @@ _CELLS = ("td", "th")
 _ROW_GROUPS = ("tbody", "thead", "tfoot")
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
+_MARKERS = (*_SCOPES, "template")  # An unclosed formatting element ends with these.
 _BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template", "html", "body"}
 # Start tag -> the open elements of the same list or table that it ends.
 _ENDS_ITEM = {"li": ("li",), **dict.fromkeys(("dd", "dt"), ("dd", "dt"))}
@@ -235,6 +236,7 @@ _QUIRKS = re.compile(
 )
 _WHITE = re.compile(
     r"white|#f{3,4}|#f{6}|#f{8}|rgba?\( ?(?:255|100%)(?:[ ,]+(?:255|100%)){2} ?(?:[,/][^()]*)?\)"
+    r"|hsla?\( ?[^ ,()]+[ ,]+[^ ,()]+[ ,]+100% ?(?:[,/][^()]*)?\)"
 )
 _WHITE_BACKGROUND = re.compile(rf"(?:^| )(?:{_WHITE.pattern})(?: |$)")
 # The colors that are known and not see-through.
@@ -402,11 +404,6 @@ class _Style:
     size: str | None = None
     """Its font size, if it sets one: zero, own, or relative to that around it."""
 
-    @property
-    def hides(self) -> bool:
-        unseen = self.visibility in ("hidden", "collapse") or self.size == "zero"
-        return self.left_out or self.doubtful or bool(self.white) or unseen
-
 
 @dataclass
 class _OpenElement:
@@ -489,7 +486,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     Without a doctype, a browser takes a unitless font size for pixels.
     """
     style = _Style(left_out=tag in _UNSEEN_TAGS or (tag == "dialog" and "open" not in attrs))
-    style.doubtful = tag in _SELDOM_SEEN_TAGS or "hidden" in attrs
+    style.doubtful = tag in _SELDOM_SEEN_TAGS or "hidden" in attrs or "popover" in attrs
     css = _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
         lambda found: "\\" if found[1] and not found[2] else " " if found[0][0] == "/" else " '' ",
@@ -518,7 +515,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             continue  # A browser ignores it.
         if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
-        if name == "color":
+        if name in ("color", "-webkit-text-fill-color"):
             colors.append(value)
         elif name in ("background", "background-color") or (
             name == "background-image" and value != "none"
@@ -621,7 +618,9 @@ class _FilingHTMLParser(HTMLParser):
         self._painted_at: list[int] = []  # Those that have a background.
         self._colored_at: list[int] = []  # Those that set a text color.
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
-        self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide text.
+        # Formatting elements that ended without an end tag, with the innermost of the
+        # _MARKERS around them. A browser opens them again at the next text there.
+        self._unclosed: list[tuple[int, _OpenElement]] = []
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         self._doctype = False
@@ -688,14 +687,9 @@ class _FilingHTMLParser(HTMLParser):
         ends_paragraph = tag in _ENDS_PARAGRAPH and (tag != "table" or self._doctype)
         if ends_paragraph and self._innermost("p") > unseen:
             self._close_element("p")
-        # Only an item that no other block separates from the new one ends here. A
-        # browser would reopen a formatting element in the new item, so one that
-        # hides text keeps the old item open.
+        # Only an item that no other block separates from the new one ends here.
         bound = self._bounds_at[-1] if self._bounds_at else -1
-        while self._styled_at and not self._open[self._styled_at[-1]].tag:
-            self._styled_at.pop()  # That element ended early.
-        styled = bool(self._styled_at) and self._styled_at[-1] > bound
-        if bound > unseen and not styled and self._open[bound].tag in _ENDS_ITEM.get(tag, ()):
+        if bound > unseen and self._open[bound].tag in _ENDS_ITEM.get(tag, ()):
             self._close_from(bound)
         if tag in _HEADING_LEVELS and self._open and self._open[-1].tag in _HEADING_LEVELS:
             self._close_from(len(self._open) - 1)
@@ -723,28 +717,54 @@ class _FilingHTMLParser(HTMLParser):
                 implied = tag == "tr" and self._open and self._open[-1].tag == "table"
                 if (style.visibility or around) == "collapse" or (implied and around == "collapse"):
                     style.left_out = True
-            index = len(self._open)
-            if style.painted is not None:
-                self._painted_at.append(index)
-            if style.white is not None:
-                self._colored_at.append(index)
-            if style.painted is not None or style.white is not None:
-                style.doubtful |= self._white_on_white(style)
-            self._open_at[tag].append(index)
-            if tag in _BLOCKS:
-                self._blocks_at.append(index)
-                if tag not in ("address", "div", "p"):
-                    self._bounds_at.append(index)
-            elif tag not in _FORMATTING_TAGS:
-                self._inline_at.append(index)
-            elif style.hides:
-                self._styled_at.append(index)
-            if style.visibility is not None:
-                self._visibility_at.append(index)
-            if style.size in ("zero", "own"):
-                self._sized_at.append(index)
-            self._open.append(_OpenElement(tag, self._pos, style))
+            if tag not in _BLOCKS and tag not in _UNSEEN_TAGS:
+                self._reopen()
+            self._push(tag, style)
             self._track_visibility()
+
+    def _waiting(self) -> list[_OpenElement]:
+        """Take the unclosed formatting elements that belong here, the latest first."""
+        marker = max(map(self._innermost, _MARKERS)) if self._unclosed else -1
+        waiting = []
+        while self._unclosed and self._unclosed[-1][0] == marker:
+            waiting.append(self._unclosed.pop()[1])
+        return waiting
+
+    def _wait(self, elements: list[_OpenElement]) -> None:
+        """Keep these for the next text. A browser keeps three at most that are alike."""
+        marker = max(map(self._innermost, _MARKERS))
+        kept: list[_OpenElement] = []
+        for element in elements:
+            if [other.tag for other in kept].count(element.tag) < 3:
+                kept.append(element)
+        self._unclosed += [(marker, element) for element in reversed(kept)]
+
+    def _reopen(self) -> None:
+        if self._unclosed and self._innermost("table") <= max(map(self._innermost, _MARKERS)):
+            for element in reversed(self._waiting()):
+                self._push(element.tag, element.style)
+            self._track_visibility()
+
+    def _push(self, tag: str, style: _Style) -> None:
+        index = len(self._open)
+        if style.painted is not None:
+            self._painted_at.append(index)
+        if style.white is not None:
+            self._colored_at.append(index)
+        if style.painted is not None or style.white is not None:
+            style.doubtful |= self._white_on_white(style)
+        self._open_at[tag].append(index)
+        if tag in _BLOCKS:
+            self._blocks_at.append(index)
+            if tag not in ("address", "div", "p"):
+                self._bounds_at.append(index)
+        elif tag not in _FORMATTING_TAGS:
+            self._inline_at.append(index)
+        if style.visibility is not None:
+            self._visibility_at.append(index)
+        if style.size in ("zero", "own"):
+            self._sized_at.append(index)
+        self._open.append(_OpenElement(tag, self._pos, style))
 
     def _innermost(self, tag: str) -> int:
         return self._open_at[tag][-1] if self._open_at[tag] else -1
@@ -760,6 +780,14 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _HEADING_LEVELS:  # The end tag of any heading ends the open one.
             tag = max(_HEADING_LEVELS, key=self._innermost)
         index = self._innermost(tag)
+        if tag in _FORMATTING_TAGS and self._unclosed:
+            waiting = self._waiting()
+            ended = next((i for i, element in enumerate(waiting) if element.tag == tag), None)
+            if ended is not None:
+                del waiting[ended]
+            self._wait(waiting)
+            if ended is not None:
+                return
         if index < 0:
             return
         within = max(self._innermost("template"), self._innermost("table"))
@@ -773,12 +801,7 @@ class _FilingHTMLParser(HTMLParser):
             bound = within if table_part else cell
             if tag == "li":
                 bound = max(bound, self._innermost("ul"), self._innermost("ol"))
-        if index >= bound and not (
-            # A browser opens an unclosed formatting element again after this tag.
-            tag in _FORMATTING_TAGS
-            and self._styled_at
-            and self._styled_at[-1] > index
-        ):
+        if index >= bound:
             self._close_from(index)
         elif tag in _FORMATTING_TAGS and index > cell:
             self._end_formatting(index)
@@ -800,6 +823,8 @@ class _FilingHTMLParser(HTMLParser):
         self._track_visibility()
 
     def _close_from(self, index: int) -> None:
+        """Close this element and all inside it."""
+        unclosed: list[_OpenElement] = []
         while len(self._open) > index:
             element = self._open.pop()
             self._open_at[element.tag].pop()
@@ -811,11 +836,18 @@ class _FilingHTMLParser(HTMLParser):
                 self._painted_at,
                 self._colored_at,
                 self._inline_at,
-                self._styled_at,
             ):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
             self._record_hidden(element)
+            if element.tag in _MARKERS:
+                unclosed.clear()
+            elif element.tag in _FORMATTING_TAGS and len(self._open) > index:
+                unclosed.append(element)
+        while self._unclosed and self._unclosed[-1][0] >= index:
+            self._unclosed.pop()
+        if unclosed:
+            self._wait([*self._waiting(), *unclosed])
         self._track_visibility()
 
     def _record_hidden(self, element: _OpenElement) -> None:
@@ -1092,6 +1124,8 @@ class _FilingHTMLParser(HTMLParser):
             if self._run_start is None and not data.isspace():
                 self._run_start = self._pos
             self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
+        if not data.isspace():
+            self._reopen()
         self._append_data(data)
 
     # -- headings / sections -------------------------------------------------------

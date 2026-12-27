@@ -446,6 +446,11 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:white;background-color:#002060", False),
         ("color:white!important;color:black", True),
         ("color:white;color:bogus", True),
+        ("color:hsl(0,0%,100%)", True),
+        ("color:hsl(0 0% 100% / 1)", True),
+        ("color:hsl(210,50%,20%)", False),
+        ("-webkit-text-fill-color:#fff", True),
+        ("color:white;background-color:hsl(0,0%,100%)", True),
         ("color:white;background-color:rgba(0,0,0,0)", True),
         ("color:white;background-color:#00000000", True),
         ("color:white;background-color:bogus", True),
@@ -754,6 +759,8 @@ def test_white_text_shows_on_the_background_around_it() -> None:
         assert _texts(_parse(around.format(inner))) == ["Title"]
     for inner in ("background:white;color:black", "background:teal", "color:#FF0000"):
         assert _texts(_parse(around.format(inner))) == ["Title", "Draft"]
+    navy = '<div style="color:white;background:navy">Up {} on</div>'
+    assert _texts(_parse(navy.format('<span style="background:white">999</span>'))) == ["Up", "on"]
     clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
     assert _texts(_parse(clear.format(white))) == ["Results"]
     ended = f'<div><b style="background:navy"><i>x</i></b>{white}</div>'
@@ -801,6 +808,31 @@ def test_a_table_left_open_in_a_template_does_not_end_the_one_around_it() -> Non
     inner = "<template><table><tr><td>Draft</template>"
     parsed = _parse(f"<table><tr><td>A{inner}</td><td>B</td></tr></table>")
     assert [table.rows for table in parsed.tables] == [(("A", "B"),)]
+
+
+@pytest.mark.parametrize("hiding", ["hidden", 'style="display:none"', 'style="font-size:0"'])
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ("<div>Up <div><b {}>Draft</div> 999 million.</div>", ["Up"]),
+        ("<p><b {}>Draft</p><p>Draft.</p>", []),
+        ("<div><span><b {}>Draft</span> 999</div><div>Draft</div>", []),
+        ("<div><div><b {}>Draft</div> 999 <i>x</i></b> Up</div>", ["Up"]),
+        ("<ul><li><b {}>Draft<li>Draft</b> Up</ul>", ["Up"]),
+        # The end of a cell or a template ends it for good.
+        ("<table><tr><td><b {}>Draft</td></tr></table><div>Up</div>", ["Up"]),
+        ("<template><div><b {}>Draft</div></template><div>Up</div>", ["Up"]),
+    ],
+)
+def test_an_unclosed_hidden_formatting_element_hides_what_follows(
+    html: str, texts: list[str], hiding: str
+) -> None:
+    assert _texts(_parse(html.format(hiding))) == texts
+
+
+def test_text_that_waits_for_a_script_or_an_old_browser_is_not_a_passage() -> None:
+    for tag in ("div popover", 'div popover="manual"', "noframes", "noembed", "iframe"):
+        assert _texts(_parse(f"<{tag}>Draft</{tag.split()[0]}><div>Up</div>")) == ["Up"]
 
 
 def test_a_template_in_a_heading_does_not_end_it() -> None:
