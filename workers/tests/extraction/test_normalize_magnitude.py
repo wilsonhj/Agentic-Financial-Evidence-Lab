@@ -386,6 +386,8 @@ def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, sc
         ("a loss of $80 million to a profit of $5 million", "-80", "50", 6, ["high"]),
         ("a loss of $1 million to $20 million", "-20", "-1", 6, []),
         ("$120- to $125-million", "120", "125", 6, []),
+        ("($20) to $0 million", "-20", "0", 6, []),
+        ("($20) to $0 million", "-20", "0", 0, ["low"]),
         ("$120- to $125-million", "120", "125", 0, ["low", "high"]),
         ("$120 million to $125 million", "120", "125", 9, ["low", "high"]),
         ("$120 to $125 million", "120", "125", 0, ["low", "high"]),
