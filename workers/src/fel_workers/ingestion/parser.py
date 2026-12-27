@@ -107,6 +107,8 @@ _ENDS_TABLE_PART = {
 }
 # The end tag of one of these takes effect even while a block inside it is open.
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
+# Retrieval embeds no longer text, and one such passage would stop a filing's index.
+_MAX_RUN_BYTES = 8192
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 # None can hide anything itself, and a "/*" inside a string opens no comment.
@@ -215,7 +217,7 @@ _VALID = {
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|[sld]?v(?:w|h|i|b|min|max)"
 _TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
-_RELATIVE_UNIT = r"em|ex|ch|ic|cap|lh|%"
+_RELATIVE_UNIT = r"em|ex|ch|ic|cap|%"
 _OWN_SIZES = re.compile(r"(?:xx?-)?small|medium|(?:x{1,3}-)?large")
 _FONT_NAMES = frozenset("caption icon menu message-box small-caption status-bar initial".split())
 # What may stand before the size in the font shorthand.
@@ -235,15 +237,17 @@ _WHITE = re.compile(
     r"white|#f{3,4}|#f{6}|#f{8}|rgba?\( ?(?:255|100%)(?:[ ,]+(?:255|100%)){2} ?(?:[,/][^()]*)?\)"
 )
 _WHITE_BACKGROUND = re.compile(rf"(?:^| )(?:{_WHITE.pattern})(?: |$)")
-# A background with an image, a gradient or a color that is known and not see-through.
-_PAINT = re.compile(
-    r"(?:.* )?(?:''|[a-z-]*gradient\(.*|#(?:[0-9a-f]{3}f?|[0-9a-f]{6}(?:ff)?)"
+# The colors that are known and not see-through.
+_COLOR = re.compile(
+    r"#(?:[0-9a-f]{3}f?|[0-9a-f]{6}(?:ff)?)"
     r"|(?:rgb|hsl)a?\([^,/()]*(?:,[^,/()]*,[^,/()]*)?(?:[,/] ?(?:1|100%|0?\.[5-9])[^()]*)?\)"
     r"|(?:dark|medium|midnight|royal|steel|dodger|deepsky|cornflower|cadet|slate)?blue"
     r"|(?:dark|dim|slate|darkslate)?gr[ae]y|(?:dark|forest|sea|darkolive|olivedrab)?green"
     r"|(?:dark|indian|orange)?red|(?:dark)?orange|(?:saddle)?brown|black|navy|teal|maroon"
-    r"|purple|olive|indigo|firebrick|crimson)(?: .*)?"
+    r"|purple|olive|indigo|firebrick|crimson"
 )
+# A background with such a color, an image or a gradient.
+_PAINT = re.compile(rf"(?:.* )?(?:''|[a-z-]*gradient\(.*|{_COLOR.pattern})(?: .*)?")
 # Browsers read bgcolor on these only.
 _BGCOLOR_TAGS = frozenset(("body", "table", "tr", "marquee", *_CELLS, *_ROW_GROUPS))
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
@@ -391,8 +395,8 @@ class _Style:
     """A reader may not see it: it may be clipped, moved away or transparent."""
     visibility: str | None = None
     """The CSS visibility that it sets: visible, hidden or collapse."""
-    white: bool = False
-    """Its text is white, which a reader sees only on a background."""
+    white: bool | None = None
+    """Whether its text is white, which shows only on a background, if it sets a color."""
     painted: bool | None = None
     """Whether its background has a color other than white, if it sets one."""
     size: str | None = None
@@ -401,7 +405,7 @@ class _Style:
     @property
     def hides(self) -> bool:
         unseen = self.visibility in ("hidden", "collapse") or self.size == "zero"
-        return self.left_out or self.doubtful or self.white or unseen
+        return self.left_out or self.doubtful or bool(self.white) or unseen
 
 
 @dataclass
@@ -447,7 +451,8 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         absolute = re.search(rf"[0-9.](?:{_OWN_UNIT})(?![a-z])|{_UNTOLD.pattern}", value)
         if known and relative and not absolute:
             return "relative", _MAY_BE_ZERO.search(value) is not None
-        return "own", not known or _MAY_BE_ZERO.search(value) is not None
+        line = re.search(r"[0-9.]lh(?![a-z])", value)
+        return "own", not known or bool(line or _MAY_BE_ZERO.search(value))
     if name == "font":  # The font family comes last.
         words = value.split(" ")
         look = 0
@@ -458,7 +463,7 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         value = words[look]
     if size := _SIZE.fullmatch(value):
         number, unit = float(size[1]), size[2]
-        valid = re.fullmatch(rf"{_OWN_UNIT}|{_RELATIVE_UNIT}", unit) or (
+        valid = re.fullmatch(rf"{_OWN_UNIT}|{_RELATIVE_UNIT}|lh", unit) or (
             not unit and (number == 0 or (unitless and name == "font-size"))
         )
         if number < 0 or not valid:
@@ -468,6 +473,8 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         # Too small to read: about a pixel, or a tenth of the size around it.
         if re.fullmatch(_RELATIVE_UNIT, unit):
             return "relative", number < (10 if unit == "%" else 0.1)
+        if unit == "lh":  # Of the line height around it, which is not tracked.
+            return "own", True
         return "own", number < (0.1 if unit[:1] == "r" else _TINY_SIZE.get(unit, 1))
     if _OWN_SIZES.fullmatch(value) or (value == "initial" and name == "font-size"):
         return "own", False
@@ -540,7 +547,11 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             or (name == "text-indent" and "-" in value)
         )
     style.doubtful |= clips and (limits or len(tiny) == 2)
-    style.white = any(map(_WHITE.fullmatch, colors))
+    colors = list(filter(None, colors))
+    if any(map(_WHITE.fullmatch, colors)):
+        style.white = True
+    elif colors and all(map(_COLOR.fullmatch, colors)):
+        style.white = False
     set_to = list(filter(None, backgrounds))
     if any(map(_WHITE_BACKGROUND.search, set_to)):
         style.painted = False
@@ -608,6 +619,7 @@ class _FilingHTMLParser(HTMLParser):
         self._visibility_at: list[int] = []  # Those that set a visibility.
         self._sized_at: list[int] = []  # Those that set a font size.
         self._painted_at: list[int] = []  # Those that have a background.
+        self._colored_at: list[int] = []  # Those that set a text color.
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
         self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide text.
         self._invisible_from: int | None = None
@@ -714,8 +726,10 @@ class _FilingHTMLParser(HTMLParser):
             index = len(self._open)
             if style.painted is not None:
                 self._painted_at.append(index)
-            on_background = self._on_background() if style.painted is None else style.painted
-            style.doubtful |= style.white and not on_background
+            if style.white is not None:
+                self._colored_at.append(index)
+            if style.painted is not None or style.white is not None:
+                style.doubtful |= self._white_on_white(style)
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
                 self._blocks_at.append(index)
@@ -795,6 +809,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._visibility_at,
                 self._sized_at,
                 self._painted_at,
+                self._colored_at,
                 self._inline_at,
                 self._styled_at,
             ):
@@ -820,14 +835,20 @@ class _FilingHTMLParser(HTMLParser):
             else "visible"
         )
 
-    def _on_background(self) -> bool:
-        """Whether the innermost background here has a color other than white."""
-        while self._painted_at and (
-            self._painted_at[-1] >= len(self._open)
-            or self._open[self._painted_at[-1]].style.painted is None
-        ):
-            self._painted_at.pop()  # That element ended early.
-        return bool(self._painted_at and self._open[self._painted_at[-1]].style.painted)
+    def _white_on_white(self, style: _Style) -> bool:
+        """Whether a new element shows white text and no other background behind it."""
+        for indexes, name in ((self._colored_at, "white"), (self._painted_at, "painted")):
+            # The elements that ended early set nothing any more.
+            while indexes and indexes[-1] < len(self._open):
+                if getattr(self._open[indexes[-1]].style, name) is not None:
+                    break
+                indexes.pop()
+        white, painted = style.white, style.painted
+        if white is None and self._colored_at:
+            white = self._open[self._colored_at[-1]].style.white
+        if painted is None and self._painted_at:
+            painted = self._open[self._painted_at[-1]].style.painted
+        return bool(white and not painted)
 
     def _shows_text(self) -> bool:
         """Whether text here is visible and has a size."""
@@ -886,6 +907,8 @@ class _FilingHTMLParser(HTMLParser):
             parts = self.visible_parts(start, end, surely=run)
             # As in _end_run, but the letter must be one that the reader sees.
             if not run or any(any(map(str.isalpha, text[a:b])) for a, b in parts):
+                if run:
+                    parts = [piece for a, b in parts for piece in _split_long(text, a, b)]
                 visible += [(section, a, b) for a, b in parts]
         self.paragraph_ranges = visible
 
@@ -1001,6 +1024,10 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _ENDS_PARAGRAPH:
             self._end_run()
         self._close_element(tag)
+        if tag == "template":  # It ends the table and the heading left open in it.
+            del self._table_stack[len(self._open_at["table"]) :]
+            if not any(map(self._open_at.__getitem__, _HEADING_LEVELS)):
+                self._heading_start = None
         if tag in _HEADING_LEVELS and self._heading_start is not None:
             self._close_heading()
         elif tag == "p" and self._block_start is not None:
@@ -1233,6 +1260,22 @@ def _trim_range(text: str, start: int, end: int) -> tuple[int, int]:
     while end > start and text[end - 1].isspace():
         end -= 1
     return start, end
+
+
+def _split_long(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Split a range between words where it is too long to embed."""
+    pieces: list[tuple[int, int]] = []
+    while True:
+        start, end = _trim_range(text, start, end)
+        limit = text[start : min(end, start + _MAX_RUN_BYTES)].encode()[:_MAX_RUN_BYTES]
+        cut = start + len(limit.decode(errors="ignore"))
+        if cut >= end:
+            return [*pieces, (start, end)]
+        if not text[cut].isspace():
+            space = text.rfind(" ", start, cut)
+            cut = space if space > start else cut
+        pieces.append((start, cut))
+        start = cut
 
 
 def parse_filing(

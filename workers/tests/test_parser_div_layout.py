@@ -748,6 +748,12 @@ def test_white_text_shows_on_the_background_around_it() -> None:
     for inner in ("background:white", "background:white none", "background:#FFF repeat"):
         nested = f'<div style="background:navy"><div style="{inner};color:white">Draft</div></div>'
         assert _texts(_parse(nested)) == []
+    # The color is inherited, so a background inside can hide the text too.
+    around = '<div style="background:navy;color:white">Title<div style="{}">Draft</div></div>'
+    for inner in ("background:white", "background:white;color:inherit"):
+        assert _texts(_parse(around.format(inner))) == ["Title"]
+    for inner in ("background:white;color:black", "background:teal", "color:#FF0000"):
+        assert _texts(_parse(around.format(inner))) == ["Title", "Draft"]
     clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
     assert _texts(_parse(clear.format(white))) == ["Results"]
     ended = f'<div><b style="background:navy"><i>x</i></b>{white}</div>'
@@ -783,6 +789,50 @@ def test_a_visible_row_group_shows_in_a_collapsed_table() -> None:
 
 def test_a_template_ends_the_table_left_open_in_it() -> None:
     assert _texts(_parse("<template><table><tr><td>Draft</template><p>Up.</p>")) == ["Up."]
+
+
+@pytest.mark.parametrize("left_open", ["<table><tr><td>Draft", "<table><tr>", "<h2>Draft"])
+def test_what_a_template_leaves_open_does_not_swallow_later_blocks(left_open: str) -> None:
+    after = f"<template>{left_open}</template><div>Revenue grew.</div>"
+    assert _texts(_parse(after)) == ["Revenue grew."]
+
+
+def test_a_table_left_open_in_a_template_does_not_end_the_one_around_it() -> None:
+    inner = "<template><table><tr><td>Draft</template>"
+    parsed = _parse(f"<table><tr><td>A{inner}</td><td>B</td></tr></table>")
+    assert [table.rows for table in parsed.tables] == [(("A", "B"),)]
+
+
+def test_a_template_in_a_heading_does_not_end_it() -> None:
+    parsed = _parse("<h2>Item 7<template>x</template> Results</h2><div>Up</div>")
+    assert [section.heading for section in parsed.sections][1:]
+    assert _texts(parsed) == ["Up"]
+
+
+def test_a_line_height_size_restores_text_but_is_doubtful() -> None:
+    zero = '<div style="font-size:0;line-height:12px">{}</div>'
+    assert _texts(_parse(zero.format('<p style="font-size:1lh">Revenue grew.</p>'))) == [
+        "Revenue grew."
+    ]
+    assert _texts(_parse(zero.format('<div style="font-size:1lh">Draft</div>'))) == []
+    assert _texts(_parse(zero.format('<p style="font-size:-1lh">Draft</p>'))) == []
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "Revenue grew in every région this year.<br><br>" * 400,
+        "Revenue grew in every région this year. " * 400,
+        "é" * 9000,
+    ],
+)
+def test_a_long_block_is_split_into_passages_that_can_be_embedded(block: str) -> None:
+    parsed = _parse(f"<div>{block}</div>")
+    texts = _texts(parsed)
+    assert len(texts) > 1 and all(0 < len(text.encode()) <= 8192 for text in texts)
+    assert "".join("".join(texts).split()) == "".join(block.replace("<br>", "").split())
+    if " " in block:  # Only between words.
+        assert " ".join(texts).split() == block.replace("<br>", " ").split()
 
 
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
