@@ -10,8 +10,8 @@ Stdlib-only (``html.parser``); no new root dependency. Produces:
   outside tables gets one span per ``<p>`` or, in filings laid out with
   ``<div>``, one per run of text between block boundaries (issue #478).
   Text that the filing hides from its reader with an attribute or an inline
-  style is never a passage. The rules of a ``<style>`` element are not matched:
-  if one may hide text, only ``<p>`` and table rows are cited;
+  style is never a passage. Style sheets are not read: a filing that has one
+  gets no spans for its ``<div>`` runs;
 - extracted tables (caption, header row, body rows) with nested-table
   support — both the outer and inner tables are emitted, outer rows intact;
 - raw inline-XBRL facts (nesting supported via a fact stack) with their
@@ -509,12 +509,11 @@ def _paper(value: str) -> set[_Rgb | None]:
         if found in _NAMED_COLORS or found[0] == "#" or found[-1] == ")":
             color, opacity = _rgb(found)
             papers |= {color} if opacity >= 1 else {color, None} if opacity > 0 else {None}
-        elif found == "transparent":
+        elif found == "transparent" or _IMAGES.fullmatch(found):  # It may be small.
             papers.add(None)
-        elif found == "currentcolor" or (found[-1] == "(" and not _IMAGES.fullmatch(found)):
+        elif found == "currentcolor" or found[-1] == "(":
             papers.add(_UNREADABLE)
-    # An image may be clear, small or missing.
-    return papers if papers and "(" not in _COLOR_IN.sub("", value) else papers | {None}
+    return papers or {None}
 
 
 def _alike(some: Iterable[_Rgb], others: Collection[_Rgb]) -> bool:
@@ -672,22 +671,6 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     return style
 
 
-def _sheet_may_hide(css: str) -> bool:
-    """Whether any rule of a style sheet could hide text, whatever it applies to."""
-    css = _CSS_STRING_OR_COMMENT.sub(lambda found: " " if found[0][0] == "/" else " '' ", css)
-    if "@import" in css.lower():
-        return True
-    for rule in re.split("[{}]", css):
-        style = _style("", {"style": rule})
-        inks = {color or _BLACK for color in style.inks or (None,)}
-        papers = {color or _WHITE for color in style.papers or (None,)}
-        if style.left_out or style.doubtful or style.size == "zero" or _alike(inks, papers):
-            return True
-        if style.visibility in ("hidden", "collapse"):
-            return True
-    return False
-
-
 class _FilingHTMLParser(HTMLParser):
     """Single-pass walk building canonical text, sections, spans, and facts."""
 
@@ -741,7 +724,6 @@ class _FilingHTMLParser(HTMLParser):
         self._hidden_ranges: list[tuple[int, int]] = []
         self._doctype = False
         self._doubtful_ranges: list[tuple[int, int]] = []
-        self._sheets: list[str] = []  # The text of each <style>.
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -816,8 +798,6 @@ class _FilingHTMLParser(HTMLParser):
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
                 self._close_from(self._innermost(name))
-        if tag == "link" and "stylesheet" in (attrs.get("rel") or "").lower():
-            self._root.doubtful = True  # It cannot be read here.
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS:
             style = _style(tag, attrs, unitless=not self._doctype)
@@ -1046,7 +1026,6 @@ class _FilingHTMLParser(HTMLParser):
             self._blended_from = None
 
     def _merge_hidden_ranges(self) -> None:
-        self._root.doubtful |= _sheet_may_hide("".join(self._sheets))
         # As in a browser, an element without an end tag hides all that follows.
         self._close_from(0)
         if self._root.left_out:
@@ -1120,6 +1099,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
+        if tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower():
+            self._root.doubtful = True  # Its rules may hide any text.
         if tag == "ix:header":
             self._in_ix_header = True
             return
@@ -1271,8 +1252,6 @@ class _FilingHTMLParser(HTMLParser):
             if self._run_start is None and not data.isspace():
                 self._run_start = self._pos
             self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
-        if self._open and self._open[-1].tag == "style":
-            self._sheets.append(data)
         if not data.isspace():
             self._reopen()
         self._append_data(data)

@@ -104,9 +104,9 @@ def test_a_marker_before_the_words_stays_in_the_passage() -> None:
     assert _texts(parsed) == ["(1) Net of tax."]
 
 
-def test_title_and_style_text_is_not_prose() -> None:
+def test_title_and_script_text_is_not_prose() -> None:
     parsed = parse_filing(
-        b"<html><head><title>abcd-20260331</title><style>div {color: red}</style></head>"
+        b"<html><head><title>abcd-20260331</title><script>let red = 1;</script></head>"
         b"<body><div>Text.</div></body></html>"
     )
     _verify(parsed)
@@ -471,7 +471,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:navy;-webkit-text-fill-color:#eee", True),
         ("background-color:rgba(204,238,255,0.3)", False),
         ("color:white;background:linear-gradient(white, #fff)", True),
-        ("color:white;background:linear-gradient(navy, teal)", False),
+        ("color:white;background:linear-gradient(navy, navy) 0 0/0 0", True),
+        ("color:black;background:linear-gradient(tan, #eee)", False),
         ("color:#002060;background:#002060", True),
         ("color:rgb(0, 32, 96);background:#012161 none", True),
         ("color:#fefefe", True),
@@ -911,26 +912,18 @@ def test_visible_colors_show_inside_white_text() -> None:
 
 
 @pytest.mark.parametrize(
-    ("css", "hidden"),
+    "sheet",
     [
-        (".x{display:none}", True),
-        ("p{margin:0}.x{visibility:hidden", True),
-        ("@media all{p{margin:0} .x{font-size:0pt}}", True),
-        (".x{p{margin:0} display:none}", True),
-        (".x{color:#fff}", True),
-        ("@import url(a.css);", True),
-        ("/* .x{display:none} */ p:first-child{margin:0;font-size:10pt}", False),
-        ("th{background:navy;color:white} td[a='}display:none']{color:black}", False),
+        "<style>.x{display:none}</style>",
+        "<style>.x{color:navy}</style><style>div{background:navy}</style>",
+        '<link rel="stylesheet" href="a.css">',
+        "<ix:header><style>.x{display:none}</style></ix:header>",
     ],
 )
-def test_a_style_sheet_that_may_hide_text_holds_back_new_passages(css: str, hidden: bool) -> None:
-    html = f'<style>{css}</style><div class="x">Draft figure.</div><p>Seen.</p>'
-    assert _texts(_parse(html)) == (["Seen."] if hidden else ["Draft figure.", "Seen."])
-
-
-def test_a_linked_style_sheet_holds_back_new_passages() -> None:
-    html = '<link rel="stylesheet" href="a.css"><div>Draft</div><p>Seen.</p>'
-    assert _texts(_parse(html)) == ["Seen."]
+def test_a_style_sheet_holds_back_new_passages_only(sheet: str) -> None:
+    table = "<table><tr><td>Revenue</td><td>5</td></tr></table>"
+    html = f'{sheet}<div class="x">Draft figure.</div>{table}<p>Seen.</p>'
+    assert _texts(_parse(html)) == ["Revenue 5", "Seen."]
 
 
 def test_text_that_waits_for_a_script_or_an_old_browser_is_not_a_passage() -> None:
