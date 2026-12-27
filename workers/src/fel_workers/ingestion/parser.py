@@ -279,6 +279,11 @@ _BOX = (
     *("grid", "grid-template", "column-height"),
     *(f"grid-{kind}-{track}" for kind in ("auto", "template") for track in ("rows", "columns")),
 )
+# A line through the text covers it only with a color or thickness of its own.
+_PLAIN_LINE = re.compile(
+    r"(?:(?:none|underline|overline|line-through|blink|solid|double|dotted|dashed|wavy|auto|all"
+    r"|from-font|currentcolor|initial|inherit|unset|revert|revert-layer)(?: |$))+"
+)
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -697,7 +702,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         wins["display"] = (False, "none")
     if tag == "font" and re.match(r"\s*[-+]?[0-9]", attrs.get("size") or ""):
         wins["font-size"] = (False, "own")
-    limits = tiny = clips = False
+    limits = tiny = clips = lined = shrinks = False
+    struck = tag in ("del", "s", "strike")
     own_sizes: dict[str, bool] = {}
     for declaration in css.split(";") if readable else ():
         name, _, value = declaration.partition(":")
@@ -744,23 +750,28 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         for changed in _VALID if resets else (name,):
             new = "?" if untold else value
             if resets and changed == "font-size":
-                new = "own" if untold or value == "initial" else "relative"
+                new = "own" if value == "initial" else "relative"
             if changed in _VALID and _VALID[changed].fullmatch(new):
                 if mark or not wins.get(changed, (False, ""))[0]:
                     wins[changed] = (bool(mark), new)
-        if name in ("height", "width"):
+        if name in _BOX and name != "line-height":
             length = _SIZE.fullmatch(value)
-            told = length is not None and length[2] in _PIXELS and length[2] not in ("", "%")
-            own_sizes[name] = told and own_sizes.get(name, True)
+            told = length is not None and length[2] in ("px", "pt", "pc", "in", "cm", "mm", "q")
+            if name in ("height", "width"):
+                own_sizes[name] = told and own_sizes.get(name, True)
+            shrinks = shrinks or not (told or name in ("height", "width") or value == "none")
+        if name.removeprefix("-webkit-").startswith("text-decoration"):
+            struck = struck or "line-through" in value or "(" in value
+            lined = lined or _PLAIN_LINE.fullmatch(value) is None
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
         tiny = tiny or (name in _BOX and any(map(_is_tiny, re.split("[ /]+", value))))
         limits = limits or tiny or (name == "text-indent" and "-" in value)
-    style.doubtful |= clips and limits
+    style.doubtful |= (clips and limits) or (struck and lined)
     # A box of its own height and width does not shrink around what it holds.
-    style.clips = clips and not (own_sizes.get("height") and own_sizes.get("width"))
+    style.clips = clips and (shrinks or not (own_sizes.get("height") and own_sizes.get("width")))
     # The parts of a table grow with what they hold.
     style.tiny = tiny and tag not in ("table", "tr", *_CELLS)
     style.inks = frozenset(inks) if inks else None
@@ -947,6 +958,7 @@ class _FilingHTMLParser(HTMLParser):
                 if len(self._open) > len(self._open_at["html"]) + len(self._open_at["body"]):
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
+                    self._root.doubtful |= style.clips or style.tiny
                     style = _Style()
             elif tag == "table" and style.size is None and not self._doctype:
                 style.size = "own"  # Without a doctype, a table does not inherit the font size.
@@ -1293,6 +1305,7 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _BLOCK_TAGS:
             self._newline()
         self._open_element(tag, attr_map)
+        self._end_heading_left_open()
         if tag in _HEADING_LEVELS:
             self._heading_start = self._pos
             self._heading_level = _HEADING_LEVELS[tag]
@@ -1369,6 +1382,8 @@ class _FilingHTMLParser(HTMLParser):
             del self._table_stack[len(self._open_at["table"]) :]
             if not any(map(self._open_at.__getitem__, _HEADING_LEVELS)):
                 self._heading_start = None
+        if tag not in _HEADING_LEVELS:
+            self._end_heading_left_open()
         if tag in _HEADING_LEVELS and self._heading_start is not None:
             self._close_heading()
         elif tag == "p" and self._block_start is not None:
@@ -1438,6 +1453,13 @@ class _FilingHTMLParser(HTMLParser):
         self._append_data(data)
 
     # -- headings / sections -------------------------------------------------------
+
+    def _end_heading_left_open(self) -> None:
+        """End a heading without an end tag of its own where the element around it ends."""
+        if self._heading_start is not None and not any(
+            map(self._open_at.__getitem__, _HEADING_LEVELS)
+        ):
+            self._close_heading()
 
     def _close_heading(self) -> None:
         start = self._heading_start if self._heading_start is not None else self._pos

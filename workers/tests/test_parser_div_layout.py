@@ -510,6 +510,11 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("content:url(a.png)", True),
         ("mix-blend-mode:screen", True),
         ("mix-blend-mode:normal", False),
+        ("text-decoration:line-through white 40px", True),
+        ("text-decoration-line:line-through;text-decoration-thickness:40px", True),
+        ("-webkit-text-decoration:line-through white", True),
+        ("text-decoration:line-through", False),
+        ("text-decoration:underline;text-decoration-color:#0000ff", False),
         ("-webkit-text-stroke:20px white", True),
         ("-webkit-text-stroke-width:20px", True),
         ("outline:20px solid white;outline-offset:-9px", True),
@@ -966,6 +971,16 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
             "</div>",
             ["Up"],
         ),
+        (
+            '<div style="overflow:hidden;height:11in;width:8in;max-height:100%">'
+            '<div style="height:0">Draft</div></div>',
+            [],
+        ),
+        (
+            '<div style="overflow:hidden;height:11in;width:50vw"><div style="height:0">Draft</div>'
+            "</div>",
+            [],
+        ),
         # A box with a size of its own does not shrink around the one inside.
         (
             '<div style="overflow:hidden;height:11in;width:8in"><span style="width:1pt">Up</span>'
@@ -981,6 +996,17 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
 )
 def test_a_tiny_box_in_one_that_clips_is_doubtful(html: str, texts: list[str]) -> None:
     assert _texts(_parse(html)) == texts
+
+
+def test_a_reset_with_a_variable_keeps_a_size_of_zero_from_around_it() -> None:
+    for tag in ("p", "h2", "div"):
+        draft = f'<{tag} style="all:var(--x)">Draft</{tag}>'
+        assert _texts(_parse(f'<div style="font-size:0">{draft}</div><p>Up</p>')) == ["Up"]
+
+
+def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
+    draft = '<div style="overflow:hidden;height:100%">Draft</div>'
+    assert _texts(_parse(f'<div><body style="height:0">{draft}</div><p>Up</p>')) == ["Up"]
 
 
 def test_a_reset_with_a_variable_may_show_a_hidden_paragraph() -> None:
@@ -1047,6 +1073,20 @@ def test_a_visible_row_group_shows_in_a_collapsed_table() -> None:
 
 def test_a_template_ends_the_table_left_open_in_it() -> None:
     assert _texts(_parse("<template><table><tr><td>Draft</template><p>Up.</p>")) == ["Up."]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<div><h2>Results</div><div>Revenue grew.</div>",
+        "<table><tr><td><h2>Results</td></tr></table><div>Revenue grew.</div>",
+        "<table><tr><td><h2>Results<td></table><div>Revenue grew.</div>",
+    ],
+)
+def test_a_heading_left_open_ends_with_the_element_around_it(html: str) -> None:
+    parsed = _parse(html)
+    assert "Revenue grew." in _texts(parsed)
+    assert [section.heading for section in parsed.sections][1:] == ["Results"]
 
 
 @pytest.mark.parametrize("left_open", ["<table><tr><td>Draft", "<table><tr>", "<h2>Draft"])
