@@ -388,6 +388,11 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         *(("", "top:40%", None), ("height:100px", "top:1%", None), ("height:0", "top:40%", None)),
         *(("min-height:100px", "top:40%", None), ("height:100px;height:auto", "top:40%", None)),
         *(("height:100px", "top:40%", ["Costs:"]), ("height:50%", "top:40%", ["Costs:"])),
+        *(("height:inherit", "top:40%", ["Costs:"]), ("height:stretch", "top:40%", ["Costs:"])),
+        ("height:-webkit-fill-available", "top:40%", ["Costs:"]),
+        ("-webkit-logical-height:100px", "top:40%", ["Costs:"]),
+        ("width:300px;aspect-ratio:1", "top:40%", ["Costs:"]),
+        *(("height:fit-content", "top:40%", None), ("min-height:inherit", "top:40%", None)),
         *(("height:var(--h)", "bottom:-40%", ["Costs:"]), ("", "top:18px", ["Costs:"])),
         *(("", "top:40%;top:18px", ["Costs:"]), ("", "top:18px;top:40%", None)),
     ):
@@ -1133,6 +1138,21 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
         (f"{row};justify-content:end;justify-content:start", ""),
     ):
         assert _texts(_parse(box.format(f"{around};width:0", style))) == ["Draft."], (around, style)
+    # A browser ignores what the property does not take.
+    for around, ignored in (
+        *(
+            (f"{row};height:0;align-items:end", "auto"),
+            (f"{row};height:0;align-items:end", "right"),
+        ),
+        *((f"{column};width:0;align-items:end", "left"), ("width:0", "space-between")),
+        (f"{row};width:0;justify-content:end", "baseline"),
+        (f"{row};width:0;place-content:end", "start auto"),
+    ):
+        prop = around.split(";")[-1].split(":")[0]
+        texts = _texts(_parse(box.format(f"{around};{prop}:{ignored}", "")))
+        assert texts == (["Draft."] if prop == "width" else []), (around, ignored)
+    kept = f"{column};width:0;align-items:start;align-items:right"
+    assert _texts(_parse(box.format(kept, ""))) == ["Draft."]
     # In a short box, the other direction counts.
     for around, style, texts in (
         *((f"{row};justify-content:center", "", ["Draft."]), (f"{row};align-items:end", "", [])),
@@ -1150,6 +1170,18 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
         '<div style="width:0"><div style="width:90px"><b style="float:right">Seen.</b></div></div>'
     )
     assert _texts(_parse(inner)) == ["Seen."]
+    # One with a place of its own is placed from the box around it that has a position.
+    right = '<span style="position:absolute;right:0">Draft.</span>'
+    nested = f'<div style="position:relative;width:0"><div style="{{}}">{right}</div></div>'
+    assert _texts(_parse(nested.format("width:300px"))) == []
+    assert _texts(_parse(nested.format("width:300px;position:relative"))) == ["Draft."]
+
+
+@pytest.mark.parametrize("tag", ['<img style="width:1px">', "<embed>", '<input style="x:y">'])
+def test_a_page_may_start_with_a_tag_that_never_closes(tag: str) -> None:
+    assert _texts(parse_filing(f"{tag}<p>Text.</p>".encode())) == ["Text."]
+    inside = f'<div>One <span style="display:block">and {tag} two.</span></div>'
+    assert _texts(_parse(inside)) == ["One", "and two."]
 
 
 @pytest.mark.parametrize(
@@ -1250,7 +1282,7 @@ def test_a_hidden_element_that_ends_early_hides_the_block_in_it_so_far() -> None
     ):
         end = f"</{showing[1:].split(' ')[0].rstrip('>')}>"
         early = f'<div><b style="{hiding}">x{showing}Draft</b>Up{end}</div><div>Later.</div>'
-        assert _texts(_parse(early)) == ["Later."], (hiding, showing)
+        assert _texts(_parse(early)) == ["Up", "Later."], (hiding, showing)
         late = f'<div><b style="{hiding}">x{showing}Seen{end}</b></div>'
         assert _texts(_parse(late)) == ["Seen"], (hiding, showing)
 
