@@ -88,7 +88,7 @@ _TEXT_TAGS = tuple("title iframe noembed noframes noscript plaintext textarea xm
 # A browser shows something else, or nothing, in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
-_SELDOM_SEEN_TAGS = frozenset("datalist details marquee object".split())
+_SELDOM_SEEN_TAGS = frozenset("datalist details fencedframe marquee object".split())
 _VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
@@ -104,6 +104,7 @@ _TABLE_PARTS = frozenset(("caption", "colgroup", "tr", *_CELLS, *_ROW_GROUPS))
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
 _MAX_UNCLOSED = 100  # Not a rule of browsers: it bounds the work on a hostile filing.
+_UNENDED = 8  # A browser never quite ends a formatting element that holds so many blocks.
 _MARKERS = (*_SCOPES, "template")  # An unclosed formatting element ends with these.
 _BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template", "html", "body"}
 # The other blocks go inside no formatting element that a browser would have to reopen.
@@ -191,6 +192,8 @@ _MAY_HIDE = {
     **dict.fromkeys(
         ("transform", "-webkit-transform"),
         re.compile(
+            # Repeated functions add up.
+            r".*(scale|translate).*\1.*|"
             rf"(?!(?:none|(?:(?:scale(?:x|y|3d)?\({_FACTOR}(?:,{_FACTOR}){{0,2}}\)|rotatez?\([^()]*\)"
             rf"|translate(?:x|y|3d)?\({_SHIFT}(?:,{_SHIFT}){{0,2}}\)) ?)+)$).*"
         ),
@@ -585,7 +588,8 @@ def _html_color(value: str) -> _Rgb:
     """Read the color of an HTML attribute, which may leave out the "#"."""
     value = value.strip().lower()
     if _HEX.fullmatch(value):
-        value = f"#{value}"
+        # Each of three digits is then a whole channel, unlike after a "#".
+        value = "#" + (value if len(value) == 6 else "".join(f"0{digit}" for digit in value))
     # A browser makes some color of anything else.
     return _rgb(value)[0] if value in _NAMED_COLORS or len(value) in (4, 7) else _UNREADABLE
 
@@ -675,15 +679,22 @@ def _is_tiny(size: str) -> bool:
 
 
 def _escaped(found: re.Match[str]) -> str:
-    return chr(min(int(found[1], 16), 0x10FFFF)).lower() if found[1] else found[2]
+    return chr(min(int(found[1], 16), 0x10FFFF)) if found[1] else found[2]
 
 
-def _unescaped(css: str) -> str | None:
-    """The CSS without its escapes, or None if they stand for more than parts of a word."""
-    if not all(re.fullmatch(r"[a-z0-9_-]", _escaped(found)) for found in _ESCAPE.finditer(css)):
-        return None
-    plain = _ESCAPE.sub(_escaped, css)
-    return None if "\\" in plain else plain
+def _unescaped(css: str, plain: str = "[A-Za-z]") -> str | None:
+    """The CSS without its escapes, or None if one may not stand for a plain letter.
+
+    After a digit it starts a unit, as "e" would not.
+    """
+    for found in _ESCAPE.finditer(css):
+        if (
+            not re.fullmatch(plain, _escaped(found))
+            or css[max(found.start() - 1, 0) : found.start()].isdigit()
+        ):
+            return None
+    css = _ESCAPE.sub(_escaped, css).lower()
+    return None if "\\" in css else css
 
 
 def _flex(value: str) -> tuple[float, str]:
@@ -691,13 +702,15 @@ def _flex(value: str) -> tuple[float, str]:
     words = [(word, _SIZE.fullmatch(word)) for word in value.split(" ")]
     numbers = [float(size[1]) for _, size in words if size and not size[2]]
     sizes = [word for word, size in words if "(" in word or (size and size[2])]
-    known = sum(word in ("auto", "content") for word, _ in words)
-    if "(" in value or len(numbers) + len(sizes) + known < len(words):
-        return 0, sizes[0] if sizes else "auto"
-    grow = numbers[0] if numbers else 1
-    if sizes or known:
-        return grow, sizes[0] if sizes else "auto"
-    return grow, "0px" if len(numbers) < 3 else str(numbers[2])
+    kinds = "".join(
+        ("b" if size[2] else "n") if size else "b" if word in ("auto", "content") else "?"
+        for word, size in words
+    )
+    valid = re.fullmatch("nn?b?|bn?n?|nnn", kinds) and "-" not in value
+    basis = sizes[0] if sizes else "0px" if valid and "b" not in kinds else "auto"
+    if not valid or (kinds == "nnn" and numbers[2]):
+        return 0, basis
+    return numbers[0] if numbers else 1, basis
 
 
 def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
@@ -738,13 +751,18 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     own_sizes: dict[str, bool] = {}
     for declaration in css.split(";") if readable else ():
         if "\\" in declaration:
-            plain = _unescaped(declaration)
-            if plain is None:  # It may set any property to any value.
-                for changed in _VALID:
-                    if "!" in declaration or not wins.get(changed, (False, ""))[0]:
+            before, _, after = declaration.partition(":")
+            name, plain = (_unescaped(before, "[A-Za-z-]") or "").strip(), _unescaped(after)
+            joined = _ESCAPE.sub("", declaration).endswith("\\")  # It goes on after the ";".
+            if joined or plain is None:  # It may set these properties to any value.
+                name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
+                for changed in _VALID if joined or name == "all" else {name} & _VALID.keys():
+                    if joined or "!" in after or not wins.get(changed, (False, ""))[0]:
                         wins[changed] = (False, "relative" if changed == "font-size" else "?")
+                if joined:
+                    break  # Where the next declaration starts is not known.
                 continue
-            declaration = plain
+            declaration = f"{name}:{plain}"
         name, _, value = declaration.partition(":")
         value, mark, priority = value.partition("!")
         name, value, priority = (
@@ -1025,7 +1043,8 @@ class _FilingHTMLParser(HTMLParser):
                 # Sizes in units of the root are then zero too.
                 self._root.doubtful |= tag == "html" and style.size == "zero"
                 roots = len(self._open_at["html"]) + len(self._open_at["body"])
-                if repeated or len(self._open) > roots:
+                late = len(self._open) > roots or (tag == "html" and bool(self._open_at["body"]))
+                if repeated or late:
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
                     self._root.doubtful |= style.clips or style.tiny
@@ -1034,7 +1053,9 @@ class _FilingHTMLParser(HTMLParser):
                     self._root.doubtful |= any(map(attrs.get, self._links)) or (
                         bool(style.inks or style.papers) and self._root_colored
                     )
-                    style = _Style()
+                    style = (
+                        _Style() if late else _Style(visibility=style.visibility, size=style.size)
+                    )
             elif tag == "table" and style.size is None and not self._doctype:
                 style.size = "own"  # Without a doctype, a table does not inherit the font size.
             elif tag in ("tr", *_ROW_GROUPS):
@@ -1180,6 +1201,9 @@ class _FilingHTMLParser(HTMLParser):
         As in a browser, the inline elements inside it end too, except other
         formatting elements.
         """
+        if len(self._blocks_at) - bisect_left(self._blocks_at, index) >= _UNENDED:
+            # It opens the element again for the text that follows.
+            self._root.doubtful |= self._open[index].style != _Style()
         ended = [index]
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())

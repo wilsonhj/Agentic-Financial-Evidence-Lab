@@ -25,6 +25,9 @@ _IX_HEADER = """
 _FACT = '<ix:nonFraction name="us-gaap:Assets" contextRef="c1" unitRef="usd">{}</ix:nonFraction>'
 
 
+_SHOWN = "visibility:visible;font-size:10pt"
+
+
 def _parse(html: str) -> ParsedDocument:
     parsed = parse_filing(f"<html><body>{html}</body></html>".encode())
     _verify(parsed)
@@ -324,6 +327,24 @@ def test_an_end_tag_that_a_browser_ignores_reveals_nothing(html: str) -> None:
     assert _texts(_parse(f"{html}<div>Seen.</div>")) == ["Seen."]
 
 
+def test_an_end_tag_does_not_end_an_element_that_holds_eight_blocks() -> None:
+    def texts(start: str, blocks: int) -> list[str]:
+        html = f"{start}x{'<div>' * blocks}</b>Figure{'</div>' * blocks}<p>Seen.</p>"
+        return _texts(_parse(html))
+
+    assert texts("<b hidden>", 7) == ["Figure", "Seen."]
+    assert texts("<b hidden>", 8) == ["Seen."]  # As on main, a <p> stays.
+    assert "Figure" in texts("<b>", 8)
+
+
+def test_a_fenced_frame_may_not_show_its_text() -> None:
+    frame = "<fencedframe>{}</fencedframe>"
+    assert _texts(_parse(frame.format("Draft"))) == []
+    spliced = f"<div>Income was {frame.format(999)} million.</div>"
+    assert not any("999" in text for text in _texts(_parse(spliced)))
+    assert _texts(_parse(frame.format("<p>Up</p>"))) == ["Up"]  # Not every browser has these.
+
+
 @pytest.mark.parametrize(
     ("html", "texts"),
     [
@@ -601,6 +622,10 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:rgb(0 0 0 / 1%)", True),
         ("color:rgba(0,0,0,1e-9)", True),
         ("transform:scale(-0)", True),
+        ("transform:scale(0.1) scale(0.1) scale(0.1)", True),
+        ("transform:scale(0.1) rotate(5deg) scaleX(0.1)", True),
+        ("transform:" + "translateX(-99px) " * 20, True),
+        ("transform:scale(0.67) translate(2px, 3px)", False),
         ("text-indent:-999px", True),
         ("margin-top:-9in", True),
         ("block-size:0;overflow:hidden", True),
@@ -879,6 +904,10 @@ def test_color_attributes_may_leave_out_the_number_sign() -> None:
         assert _texts(_parse(f'<div><font color="{white}">Draft</font></div>')) == []
         page = f'<body bgcolor="{white}"><div style="color:white">Draft</div>'
         assert _texts(parse_filing(f"{page}<p>Seen.</p>".encode())) == ["Seen."]
+    # Without the sign, each of three digits is a whole channel: "fff" is almost black.
+    for page in ('<body bgcolor="fff"><div>', '<body bgcolor="000"><div><font color="fff">'):
+        assert _texts(parse_filing(f"{page}Draft</div><p>Seen.</p>".encode())) == ["Seen."]
+    assert _texts(_parse('<div><font color="fff">Up</font></div>')) == ["Up"]
     up = '<div><font color="ffffff">Up</font></div>'
     assert _texts(parse_filing(f'<body bgcolor="002060">{up}'.encode())) == ["Up"]
     # Browsers do not read bgcolor on a <div>.
@@ -1003,7 +1032,16 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
         ('<div style="flex:1 1 0px;overflow:hidden">Up</div>', ["Up"]),
         ('<div style="flex-basis:0;flex-grow:1;overflow:hidden">Up</div>', ["Up"]),
         ('<div style="flex:none;overflow:hidden">Up</div>', ["Up"]),
+        ('<div style="flex:0 0 auto;overflow:hidden">Up</div>', ["Up"]),
+        ('<div style="flex:0 1 auto;overflow:hidden">Up</div>', ["Up"]),
+        ('<div style="flex:0 0 min-content;overflow:hidden">Up</div>', ["Up"]),
         ('<div style="flex:0 0 0px;flex:1 bad;overflow:hidden">Draft</div>', []),
+        ('<div style="flex-basis:0;flex:1 1 1 1;overflow:hidden">Draft</div>', []),
+        ('<div style="flex-basis:0;flex:1 1 1;overflow:hidden">Draft</div>', []),
+        ('<div style="flex-basis:0;flex:auto auto;overflow:hidden">Draft</div>', []),
+        ('<div style="flex-basis:0;flex:1 0px 1;overflow:hidden">Draft</div>', []),
+        ('<div style="flex-basis:0;flex:1 -1;overflow:hidden">Draft</div>', []),
+        ('<div style="flex:0px 1 1;overflow:hidden">Up</div>', ["Up"]),
         ('<div style="flex:0 0 0px!important;flex:1;overflow:hidden">Draft</div>', []),
         ('<div style="flex-basis:0;flex-grow:var(--x);overflow:hidden">Draft</div>', []),
         # A box with a size of its own does not shrink around the one inside.
@@ -1064,6 +1102,13 @@ def test_a_repeated_body_adds_only_attributes_that_no_earlier_one_set() -> None:
     assert "Draft" not in _texts(parse_filing(draft.encode()))
     shown = '<body style="color:black"><body style="display:none"><p>Up</p>'
     assert _texts(parse_filing(shown.encode())) == ["Up"]
+    for hiding in ("visibility:hidden", "font-size:0"):
+        hidden = f'<body><body style="{hiding}"><p>Draft</p><p style="{_SHOWN}">Up</p>'
+        assert _texts(parse_filing(hidden.encode())) == ["Up"]
+    late = '<body style="visibility:visible"><html style="visibility:hidden"><p>Up</p>'
+    assert _texts(parse_filing(late.encode())) == ["Up"]
+    unused = '<template><body style="color:black"></template><body hidden style="color:red">'
+    assert "Draft" not in _texts(parse_filing(f"{unused}<p>Draft</p>".encode()))
 
 
 def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
@@ -1082,11 +1127,33 @@ def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
 
 @pytest.mark.parametrize(
     "override",
-    ["display:\\62 lock", "d\\69splay:block", "display:b\\lock", "\\*:x", "x:\\;display:block"],
+    [
+        *("display:\\62 lock", "d\\69splay:block", "display:b\\lock", "x:\\;display:block"),
+        *("display:inline\\2d block", "all:\\2a", "display:\\62 lock!important"),
+    ],
 )
 def test_an_escaped_override_may_show_a_hidden_paragraph(override: str) -> None:
     style = f'style="display:none;{override}"'
     assert _texts(_parse(f"<p {style}>Up</p><div {style}>Draft</div>")) == ["Up"]
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        *("display:none;\\*:x", "display:none;colo\\72:red", "display:none!important;display:\\2a"),
+        "display:none;display:bloc\\212a",
+    ],
+)
+def test_an_escape_elsewhere_reveals_nothing(style: str) -> None:
+    html = f'<div style="{style}">Draft</div>'
+    assert _texts(_parse(f"{html}<p>Up</p>")) == ["Up"]
+    if "212a" not in style:  # An unreadable value may be valid, so main's passage stays.
+        assert _texts(_parse(f'<p style="{style}">Draft</p><p>Up</p>')) == ["Up"]
+
+
+def test_an_escaped_number_is_no_number() -> None:
+    for style in ("opacity:0;opacity:\\31", "font-size:0;font-size:1\\65 3px"):
+        assert _texts(_parse(f'<div style="{style}">Draft</div><p>Up</p>')) == ["Up"]
 
 
 def test_an_escaped_declaration_may_hide() -> None:
