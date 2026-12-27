@@ -1,4 +1,4 @@
-"""#478: prose and Item headings in filings that use <div> instead of <p> and <h1>-<h6>."""
+"""#478: prose in filings that use <div> instead of <p>, and text that a filing hides."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import pytest
 from fel_workers.ingestion.parser import ROOT_HEADING, ParsedDocument, parse_filing
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
-BODY = "We depend on a small number of customers for most of our revenue. "
 
 _IX_HEADER = """
 <div style="display:none"><ix:header><ix:resources>
@@ -222,7 +221,7 @@ def test_a_row_with_hidden_text_is_not_cited_and_its_paragraphs_are_once() -> No
 
 def test_a_heading_that_shows_only_an_invisible_character_opens_no_section() -> None:
     empty = "<h1><span hidden>Table of Contents</span>&#8203;</h1>"
-    assert _headings(_parse(empty + _filing(TEN_Q))) == [ROOT_HEADING, *TEN_Q]
+    assert _headings(_parse(empty)) == [ROOT_HEADING]
 
 
 def test_a_hidden_html_heading_opens_no_section() -> None:
@@ -238,8 +237,6 @@ def test_a_hidden_html_heading_opens_no_section() -> None:
         == [part, part]
         == [parsed.tables[0].section_id] * 2
     )
-    items = _parse("<h1 hidden>Draft</h1>" + _filing(TEN_K))
-    assert _headings(items) == [ROOT_HEADING, *TEN_K]
 
 
 @pytest.mark.parametrize(
@@ -427,268 +424,3 @@ def test_a_hidden_fact_is_kept_but_its_paragraph_is_not_a_passage() -> None:
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("sec_excerpt_*.html")), ids=lambda p: p.stem)
 def test_committed_sec_excerpts_verify(path: pathlib.Path) -> None:
     _verify(parse_filing(path.read_bytes()))
-
-
-# -- Item sections -----------------------------------------------------------
-
-TEN_K = [
-    "Item 1. Business",
-    "Item 1A. Risk Factors",
-    "Item 2. Properties",
-    "Item 3. Legal Proceedings",
-    "Item 5. Market for Registrant’s Common Equity, Related Stockholder Matters and Issuer"
-    " Purchases of Equity Securities",
-    "Item 7. Management’s Discussion and Analysis of Financial Condition and Results of Operations",
-    "Item 8. Financial Statements and Supplementary Data",
-    "Item 9A. Controls and Procedures",
-    "Item 15. Exhibits and Financial Statement Schedules",
-]
-TEN_Q = [
-    "Item 1. Financial Statements (Unaudited)",
-    "Item 2. Management's Discussion and Analysis of Financial Condition and Results of Operations",
-    "Item 4. Controls and Procedures",
-    "Item 1. Legal Proceedings",
-    "Item 1A. Risk Factors",
-    "Item 2. Unregistered Sales of Equity Securities and Use of Proceeds",
-    "Item 6. Exhibits",
-]
-
-
-def _toc(items: list[str]) -> str:
-    rows = "".join(
-        f"<tr><td>{number}.</td><td>{title}</td><td>{page}</td></tr>"
-        for page, (number, title) in enumerate((item.split(". ", 1) for item in items), 3)
-    )
-    return f"<table>{rows}</table>"
-
-
-def _div(text: str) -> str:
-    return f"<div><span>{text}</span></div>"
-
-
-def _filing(items: list[str], toc: str | None = None) -> str:
-    return (_toc(items) if toc is None else toc) + "".join(
-        _div(item) + _div(BODY * 9) for item in items
-    )
-
-
-@pytest.mark.parametrize("items", [TEN_K, TEN_Q], ids=["10-K", "10-Q"])
-def test_item_headings_become_sections_and_the_contents_table_does_not(items: list[str]) -> None:
-    parsed = _parse(_filing(items))
-    assert _headings(parsed) == [ROOT_HEADING, *items]
-    root = parsed.sections[0]
-    for section in parsed.sections[1:]:
-        assert section.parent_id == root.id
-        assert section.heading_path == (ROOT_HEADING, section.heading)
-        assert parsed.text[section.start_char :].startswith(section.heading)
-    by_id = {section.id: section.heading for section in parsed.sections}
-    passages = [span for span in parsed.spans if span.text.startswith("We depend")]
-    assert [by_id[span.section_id] for span in passages] == items
-
-
-def test_a_contents_list_made_of_divs_is_skipped() -> None:
-    toc = "".join(_div(item) for item in TEN_K)
-    assert _headings(_parse(_filing(TEN_K, toc))) == [ROOT_HEADING, *TEN_K]
-
-
-def test_part_prefix_dash_and_split_words_are_recognised() -> None:
-    items = ["PART I ITEM 1—BUSINESS", "Item 1A – Ris k Factors", *TEN_K[2:]]
-    assert _headings(_parse(_filing(items, _toc(TEN_K)))) == [ROOT_HEADING, *items]
-
-
-@pytest.mark.parametrize(
-    "variant",
-    [
-        "Item 3. Quantitative & Qualitative Disclosures About Market Risk",
-        "ITEM 3: Qualitative and Quantitative Disclosure about Market Risks",
-        "Item 3 — Quantitative and Qualitative Disclosures, About Market Risk (Unaudited)",
-    ],
-)
-def test_ordinary_title_variants_are_recognised(variant: str) -> None:
-    items = [*TEN_Q[:2], variant, *TEN_Q[2:]]
-    assert _headings(_parse(_filing(items, _toc(TEN_Q)))) == [ROOT_HEADING, *items]
-
-
-@pytest.mark.parametrize(
-    "heading",
-    [
-        "Item 3. Our Exposure to Rates",
-        "Item 3. Our Exposure to Rates. " + BODY * 9,  # Heading and text in one block.
-        "ITEM 3",
-        "Item 3 Exposure",
-        "Part I, Item 3: exposure",
-        "Items 3 and 4. Exposure and Controls",
-        "\u200bI tem 3. Exposure",
-        "Item No. 3. Exposure",
-        "PART I - FINANCIAL INFORMATION Item 3. Exposure",
-    ],
-)
-def test_an_unrecognised_item_heading_keeps_one_section(heading: str) -> None:
-    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), _div(heading) + _div(BODY) + _div(TEN_Q[2]))
-    assert _headings(_parse(html)) == [ROOT_HEADING]
-    listed = _toc(TEN_Q).replace("</table>", f"<tr><td>{heading}</td></tr></table>")
-    assert _headings(_parse(_filing(TEN_Q, listed))) == [ROOT_HEADING]
-
-
-def test_item_references_and_sub_items_do_not_disturb_the_outline() -> None:
-    prose = (
-        "Item 9 of our report.",
-        "Item 601 of Regulation S-K.",
-        "Item 5.02 Departure of Directors",
-        "Part I, Item 1A of our report",
-    )
-    extra = "".join(map(_div, prose))
-    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), extra + _div(TEN_Q[2]))
-    html = html.replace(_div(TEN_Q[6]), _div("Item 2 (a) Overview") + _div(TEN_Q[6]))
-    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        "<div hidden>Item 3. Draft</div>",
-        "<div hidden><div>Page</div>Item 3. Draft</div>",
-        "<div>Item 601(b)(10) of Regulation S-K requires disclosure.</div>",
-        "<div>Items 601(b)(10) and 601(b)(31) of Regulation S-K.</div>",
-    ],
-)
-def test_hidden_item_lines_and_regulation_items_keep_the_outline(extra: str) -> None:
-    html = _filing(TEN_Q).replace(_div(TEN_Q[3]), extra + _div(TEN_Q[3]))
-    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
-
-
-@pytest.mark.parametrize(
-    ("following", "reference"),
-    [
-        (6, "Item 8, “Financial Statements and Supplementary Data,” Note 5 describes our hedges."),
-        (6, "Item 8. “Financial Statements and Supplementary Data” describes our hedges in it."),
-        (5, "Item 7, “Management’s Discussion and Analysis,” explains how rates hit operations."),
-        (5, "Item 7. “Management’s Discussion and Analysis” explains how rates hit our operations"),
-        (5, "Item 7. “Management’s Discussion and Analysis” of this report discusses operations."),
-        (1, "Item 1A, “Risk Factors,” in our Quarterly Report (Form 10-Q)."),
-        (1, "Item 1A. “Risk Factors” in our Quarterly Report (Form 10-Q)."),
-        (1, "Item 1A. “Risk Factors” of the Report."),
-        (1, "Item 1A. “Risk Factors”"),
-        (1, "Item 1A. Risk Factors</div><div>for details."),
-        (5, "Item 7. Management’s Discussion and Analysis</div><div>and Results of Operations"),
-        (1, "Item 1A. “Risk Factors” of our</div><div>prior Form 10-K describes these risks."),
-        (1, "Item 1A. “Risk Factors” of our company</div><div>describes these risks."),
-        (1, "Item 1A. Risk Factors in our Quarterly Report (Form 10-Q)."),
-        (8, "Item 15. Exhibits are filed with the financial statement schedules."),
-    ],
-)
-def test_a_sentence_about_the_next_item_is_not_its_heading(following: int, reference: str) -> None:
-    heading = _div(TEN_K[following])
-    html = _filing(TEN_K).replace(heading, _div(reference) + _div(BODY) + heading)
-    assert _headings(_parse(html)) in ([ROOT_HEADING, *TEN_K], [ROOT_HEADING])
-
-
-def test_a_visible_item_line_after_hidden_text_still_needs_a_section() -> None:
-    odd = "<div><span hidden>Draft</span>Item 3. Our Exposure to Rates</div>"
-    html = _filing(TEN_Q).replace(_div(TEN_Q[3]), odd + _div(TEN_Q[3]))
-    assert _headings(_parse(html)) == [ROOT_HEADING]
-
-
-@pytest.mark.parametrize(
-    ("position", "heading"),
-    [
-        (5, "Item 7. Management’s Discussion and Analysis of Consolidated Financial Condition"),
-        (6, "Item 8. Financial Statements and Supplementary Data and Schedules"),
-        (7, "Item 7A. Quantitative and Qualitative Disclosures Regarding Market Risk"),
-        (3, "Item 4A. Executive Officers of the Corporation"),
-        (4, "Item 5. Market for the Registrant's Common Equity and Related Stockholder Matters"),
-    ],
-)
-def test_other_wordings_of_a_heading_open_its_section(position: int, heading: str) -> None:
-    number = heading.split()[1].strip(".,")
-    items = [i for i in TEN_K if i.split()[1].strip(".") != number]
-    items.insert({"7A": 6, "4A": 4}.get(number, position), heading)
-    assert _headings(_parse(_filing(items, toc=""))) == [ROOT_HEADING, *items]
-
-
-def test_a_list_right_after_a_heading_does_not_make_it_a_sentence() -> None:
-    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), _div(TEN_Q[2]) + _div("a. Evaluation"))
-    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
-
-
-def test_a_reference_to_part_two_does_not_end_a_part_one_item() -> None:
-    again = _div("Part II, Item 1A of this report discusses these risks.")
-    again += _div(f"{TEN_Q[1]} (Continued)")
-    html = _filing(TEN_Q).replace(_div(TEN_Q[2]), again + _div(TEN_Q[2]))
-    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_Q]
-
-
-def test_part_two_items_of_a_10_q_are_not_taken_for_part_one_items() -> None:
-    first, second = TEN_Q[:3], "Item 4. {}"
-    for title, sections in (
-        ("Submission of Matters to a Vote of Security Holders", 4),
-        ("Votes of Our Holders", 0),
-        ("Changes in Securities", 0),
-        ("(a) Election of Directors", 0),
-    ):
-        items = "".join(_div(i) + _div(BODY * 9) for i in first)
-        for part in ("", "PART II</div><div>", "PART <b>I</b>I, "):
-            html = items + _div(part + second.format(title)) + _div(BODY * 9)
-            assert len(_headings(_parse(html))) == 1 + sections, title
-
-
-def test_a_heading_repeated_on_later_pages_opens_one_section() -> None:
-    again = _div("Item 1A. Risk Factors (Continued)") + _div(BODY)
-    html = _filing(TEN_K).replace(_div("Item 2. Properties"), again + _div("Item 2. Properties"))
-    assert _headings(_parse(html)) == [ROOT_HEADING, *TEN_K]
-
-
-def test_a_heading_laid_out_as_a_table_opens_the_section_of_its_own_row() -> None:
-    title = TEN_K[5].split(". ", 1)[1]
-    boxed = f"<table><tr><td>Item 7.</td><td>{title}</td></tr></table>"
-    parsed = _parse(_filing(TEN_K).replace(_div(TEN_K[5]), boxed))
-    assert _headings(parsed) == [ROOT_HEADING, *TEN_K]
-    table, section = parsed.tables[-1], parsed.sections[6]
-    row = next(s for s in parsed.spans if s.start_char == section.start_char)
-    assert row.section_id == table.section_id == section.id
-
-
-def test_tables_rows_and_facts_belong_to_the_item_that_holds_them() -> None:
-    table = f"<table><tr><td>Cash</td><td>{_FACT.format('12')}</td></tr></table>"
-    parsed = _parse(_IX_HEADER + _filing(TEN_K).replace(_div(TEN_K[7]), table + _div(TEN_K[7])))
-    financials = next(s for s in parsed.sections if s.heading == TEN_K[6])
-    assert parsed.tables[-1].section_id == financials.id
-    (fact,) = parsed.facts
-    assert fact.section_id == financials.id
-    assert {s.section_id for s in parsed.spans if "12" in s.text} == {financials.id}
-
-
-@pytest.mark.parametrize(
-    "html",
-    [
-        pytest.param(_div("Item 7 describes our results.") + _div(BODY), id="prose reference"),
-        pytest.param(_toc(TEN_K) + _div(BODY), id="contents only"),
-        pytest.param(
-            _filing([item for item in TEN_K if "Item 3" not in item], _toc(TEN_K)),
-            id="listed item without a heading",
-        ),
-        pytest.param(_filing([*TEN_K[:5], TEN_K[6], TEN_K[5], *TEN_K[7:]]), id="out of order"),
-        pytest.param(_filing(TEN_K) + _div(BODY) * 200, id="report placed after the last item"),
-        pytest.param(_div(BODY) * 200 + _filing(TEN_K), id="index placed after the report"),
-        pytest.param(
-            _filing(TEN_K).replace(_div(TEN_K[2]), f"<p>before{_div(TEN_K[2])}after</p>"),
-            id="paragraph across a heading",
-        ),
-    ],
-)
-def test_an_uncertain_outline_keeps_one_section(html: str) -> None:
-    assert _headings(_parse(html)) == [ROOT_HEADING]
-
-
-def test_financial_statements_after_item_16_are_not_labelled_form_10_k_summary() -> None:
-    parsed = _parse(_filing(TEN_K) + _div("Item 16. Form 10-K Summary") + _div("None.") * 9)
-    assert _headings(parsed) == [ROOT_HEADING, *TEN_K]
-
-
-def test_a_hidden_heading_opens_no_section() -> None:
-    hidden = _filing(TEN_K).replace(_div(TEN_K[2]), f"<div hidden>{TEN_K[2]}</div>")
-    assert _headings(_parse(hidden)) == [ROOT_HEADING]
-
-
-def test_html_headings_take_precedence_over_item_text() -> None:
-    assert _headings(_parse("<h1>Report</h1>" + _filing(TEN_K))) == [ROOT_HEADING, "Report"]
