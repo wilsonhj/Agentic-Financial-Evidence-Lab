@@ -89,6 +89,7 @@ _UNSEEN_TAGS = frozenset("title style script template iframe noembed noframes".s
 _TEXT_TAGS = tuple(
     "title iframe noembed noframes noscript plaintext script style textarea xmp".split()
 )
+_TEXT_ENDS = {tag: re.compile(rf"</{tag}(?=[ \t\n\r\f/>])", re.IGNORECASE) for tag in _TEXT_TAGS}
 # A browser shows something else, or nothing, in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
@@ -516,6 +517,14 @@ _NO_COLORS = frozenset(("inherit", "unset", "revert", "revert-layer", "none", "t
 _HEX = re.compile("[0-9a-f]{3}|[0-9a-f]{6}")
 _COLOR_IN = re.compile(r"#[0-9a-f]+|(?:rgb|hsl)a?\([^()]*\)|[a-z-]+\(?")
 _IMAGES = re.compile(r"url\(|(?:-webkit-)?(?:repeating-)?(?:linear|radial|conic)-gradient\(")
+# A background without an image, in the usual order. A browser ignores one with two colors.
+_PLACE = r"(?:0|[0-9.]+(?:px|pt|em|%))"
+_USUAL_PAPER = re.compile(
+    r"(?!.*color.*color)(?:color(?: |$))?(?:(?:none|'')(?: |$))?"  # The '' is an image.
+    r"(?:(?:no-repeat|repeat(?:-[xy])?)(?: |$))?(?:(?:scroll|fixed|local)(?: |$))?"
+    rf"(?:(?:left|center|right|{_PLACE})(?: (?:top|center|bottom|{_PLACE}))?"
+    rf"(?: ?/ ?(?:cover|contain|(?:auto|{_PLACE})(?: (?:auto|{_PLACE}))?))?(?: |$))?(?:color)?"
+)
 _PLAIN_PAPER = re.compile(
     rf"none|initial|#(?:[0-9a-f]{{3,4}}|[0-9a-f]{{6}}|[0-9a-f]{{8}})|{'|'.join(_NAMED_COLORS)}"
 )
@@ -692,6 +701,8 @@ class _Style:
     """The colors of its background that let the one around it show through."""
     ink: float | None = None
     """The opacity of the text color, if it sets one."""
+    squeeze: tuple[float, float] | None = None
+    """How much closer its letters stand, in pixels and in font sizes, if it sets that."""
     shrink: float = 1.0
     """How much of the size and the opacity around it is left, at most all of it."""
     size: str | None = None
@@ -721,7 +732,7 @@ class _Style:
             or self.turns
             or self.zooms
             or self.shifts
-            or ((self.size, self.indent, self.ink) != (None, None, None))
+            or (self.size, self.indent, self.ink, self.squeeze) != (None, None, None, None)
         )
 
 
@@ -757,10 +768,12 @@ def _is_nil(attrs: Mapping[str, str | None]) -> bool:
 
 
 def _plain_css(css: str) -> str:
-    """The CSS in lower case, without its comments and with empty strings."""
+    """The CSS in lower case, without its comments, and with '' for each URL and "" for a string."""
     return _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
-        lambda found: "\\" if found[1] and not found[2] else " " if found[0][0] == "/" else " '' ",
+        lambda found: (
+            (' "" ' if found[2] else "\\") if found[1] else " " if found[0][0] == "/" else " '' "
+        ),
         css,
     ).lower()
 
@@ -859,8 +872,10 @@ def _paper(value: str, veils: set[tuple[_Rgb, float]]) -> set[_Rgb | None]:
     Add those that let it show through to the veils, with their opacity.
     """
     papers: set[_Rgb | None] = set()
+    rest = value
     for found in _COLOR_IN.findall(value):
         if found in _NAMED_COLORS or found[0] == "#" or found[-1] == ")":
+            rest = rest.replace(found, "color", 1)
             color, opacity = _rgb(found)
             if 0 < opacity < 1 and color != _UNREADABLE:
                 veils.add((color, opacity))
@@ -869,6 +884,8 @@ def _paper(value: str, veils: set[tuple[_Rgb, float]]) -> set[_Rgb | None]:
             papers.add(None)
         elif found == "currentcolor" or found[-1] == "(":
             papers.add(_UNREADABLE)
+    if not _USUAL_PAPER.fullmatch(rest):
+        papers.add(None)  # A browser may ignore it.
     return papers or {None}
 
 
@@ -960,6 +977,8 @@ def _is_tiny(size: str, *, pixels: bool = False) -> bool:
     known = _SIZE.fullmatch(size)
     if "(" in size or known is None:
         return "(" in size
+    if known[2] == "fr":  # A share of the space that is left, next to others of a usual size.
+        return not 0.5 <= float(known[1]) <= 10
     unit = _PIXELS.get(known[2], 0) if known[2] or pixels else 16
     return float(known[1]) * unit < 3
 
@@ -1213,9 +1232,16 @@ def _style(
             # A zoom is no length, but may be worked out from some.
             sizes = value if name == "zoom" else _LENGTH.sub(_in_pixels, value)
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, (value, sizes)))
-        if name == "letter-spacing" and (space := _SIZE.fullmatch(value)):
-            # From about a fifth of the usual font size, letters lie over each other.
-            style.doubtful |= float(space[1]) * _PIXELS.get(space[2], 1) <= -3
+        if name == "letter-spacing" and value not in _INHERITS:
+            space = _SIZE.fullmatch(value)
+            less = max(-float(space[1]), 0) if space else 0
+            of_font = space is not None and re.fullmatch(_RELATIVE_UNIT, space[2]) is not None
+            pixels, ems = style.squeeze or (0, 0)
+            if of_font:
+                ems = max(ems, less * (0.01 if space and space[2] == "%" else 1))
+            else:
+                pixels = max(pixels, less * _PIXELS.get(space[2] if space else "", 1))
+            style.squeeze = pixels, ems
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1261,14 +1287,14 @@ def _style(
         elif name.endswith("backdrop-filter"):  # It changes what lies behind the box.
             painted_over = painted_over or value not in ("none", "initial")
         elif name.endswith(("border-image", "border-image-source", "border-image-outset")):
-            painted_over = painted_over or re.search(r"''|\(", value) is not None
+            painted_over = painted_over or re.search(r"\"\"|''|\(", value) is not None
             casts = casts or (not name.endswith("source") and _spills(name, value))
         elif name.startswith("border") and not name.endswith(
             ("collapse", "color", "radius", "spacing", "style")
         ):
             painted_over = painted_over or _thickest(name, value) >= 20
         elif name in ("background", "background-image"):
-            painted_over = painted_over or re.search("''|gradient|image", value) is not None
+            painted_over = painted_over or re.search("\"\"|''|gradient|image", value) is not None
             # Only a value that is surely valid resets how the paint is clipped.
             clip = re.search(r"(?<![\w-])(?:text|border-area)(?![\w-])", value) is not None
             if clip or (name == "background" and _PLAIN_PAPER.fullmatch(value)):
@@ -1315,7 +1341,8 @@ def _style(
                 opacities.append(min(max(_rgb(value)[1], 0), 1))
             inks.add(_BLACK if value == "initial" else None if around else _rgb(value)[0])
         elif name == "background-color" and value not in (*_NO_COLORS, *_NAMED_COLORS, "initial"):
-            papers |= _paper(value, veils) if value[0] == "#" or "(" in value else {_UNREADABLE}
+            one = _COLOR_IN.fullmatch(value) and (value[0] == "#" or "(" in value)
+            papers |= _paper(value, veils) if one else {_UNREADABLE}
             painted = True
         elif name in ("background", "background-color") or (
             name == "background-image" and value != "none"
@@ -1578,10 +1605,11 @@ class _FilingHTMLParser(HTMLParser):
         self._inert_at: list[int] = []  # Those that show nothing at all.
         # What is left of the opacity and size, and of the font size, in each open element
         # that changes them, how far the text and its first line are moved, the opacity of
-        # the text color, how far the text is moved up, whether anything turns it, and
+        # the text color, how far the text is moved up, whether anything turns it, how much
+        # closer its letters stand in pixels, and
         # whether it is too faint or small to read.
         self._changed: list[
-            tuple[int, float, float, float, float, float, float, bool, bool, float]
+            tuple[int, float, float, float, float, float, float, bool, float, bool, float]
         ] = []
         self._covers: list[tuple[int, int]] = []
         self._pulled = False  # Whether what follows may lie over what is above it.
@@ -1600,6 +1628,9 @@ class _FilingHTMLParser(HTMLParser):
             kind: [] for kind in ("final", *_MAY_SHOW)
         }
         self._sheets: list[list[str]] = []
+        self._source = ""
+        self._lines: list[int] = []  # Where each line of it starts.
+        self._text_end = -1  # Where a browser ends the tag that makes tags mere text.
         self._sheet: list[str] = []  # The latest, which may be in a <template>.
         self._shown: set[str] = set()
         self._doctype = False
@@ -1778,7 +1809,9 @@ class _FilingHTMLParser(HTMLParser):
                 if repeated or late:
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
-                    self._root.doubtful |= style.clips or style.tiny
+                    self._root.doubtful |= (
+                        style.clips or style.tiny or max(style.squeeze or (0,)) > 0
+                    )
                     self._root_left *= style.shrink * min(style.font, 1)
                     self._root_left *= 1 if style.ink is None else style.ink
                     self._root.doubtful |= self._root_left < 0.5 or style.turns
@@ -1811,13 +1844,14 @@ class _FilingHTMLParser(HTMLParser):
             if tag == "form" and template < 0:
                 self._form = len(self._open)
             self._push(tag, style, frozenset(attrs.items()))
-            self._open[-1].slot = attrs.get("slot") or ""
             if tag == "template":
                 self._start_shadow(attrs)
             elif tag == "slot" and template >= 0:
                 # Only the first with a name shows what the element around holds for it.
                 name, shown = attrs.get("name") or "", not self._open[-1].unshown
                 self._open[self._innermost("template")].places.setdefault(name, shown)
+                # What it holds itself shows only if nothing is there for it.
+                self._open[-1].unshown = True
             self._track_visibility()
 
     def _waiting(self) -> list[_OpenElement]:
@@ -1880,6 +1914,7 @@ class _FilingHTMLParser(HTMLParser):
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
         self._open[-1].sought = style.seeks and lays_at >= 0
+        self._open[-1].slot = dict(attrs).get("slot") or "" if attrs else ""
         parent = self._open[index - 1]  # Or itself, if there is none.
         self._open[-1].unshown = (parent.unshown and not parent.shadow) or (
             style.left_out
@@ -1920,9 +1955,9 @@ class _FilingHTMLParser(HTMLParser):
         """
         if not style.changes():
             return False
-        usual = (1.0, 1.0, 0.0, 0.0, 1.0, 0.0, False, False, 0.0)
+        usual = (1.0, 1.0, 0.0, 0.0, 1.0, 0.0, False, 0.0, False, 0.0)
         around = self._changed[-1][1:] if self._changed else usual
-        left, font, moved, indent, ink, lifted, turned, was_faint, strayed = around
+        left, font, moved, indent, ink, lifted, turned, closer, was_faint, strayed = around
         left *= style.shrink
         if style.size is not None:
             font = font * style.font if style.size == "relative" else style.font
@@ -1938,8 +1973,12 @@ class _FilingHTMLParser(HTMLParser):
         shrinks = min(style.shrink, ink) < 1 or (style.size == "relative" and style.font < 1)
         # A size or a color of its own can make a text readable again.
         faint = left * min(font, 1) * ink * self._root_left < 0.1 and (shrinks or was_faint)
+        if style.squeeze is not None:
+            closer = max(style.squeeze[0], style.squeeze[1] * 16 * font)
+        # From about a fifth of the font size, letters lie over each other.
+        faint = faint or (closer > 0 and closer >= 3 * font)
         self._changed.append(
-            (index, left, font, moved, indent, ink, lifted, turned, faint, strayed)
+            (index, left, font, moved, indent, ink, lifted, turned, closer, faint, strayed)
         )
         astray = turned and (style.shifts or min(style.moved, style.lifted) < 0)
         # Filers lift page numbers by a few points.
@@ -1990,6 +2029,10 @@ class _FilingHTMLParser(HTMLParser):
         around = self._open_at["template"][-2:-1]
         if may_host and host.rooted is None and all(self._open[at].shadow for at in around):
             self._open[-1].shadow, host.rooted = True, self._open[-1].places
+            for at in around:  # It shows in place of what the outer one may have in it.
+                host.unshown = True
+                places = self._open[at].places
+                places.update(dict.fromkeys(places, False))
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))
@@ -2079,6 +2122,7 @@ class _FilingHTMLParser(HTMLParser):
             changed = changed or self._open[i].style.changes()
             colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
             self._record_hidden(self._open[i])
+            self._note_placed(i, self._open[i])
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
             self._open[i] = _OpenElement("", self._pos, _Style())
@@ -2127,10 +2171,9 @@ class _FilingHTMLParser(HTMLParser):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
             self._record_hidden(element)
+            self._note_placed(len(self._open), element)
             if element.shadow:  # What it holds may lie over any text.
                 self._root.doubtful |= self._pos > element.start
-            if element.slot and self._open:
-                self._open[-1].placed.append((element.start, self._pos, element.slot))
             self._block_ended |= element.tag in _ENDS_PARAGRAPH and not element.style.inline
             if element.tag in _MARKERS:
                 unclosed.clear()
@@ -2145,6 +2188,11 @@ class _FilingHTMLParser(HTMLParser):
         if unclosed:
             self._wait([*self._waiting(), *unclosed])
         self._track_visibility()
+
+    def _note_placed(self, index: int, element: _OpenElement) -> None:
+        """Note what ends here for the shadow root of the element around it."""
+        if element.slot and index:
+            self._open[index - 1].placed.append((element.start, self._pos, element.slot))
 
     def _record_hidden(self, element: _OpenElement) -> None:
         style = element.style
@@ -2264,6 +2312,8 @@ class _FilingHTMLParser(HTMLParser):
             self._blended_from = None
 
     def _merge_hidden_ranges(self) -> None:
+        if self._reads_tags_as_text() and self._text_end >= 0:
+            self._root.doubtful = True  # As in handle_endtag().
         # As in a browser, an element without an end tag hides all that follows.
         self._close_from(0)
         if self._root.unseen:
@@ -2378,13 +2428,10 @@ class _FilingHTMLParser(HTMLParser):
         template = self._innermost("template")
         shadow = template >= 0 and self._open[template].shadow
         self._root.doubtful |= shadow  # As above.
-        # What an ordinary one holds changes nothing on the page, and nor does mere text. But
-        # a browser may end that text sooner, inside an attribute or a comment.
-        mere_text = self._reads_tags_as_text()
-        inert = (template >= 0 and not shadow) or mere_text
+        # What an ordinary one holds changes nothing on the page, and nor does mere text.
+        inert = (template >= 0 and not shadow) or self._reads_tags_as_text()
         if tag == "style":
             self._sheet = []
-        self._root.doubtful |= mere_text and tag in ("link", "meta", "style")
         if not inert and (tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower()):
             self._root.doubtful = True  # Its rules may hide any text.
             if tag == "link":
@@ -2414,6 +2461,10 @@ class _FilingHTMLParser(HTMLParser):
         self._block_ended = False
         opened = len(self._open_at[tag])
         self._open_element(tag, attr_map)
+        if tag in _TEXT_TAGS and len(self._open_at[tag]) > opened:
+            after = self._offset() + len(self.get_starttag_text() or "")
+            end = _TEXT_ENDS[tag].search(self._source, after)
+            self._text_end = end.start() if end else -1
         inline = self._continues_line(len(self._open) - 1, tag) and not self._block_ended
         if tag in _ENDS_PARAGRAPH:
             if not inline:
@@ -2485,9 +2536,20 @@ class _FilingHTMLParser(HTMLParser):
             )
             self._doctype = self._doctype or not old
 
+    def feed(self, data: str) -> None:
+        self._source = data  # It comes in one piece.
+        super().feed(data)
+
+    def _offset(self) -> int:
+        """Where the tag that is read here starts in the source."""
+        if not self._lines:
+            self._lines = [0, *(found.end() for found in re.finditer("\n", self._source))]
+        line, column = self.getpos()
+        return self._lines[line - 1] + column
+
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "template" and not self._in_ix_header and not self._in_drawing():
-            self.handle_starttag(tag, attrs)  # An element holds only one that shows in it.
+        if tag in ("template", *_TEXT_TAGS) and not self._in_ix_header and not self._in_drawing():
+            self.handle_starttag(tag, attrs)  # An element holds only one <template> that shows.
             return
         super().handle_startendtag(tag, attrs)
         # HTML ignores the slash, so the element stays open.
@@ -2500,6 +2562,8 @@ class _FilingHTMLParser(HTMLParser):
             self._end_head()
             self._in_body |= self._innermost("template") < 0
             self._rule_out_frames(tag == "br")  # It makes a line.
+        # These end a drawing in a browser, and may end more with it.
+        self._root.doubtful |= tag in ("br", "p") and self._in_drawing()
         if tag == "ix:header":
             self._in_ix_header = False
             return
@@ -2512,6 +2576,8 @@ class _FilingHTMLParser(HTMLParser):
             if tag in _BLOCK_TAGS:
                 self._newline()
             return
+        if tag in _TEXT_TAGS and self._open_at[tag] and self._offset() != self._text_end:
+            self._root.doubtful = True  # A browser ends the text elsewhere, as in an attribute.
         index = self._innermost(tag)
         inline = self._continues_line(index, tag)
         breaks = index >= 0 and tag not in _ENDS_PARAGRAPH and self._breaks(index)

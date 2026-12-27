@@ -1044,6 +1044,27 @@ def test_white_text_shows_on_the_background_around_it() -> None:
     assert _texts(_parse(navy.format('<span style="background:white">999</span>'))) == ["Up", "on"]
     clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
     assert _texts(_parse(clear.format(white))) == ["Results"]
+    # A browser ignores a background that is not valid.
+    for paper in (
+        *("black red", "black foo", "black, none", "black inherit", "transparent black"),
+        *(
+            "black 'a.png'",
+            "black repeat-x repeat",
+            "black left left",
+            "black / auto",
+            "0 black 0",
+            "black 5",
+        ),
+    ):
+        assert _texts(_parse(f'<div style="background:{paper}">{white}</div>')) == []
+    for paper in ("#000 red", "#000 none", "rgb(0,0,0) #000"):
+        assert _texts(_parse(f'<div style="background-color:{paper}">{white}</div>')) == []
+    for paper in (
+        *("black none", "none black", "black 0% 0%", "black none repeat scroll 0% 0% / auto"),
+        *("black url(a.png) repeat-x", "url(a.png) black"),
+        *("rgb(0, 0, 0) no-repeat center top", "#000 left / cover", "none repeat 0 0 black"),
+    ):
+        assert _texts(_parse(f'<div style="background:{paper}">{white}</div>')) == ["Results"]
     # Browsers give a <mark> black letters on yellow.
     mark = '<div style="background:navy;color:white">On <mark style="{}">Up</mark></div>'
     for style in ("", "color:navy", "background:none;color:white", "background:navy;color:yellow"):
@@ -1352,6 +1373,15 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
         ('<div style="flex:0px 1 1;overflow:hidden">Up</div>', ["Up"]),
         ('<div style="flex:0 0 0px!important;flex:1;overflow:hidden">Draft</div>', []),
         ('<div style="flex-basis:0;flex-grow:var(--x);overflow:hidden">Draft</div>', []),
+        # Such columns share the page.
+        *(
+            (
+                f'<div style="display:grid;grid-template-columns:{size} 1fr;overflow:hidden">'
+                "<div>Up</div><div>On</div></div>",
+                texts,
+            )
+            for size, texts in (("1fr", ["Up", "On"]), ("0fr", []), ("99fr", []))
+        ),
         # A box with a size of its own does not shrink around the one inside.
         (
             '<div style="overflow:hidden;height:11in;width:8in"><span style="width:1pt">Up</span>'
@@ -1685,6 +1715,23 @@ def test_a_calculated_size_shows_a_text(size: str) -> None:
     assert _texts(_parse(f'<div style="font-size:{size}">Up</div>')) == up
 
 
+def test_letters_that_stand_too_close_for_their_size_give_no_new_passage() -> None:
+    html = '<div style="font-size:{};letter-spacing:{}">Up</div>'
+    for size, space, shows in (
+        *(("8px", "-2px", False), ("12pt", "-2px", True), ("6pt", "-0.17em", True)),
+        *(("6pt", "-1.2pt", False), ("6pt", "-0.2em", False), ("8pt", "-0.95pt", True)),
+        *(("12pt", "-3px;letter-spacing:normal", False), ("12pt", "-20%", False)),
+    ):
+        assert _texts(_parse(html.format(size, space))) == (["Up"] if shows else [])
+    around = '<div style="letter-spacing:{}">Up<div style="{}">In</div>On</div>'
+    for space, style, texts in (
+        *(("-2px", "font-size:8px", ["Up", "On"]), ("-9px", "letter-spacing:0", ["In"])),
+        *(("-9px", "letter-spacing:normal", ["In"]), ("-9px", "letter-spacing:inherit", [])),
+        ("-0.15em", "font-size:8px", ["Up", "On"]),
+    ):
+        assert _texts(_parse(around.format(space, style))) == texts
+
+
 def test_nested_font_sizes_multiply() -> None:
     small = '<div style="font-size:{}">'
     for size in ("0.2em", "20%", "font:0.2em/3 Arial"):
@@ -1920,6 +1967,34 @@ def test_a_named_place_in_a_shadow_root_shows_only_what_is_for_it() -> None:
     assert _texts(_parse(nested)) == ["Up"]
 
 
+def test_a_formatting_element_keeps_its_place_when_it_opens_again() -> None:
+    root = '<template shadowrootmode="open"><slot></slot></template>'
+    for html in (
+        f'<p><b slot="a">x</p><p>{root}Draft</b></p><p>Up</p>',
+        f'<p>{root}<b slot="a">Draft<i>Draft</b></i></p><p>Up</p>',
+        f'<section>{root}<b slot="a"><p>Draft</b></p></section><p>Up</p>',
+    ):
+        assert "Draft" not in " ".join(_texts(_parse(html)))
+
+
+def test_the_end_of_a_paragraph_ends_a_drawing_in_a_template() -> None:
+    for tag in ("p", "br"):
+        html = f"<template><svg><template></{tag}></template><div>Draft</div></svg></template>"
+        assert _texts(_parse(f"{html}<div>Draft</div><p>Up</p>")) == ["Up"]
+
+
+def test_a_place_inside_another_one_shows_nothing_for_sure() -> None:
+    root = '<template shadowrootmode="open">{}</template>'
+    a = '<slot name="a"></slot>'
+    for held in (
+        *(f'<slot name="b">{a}</slot>', f"<slot><i>{a}</i></slot>"),
+        *(f"<div>{root.format('')}{a}</div>", f"<div>{a}{root.format('')}</div>"),
+        f"<div>{root.format('')}<i>{a}</i></div>",
+    ):
+        html = f'<div>{root.format(held)}<p slot="a">Draft</p><p slot="b">Up</p></div><p>On</p>'
+        assert "Draft" not in _texts(_parse(html))
+
+
 def test_a_drawing_in_a_template_changes_nothing_outside_it() -> None:
     for tag in ("svg", "math", "select"):
         for inner in (f"<{tag}></{tag}>", f"<{tag}>"):
@@ -2026,10 +2101,32 @@ def test_a_style_sheet_in_mere_text_shows_nothing() -> None:
         assert _texts(_parse(page)) == ["Up"]
 
 
-def test_a_style_sheet_may_come_after_the_end_of_mere_text() -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        *(
+            '<a title="</noscript>">{}</a>',
+            "<!-- </noscript>{} -->",
+            "<style></noscript></style>{}",
+        ),
+        *('<a title="</NoScript\n>">{}</a>', "</a </noscript>{}", '\n\n<i title="</noscript/>">{}'),
+    ],
+)
+def test_a_style_sheet_may_come_after_the_end_of_mere_text(text: str) -> None:
     for sheet in ("<style>div{display:none}</style>", '<link rel="stylesheet" href="x.css">'):
-        page = f'<noscript><a title="</noscript>">{sheet}</a></noscript><div>Draft</div><p>Up</p>'
-        assert _texts(_parse(page)) == ["Up"]
+        for end in ("</noscript>", ""):
+            page = f"<p>Up</p><div>Draft</div><noscript>{text.format(sheet)}{end}"
+            assert _texts(_parse(page)) == ["Up"]
+
+
+def test_a_style_sheet_in_text_that_ends_as_in_a_browser_changes_nothing() -> None:
+    style = "<style>div{display:none}</style>"
+    for text in (style, f'<a title="</noscriptx>">{style}</a>', f"\n<!-- x -->\n{style}\n"):
+        for end in ("</noscript>", "</NOSCRIPT >"):
+            page = f"<title>x</title>\n<p>On</p><noscript>{text}{end}<div>Up</div>"
+            assert _texts(_parse(page)) == ["On", "Up"]
+    assert _texts(_parse("<div>Up</div><title/>x</title><p>On</p>")) == ["Up", "On"]
+    assert _texts(_parse("<div>Up</div><textarea/>x</textarea><p>On</p>")) == ["Up", "x", "On"]
 
 
 def test_a_header_that_ends_in_its_template_changes_nothing_after_it() -> None:
