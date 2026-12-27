@@ -430,6 +430,29 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
     assert _texts(_parse(f'<div>x <span style="display:inline-flex">{copied}</span></div>')) == [
         "x"
     ]
+    # A move to the side may put one word before another.
+    line = '<div>Costs were <i style="{}">10</i> <i style="{}">20</i> in all.</div>'
+    near = "position:relative;left"
+    for first, second in (
+        *((f"{near}:20px", "position:relative;right:20px"), (f"{near}:calc(40px)", "")),
+        *(("", f"{near}:-3em"), (f"{near}:40px!important;left:0", ""), (f"{near}:40px;left:x", "")),
+        *(("position:relative;inset-inline-start:40px", ""), ("position:sticky;left:40px", "")),
+        *(("margin-left:40px;margin-right:-80px", ""), ("", "margin:0 -60px")),
+        *(("", "margin-inline:-60px 0"), ("", "margin-left:calc(-1 * 60px)")),
+        *((f"display:inline-block;{near}:40px", ""), ("display:inline-block;translate:40px", "")),
+        ("display:inline-block;transform:translateX(40px)", ""),
+        ("", "display:inline-block;text-indent:-60px"),
+    ):
+        texts = " ".join(_texts(_parse(line.format(first, second))))
+        assert "10 20" not in texts and "Costs were" in texts, (first, second)
+    for style in (
+        *("left:40px", "position:static;left:40px", "transform:translateX(40px)"),
+        *("margin-left:40px", "margin:0 40px", f"{near}:3px", f"{near}:40px;left:0"),
+        *("position:relative;top:-6px", "position:relative;left:bogus", "margin-left:-9x"),
+        *("display:inline-block;text-indent:40px", "margin:-1px"),
+        "position:var(--position);left:40px",  # Some filings lay out every page this way.
+    ):
+        assert _texts(_parse(line.format(style, ""))) == ["Costs were 10 20 in all."], style
     # A sign in the text reaches to the end of its block, and one that is not shown nowhere.
     signs = ("&#x202e;", "&#x202b;", "&#x2067;", "&#x200f;", "&#x61c;", "&#x5d0;", "&#x661;")
     for sign in signs:
@@ -1933,6 +1956,22 @@ def test_elements_that_open_again_together_add_one_range() -> None:
     assert 0 < len(parser._styled_ranges["attribute"]) <= 51
 
 
+@pytest.mark.parametrize(
+    ("held", "texts"),
+    [
+        ("<b><span slot=a><p>Draft</p><div></b></div></span>", ["Up"]),
+        ("<b><u slot=a><p>Draft</p></u><div></b></div>", ["Up"]),
+        ("<b><span slot=a><p>Draft</p></span></b>", ["Up"]),
+        # A browser moves this <div> out of the <b>, and so to its place.
+        ("<b><div slot=a><p>Net</p></b></div>", ["Net", "Up"]),
+        ("<b slot=a><span><p>Net</p><div></b></div></span>", ["Net", "Up"]),
+    ],
+)
+def test_only_a_child_of_its_host_shows_in_a_place(held: str, texts: list[str]) -> None:
+    root = "<template shadowrootmode=open><slot name=a></slot></template>"
+    assert _texts(_parse(f"<div>{root}{held}</div><p>Up</p>")) == texts
+
+
 def test_boxes_over_text_that_open_again_take_no_memory() -> None:
     box = "position:absolute;background:red"
     left_open = "".join(f'<b class=c{number} style="{box}">' for number in range(100))
@@ -2191,6 +2230,17 @@ def test_an_element_fades_nothing_after_it() -> None:
     assert _texts(_parse(f"{reopened}<div>Up</div>")) == ["Up"]
     ended = '<div><b style="opacity:0.2"><div>x</b><div style="opacity:0.3">Up</div></div></div>'
     assert "Up" in _texts(_parse(ended))
+    # What makes it doubtful belongs to one of its openings.
+    pair = '<i style="grid-area:1/1">x</i>' * 2
+    inks, papers = (
+        "".join(f"{name}:#{start + shade:06x};" for shade in range(10))
+        for name, start in (("color", 0), ("background-color", 0xFFFF00))
+    )
+    for left_open in (
+        f'<div><b style="display:grid">{pair}</div>',
+        f'<div style="{papers}"><b style="{inks}">x</div>',
+    ):
+        assert _texts(_parse(f"{left_open}<div>Up</div>")) == ["Up"], left_open
     clipped = '<div><b style="{}"><div>x</b><div style="{}">Up</div></div></div>'
     for styles in (("overflow:hidden", "height:0"), ("height:0", "overflow:hidden")):
         assert "Up" in _texts(_parse(clipped.format(*styles)))
@@ -2205,6 +2255,7 @@ def test_an_element_fades_nothing_after_it() -> None:
         *(
             "<style>p { display:block !important }</style>",
             "<style>p{display:\\62lock}</style>",
+            "<ix:header><style>p{display:block!important}</style></ix:header>",
         ),
         *("<style>@IMPORT url(x.css)</style>", '<link rel="stylesheet" href="x.css">'),
     ],
@@ -3113,6 +3164,8 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         *(f"<i>{span}<i></i></i> Costs fell.", f"<b><i>{span}</b></i> Costs fell."),
     ):
         assert _texts(_parse(f"<div>{html}</div>")) == ["Revenue grew.", "Costs fell."]
+    dashes = '<div>Tax <b>—</b> <b>—</b><span style="display:block">Costs fell.</span></div>'
+    assert _texts(_parse(dashes)) == ["Tax — —", "Costs fell."]
     joined = f"<div><b>{span.replace('block', 'inline-block')}</b> Costs fell.</div>"
     assert _texts(_parse(joined)) == ["Revenue grew. Costs fell."]
     hidden = '<div hidden><b style="display:block">Draft</div>Revenue grew.</b>Costs fell.'

@@ -458,6 +458,10 @@ _SIDEWAYS = {
     **dict.fromkeys(("inset-inline", "inset-inline-start"), "inset"),
     "inset-inline-end": "right",
 }
+_BESIDE = re.compile(
+    r"left|right|inset(?:-inline(?:-start|-end)?)?"
+    r"|margin(?:-left|-right|-inline(?:-start|-end)?)?|-webkit-margin-(?:start|end)"
+)
 # The same for those that move it up.
 _UPWARD = {
     **{name: name for name in ("top", "bottom", "margin", "translate")},
@@ -777,6 +781,10 @@ class _Style:
     strays: float = 0.0
     """How many pixels it may lie away from its place, over other text."""
     pulls: bool = False  # It moves what follows up over what is above it.
+    beside: float = 0.0
+    """How many pixels it moves over what is beside it in a line."""
+    beside_as_box: float = 0.0
+    """The same as an item of a flex or a grid box."""
 
     def changes(self) -> bool:
         """Whether it changes the size, the opacity or the place of its text."""
@@ -1178,6 +1186,36 @@ def _thickest(name: str, value: str) -> float:
     return _farthest(value, False)
 
 
+def _aside(name: str, value: str, unitless: bool) -> dict[str, float]:
+    """About how many pixels a declaration moves an element over what is beside it.
+
+    It holds each side that the declaration sets, and nothing if a browser ignores it.
+    """
+    margin = "margin" in name
+    sides = _WORD.findall(value) or [value]
+    if name in ("margin", "inset"):
+        right = sides[1] if len(sides) > 1 else sides[0]
+        parts = {"left": sides[3] if len(sides) > 3 else right, "right": right}
+    elif name.endswith("inline"):
+        parts = {"left": sides[0], "right": sides[-1]}
+    else:
+        parts = {"left" if name.endswith(("left", "start")) else "right": value}
+    moves = {}
+    for side, part in parts.items():
+        size = _SIZE.fullmatch(part)
+        if "(" in part:
+            move = 1e6 if not margin or "-" in part or _UNTOLD.search(part) else 0
+        elif size and (size[2] in _PIXELS and (size[2] or unitless) or not float(size[1])):
+            move = _offset(part, unitless)
+            move = max(-move, 0) if margin else abs(move)
+        elif part in ("auto", "initial", *_INHERITS):
+            move = 0
+        else:
+            return {}
+        moves[f"margin-{side}" if margin else side] = move
+    return moves
+
+
 def _spills(name: str, value: str) -> bool:
     """Whether a border image may reach out of its box by a line or more."""
     if _UNTOLD.search(value):
@@ -1388,6 +1426,7 @@ def _style(
     painted_over = tag in _MEDIA_TAGS
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
     strays: dict[str, float] = {}
+    beside: dict[str, tuple[bool, float]] = {}  # The same to one side, by what sets it.
     for declaration in declarations:
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
@@ -1420,6 +1459,10 @@ def _style(
             # A zoom is no length, but may be worked out from some.
             both = (value,) if name == "zoom" else _in_two_units(value)
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, both))
+        if _BESIDE.fullmatch(name):
+            for side, far in _aside(name, value, unitless).items():
+                if mark or not beside.get(side, (False, 0))[0]:
+                    beside[side] = bool(mark), far
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1432,6 +1475,8 @@ def _style(
             style.doubtful |= left == "inherit" and edge != "text-indent"  # As above.
             offset = _offset(left, unitless and edge not in ("transform", "translate"))
             offsets[edge] = min(offsets.get(edge, math.inf), offset if edge != "right" else -offset)
+            if edge in ("transform", "translate") or (edge == "text-indent" and offset < 0):
+                beside[edge] = False, max(beside.get(edge, (False, 0))[1], abs(offset))
         if rise := _UPWARD.get(name, ""):
             up = value.split(" ")[0]
             style.doubtful |= up == "inherit"
@@ -1787,6 +1832,20 @@ def _style(
     # The background of a word lies behind that word only.
     filled = (style.papers or {None}) != {None} and (box or widened or style.floats)
     style.paints = not style.contents and (filled or painted_over or casts)
+    # As above, a position from a variable does not count.
+    if positions.isdisjoint(("relative", "inherit", "sticky", "-webkit-sticky")):
+        beside.pop("left", None)
+        beside.pop("right", None)
+    # A part of a line that is no box of its own ignores the others.
+    style.beside_as_box = max((move for _, move in beside.values()), default=0)
+    style.beside = max(
+        (
+            move
+            for name, (_, move) in beside.items()
+            if style.box or name.endswith(("left", "right"))
+        ),
+        default=0,
+    )
     style.floats |= widened and not box  # Its background lies over the lines around it.
     if style.contents:  # Only a zoom reaches what is inside an element without a box.
         style.shrink = shrinking.get("zoom", 1.0)
@@ -1965,8 +2024,8 @@ class _FilingHTMLParser(HTMLParser):
         # Filers set the marker of a list item next to its text this way.
         start = self._pos if self._run_start is None else self._run_start
         near = ""
-        if 0 < self._pos - start < 13:  # A part may be long, so take no more than its end.
-            near = "".join(part[-12:] for part in self._parts[-4:])[start - self._pos :]
+        if 0 < self._pos - start < 13:  # A part may be long, or no more than a space.
+            near = "".join(part[-12:] for part in self._parts[-12:])[start - self._pos :]
         return _LIST_MARKER.fullmatch(near) is None
 
     def _end_run(self, end: int) -> None:
@@ -2183,8 +2242,9 @@ class _FilingHTMLParser(HTMLParser):
         unboxed = style.unboxed or (
             outside is not None and (outside.unboxed or outside.tag in _MUTE_TAGS)
         )
+        crowded = False
         if style.inks is not None or style.papers is not None or boxed_in:
-            self._set_colors(index, style)
+            crowded = self._set_colors(index, style)
         self._open_at[tag].append(index)
         if tag in _BLOCKS:
             self._blocks_at.append(index)
@@ -2203,7 +2263,7 @@ class _FilingHTMLParser(HTMLParser):
         ):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
-        boxed = bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
+        boxed = crowded or bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
         if style.clips:
             self._clips_at.append(index)
         if style.tiny:
@@ -2256,6 +2316,11 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
+        # A part of a line that moves aside may change places with another.
+        beside = style.beside_as_box if lays_at >= 0 else style.beside
+        self._open[-1].boxed |= (
+            beside > 5 and (tag not in _BLOCKS or style.inline) and not self._breaks(index)
+        )
         # In a line, one with a place of its own may stand before what comes first.
         self._open[-1].boxed |= in_grid and style.placed and not parent.style.spreads
         # How a box that copies the one around it orders what it holds is not looked into.
@@ -2267,7 +2332,7 @@ class _FilingHTMLParser(HTMLParser):
             grid.cells = grid.cells or set()
             # One of two elements in the same place may hide the other.
             if grid.cells and (style.cell == "?" or not grid.cells.isdisjoint(("?", style.cell))):
-                grid.style.doubtful = True
+                grid.boxed = True
             grid.cells.add(style.cell)
         inert = style.left_out or style.unseen or (style.seeks and lays_at >= 0)
         shows = not self._inert_at and (not inert or (tag in _MEDIA_TAGS and not style.left_out))
@@ -2455,12 +2520,13 @@ class _FilingHTMLParser(HTMLParser):
         ended = [index]
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())
+        for i in ended:  # While what is around each of them can still be told.
+            self._note_placed(i, self._open[i])
         colored = changed = False
         for i in ended:
             changed = changed or self._open[i].style.changes()
             colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
             self._record_hidden(self._open[i])
-            self._note_placed(i, self._open[i])
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
             self._open[i] = _OpenElement("", self._pos, _Style(), around=i - 1)
@@ -2472,7 +2538,7 @@ class _FilingHTMLParser(HTMLParser):
             del inside[:-_MAX_UNCLOSED]
         for i in reversed(inside):
             if self._open[i].tag:
-                self._set_colors(i, self._open[i].style)
+                self._open[i].boxed |= self._set_colors(i, self._open[i].style)
         inside = []
         while changed and self._changed and self._changed[-1][0] >= index:
             inside.append(self._changed.pop()[0])
@@ -2585,7 +2651,8 @@ class _FilingHTMLParser(HTMLParser):
             return self._colors[-1]
         return -1, frozenset((_BLACK,)), frozenset((_WHITE,)), False, frozenset()
 
-    def _set_colors(self, index: int, style: _Style) -> None:
+    def _set_colors(self, index: int, style: _Style) -> bool:
+        """Note the colors in an element. Return whether they are too many to tell."""
         _, ink_around, paper_around, _, outside = self._colors_here()
         at = self._around(index)
         laid_out = at >= 0 and not style.contents and self._open[at].lays_at >= 0
@@ -2615,11 +2682,13 @@ class _FilingHTMLParser(HTMLParser):
                 for (r, g, b), part in style.veils
                 for below in (papers | around[1]) - {_UNREADABLE}
             }
-        if len(inks) + len(papers) + len(style.veils) > _MAX_COLORS:
-            style.doubtful, inks, papers = True, *around
+        crowded = len(inks) + len(papers) + len(style.veils) > _MAX_COLORS
+        if crowded:
+            inks, papers = around
         self._colors.append((index, inks, papers, _alike(inks, papers), outside))
         if self._open_at["a"]:
             self._note_link(papers)
+        return crowded
 
     def _note_link(self, papers: frozenset[_Rgb]) -> None:
         """Note the colors that the text of a link may lie on."""
@@ -3030,6 +3099,8 @@ class _FilingHTMLParser(HTMLParser):
                 self._in_body |= self._innermost("template") < 0
                 self._rule_out_frames(True)
         if self._in_ix_header:
+            if self.cdata_elem == "style":
+                self._sheet.append(data)
             if self._capture_kind is not None:
                 self._capture_parts.append(data)
             return
