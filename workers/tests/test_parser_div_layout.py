@@ -489,6 +489,17 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("display:none!important;display:block", True),
         ("opacity:0;opacity:1", False),
         ("opacity:+0e0", True),
+        ("opacity:0;opacity:initial", False),
+        ("opacity:0.01", True),
+        ("font-size:0.01pt", True),
+        ("font-size:12px;font-size:0bogus", False),
+        ("font-size:0;font-size:12pts!important", True),
+        ("font:oblique 0deg 12pt Arial", False),
+        ("display:none;display:-ms-flexbox", True),
+        ("display:none;display:inline list-item", False),
+        ("display:none;display:block\u00a0", True),
+        ("display:none\u00a0", False),
+        ("max-block-size:0;overflow:hidden", True),
         ("font-size:0;font:10pt Arial", False),
         ("font-size:10pt!important;font-size:0", False),
         ("display:none;display:bogus", True),
@@ -570,7 +581,7 @@ def test_text_with_its_own_size_shows_inside_a_size_of_zero(zero: str) -> None:
     assert _texts(_parse(inside.format("font-size:10pt"))) == ["Cash"]
     for unset in (
         "font-size:calc(100%)",
-        "font-size:min(1em,10pt)",
+        "font-size:0.5cap",
         "font-size:100%",
         "font-size:2em",
         "font-weight:bold",
@@ -653,6 +664,44 @@ def test_a_body_after_an_unclosed_head_still_hides() -> None:
 @pytest.mark.parametrize("html", ["<section>{}</section><section>{}</section>", "{}<hr>{}"])
 def test_every_block_is_its_own_passage(html: str) -> None:
     assert _texts(_parse(f"<div>{html.format('Sales', 'Costs')}</div>")) == ["Sales", "Costs"]
+
+
+@pytest.mark.parametrize(
+    "style",
+    ["opacity:0;opacity:calc(1)", "visibility:hidden;all:unset", "display:none;display:var(--d)"],
+)
+def test_a_last_value_that_cannot_be_told_removes_no_row(style: str) -> None:
+    row = f'<table><tr style="{style}"><td>Cash</td></tr></table>'
+    assert _texts(_parse(f'{row}<div style="{style}">Draft</div>')) == ["Cash"]
+
+
+@pytest.mark.parametrize("size", ["calc(100% + 10pt)", "max(1em,10pt)", "1svw"])
+def test_a_size_that_only_starts_from_the_one_around_it_is_its_own(size: str) -> None:
+    cell = f'<td style="font-size:0"><i style="font-size:{size}">Cash</i></td>'
+    assert _texts(_parse(f"<table><tr>{cell}<td>42</td></tr></table>")) == ["Cash 42"]
+
+
+@pytest.mark.parametrize(
+    ("doctype", "texts"),
+    [
+        ('html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN"', ["Cash"]),
+        ('html PUBLIC "-//W3C//DTD HTML 3.2 Final//EN"', ["Cash"]),
+        ('html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd"', []),
+        ('html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://x"', []),
+    ],
+)
+def test_an_old_doctype_is_none(doctype: str, texts: list[str]) -> None:
+    html = '<div style="font-size:0"><table><tr><td>Cash</td></tr></table></div>'
+    assert _texts(parse_filing(f"<!DOCTYPE {doctype}>{html}".encode())) == texts
+
+
+def test_a_visible_row_group_shows_in_a_collapsed_table() -> None:
+    group = '<tbody style="visibility:visible"><tr><td>Cash</td></tr></tbody>'
+    assert _texts(_parse(f'<table style="visibility:collapse">{group}</table>')) == ["Cash"]
+
+
+def test_a_template_ends_the_table_left_open_in_it() -> None:
+    assert _texts(_parse("<template><table><tr><td>Draft</template><p>Up.</p>")) == ["Up."]
 
 
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
