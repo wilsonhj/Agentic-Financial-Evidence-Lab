@@ -1088,6 +1088,11 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
             ["Up"],
         ),
         ("<math hidden><annotation-xml><p>Up</p>", ["Up"]),
+        (
+            "<math hidden><annotation-xml encoding='application/xhtml+xml'>"
+            f"<p>Draft</p>{_ROW}</annotation-xml></math><p>Up</p>",
+            ["Up"],
+        ),
         ('<svg><font color="red" hidden/><p>Draft</p></font></svg><p>Up</p>', ["Up"]),
         # Any of these ends the drawing.
         ("<svg><p>Up</p><title/><p>Draft</p></title><p>On</p>", ["Up", "On"]),
@@ -1233,7 +1238,17 @@ def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
     assert _texts(_parse('<div><body bgcolor="white" text="#000000">Up</div>')) == ["Up"]
 
 
+def test_a_late_body_that_leaves_text_readable_hides_nothing() -> None:
+    for style in ("font-size:95%", "opacity:0.95", "zoom:90%", "font-size:0.9em;color:black"):
+        wrapped = f'<DOCUMENT><TYPE>10-K<TEXT><html><body style="{style}"><div>Up</div>'
+        assert _texts(parse_filing(wrapped.encode())) == ["10-K", "Up"]
+        faint = f'{wrapped}<div style="opacity:0.1">Draft</div>'
+        assert _texts(parse_filing(faint.encode())) == ["10-K", "Up"]
+
+
 def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
+    for style in ("font-size:20%", "opacity:0.4", "rotate:180deg"):
+        assert _texts(_parse(f'<div><body style="{style}">Draft</div><p>Up</p>')) == ["Up"]
     dark = '<html style="background:black"><body text="white"><div><body bgcolor="white">'
     assert _texts(_parse(f"{dark}Draft</div><p>Up</p>")) == ["Up"]
     link = '<div><a href="x">Draft</a><body link="white"></div><p>Up</p>'
@@ -1292,6 +1307,12 @@ def test_a_body_in_a_template_does_not_hide_the_filing() -> None:
     for tag in ("body", "html"):
         draft = f'<template><{tag} style="opacity:0"></template>'
         assert _texts(_parse(f"{draft}<p>Revenue grew.</p>")) == ["Revenue grew."]
+
+
+def test_a_size_that_cannot_be_read_may_show_a_paragraph() -> None:
+    long = f"calc(12px{' + 0px' * 180})"
+    texts = f'<p style="font-size:{long}">Up</p><div style="font-size:{long}">Draft</div>'
+    assert _texts(_parse(f'<div style="font-size:0">{texts}</div>')) == ["Up"]
 
 
 def test_a_reset_with_a_variable_may_show_a_hidden_paragraph() -> None:
@@ -1359,6 +1380,8 @@ def test_a_page_of_frames_shows_no_text(before: str) -> None:
     "before",
     [
         "<body>",
+        "</br>",
+        "<svg><title>1</title></svg>",
         "Up",
         "<br>",
         "&nbsp;",
@@ -1369,6 +1392,8 @@ def test_a_page_of_frames_shows_no_text(before: str) -> None:
     ],
 )
 def test_a_browser_ignores_frames_after_other_content(before: str) -> None:
+    # The tag then leaves the passages as they are.
+    assert _texts(_parse("<div>Up</div><frameset></frameset><div>On</div>")) == ["Up", "On"]
     end = f"</{before[1:-1]}>" if before in ("<template>", "<svg>") else ""
     frames = f"{before}<frameset>{end}<p>Up</p></frameset>"
     parsed = parse_filing(f"{frames}<p>On</p>".encode())
@@ -1753,6 +1778,27 @@ def test_committed_sec_excerpts_verify(path: pathlib.Path) -> None:
 )
 def test_a_passage_lies_in_the_section_of_a_heading_around_it(html: str, texts: list[str]) -> None:
     assert _texts(_parse(html)) == texts  # Which checks the sections too.
+
+
+def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
+    box = '<div>Draft</div><p>Up</p><div style="{}">{}</div>'
+    for style in (
+        *("position:absolute;top:0;left:0;width:100%;height:99px", "position:fixed;top:0"),
+        *("position:relative;top:-99px;height:99px", "margin-top:-99px;height:99px"),
+        *("transform:translateY(-50px)", "position:relative;top:50px", "position:sticky"),
+    ):
+        assert _texts(_parse(box.format(f"{style};background:white", ""))) == ["Up"]
+        inside = '<div style="background:white;height:99px"></div>'
+        assert _texts(_parse(box.format(style, inside))) == ["Up"]
+    for style in ("position:relative;top:0.6em;background:black", "position:absolute;top:0"):
+        assert _texts(_parse(box.format(style, ""))) == ["Draft", "Up"]
+    after = '<div style="position:absolute">Up</div><div style="background:white">On</div>'
+    assert _texts(_parse(after)) == ["Up", "On"]
+    # Some filings hold everything in such a box. A word in it paints only behind itself.
+    page = '<div style="position:absolute;top:0pt;width:100%"><div>Up <span style="{}">on</span>'
+    assert _texts(_parse(page.format("background:#ffff00"))) == ["Up on"]
+    for wide in ("display:block", "float:left", "padding:99px"):
+        assert _texts(_parse(page.format(f"background:#ffff00;{wide}"))) == []
 
 
 def test_a_block_inside_a_line_does_not_split_the_passage() -> None:

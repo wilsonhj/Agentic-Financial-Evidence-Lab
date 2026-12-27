@@ -617,6 +617,8 @@ class _Style:
     """The same for a move up."""
     turns: bool = False  # It rotates or enlarges what it holds, and so any move in it.
     shifts: bool = False  # It moves its text in some direction.
+    floats: bool = False  # It may lie over other text.
+    paints: bool = False  # It has a background larger than its own text.
 
     def changes(self) -> bool:
         """Whether it changes the size, the opacity or the place of its text."""
@@ -638,6 +640,7 @@ class _OpenElement:
     # What makes the text doubtful together with the elements around this one.
     boxed: bool = False
     changed: bool = False
+    holds_html: bool = False
 
 
 def _is_nil(attrs: Mapping[str, str | None]) -> bool:
@@ -846,6 +849,11 @@ def _offset(value: str, unitless: bool) -> float:
     return float(size[1]) * (10 if size[2] == "%" else _PIXELS.get(size[2], 0))
 
 
+def _is_far(value: str, unitless: bool) -> bool:
+    """Whether a length in it is a line or more. Filers move notes and rules by less."""
+    return any(abs(_offset(size, unitless)) >= 20 for size in re.findall(r"[-+.0-9a-z%]+", value))
+
+
 def _factor(value: str) -> float:
     """The smallest number or percentage in it, or one if that is smaller."""
     found = re.findall(r"(?<![a-z0-9.])([0-9]++(?:\.[0-9]*+)?|\.[0-9]++)(%?)(?![a-z0-9.])", value)
@@ -864,7 +872,8 @@ def _unsettle(wins: dict[str, tuple[bool, str]], name: str, important: bool) -> 
     name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
     for changed in _VALID if name == "all" else {name} & _VALID.keys():
         if important or not wins.get(changed, (False, ""))[0]:
-            wins[changed] = (important, "relative" if changed == "font-size" else "?")
+            # Its own size, perhaps, so that a size of zero around it hides nothing for sure.
+            wins[changed] = (important, "own" if changed == "font-size" else "?")
 
 
 def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
@@ -912,6 +921,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     lifts: dict[str, float] = {}
     positions: set[str] = set()
     unsure = False  # Whether they may not count.
+    widened = False  # Whether an inline element may have a background beyond its text.
+    aside = False  # Whether an offset is large, if the position lets it count.
     for declaration in _DECLARATION.findall(css) if readable else ():
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
@@ -969,6 +980,10 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         if name in ("right", "bottom", "inset-inline-end", "inset-block-end"):
             # From the far edge, so that the near one may be off the page.
             style.doubtful |= _offset(value, unitless) >= (1000 if value.endswith("%") else 500)
+        if name in _SIDES or name.startswith("inset"):
+            aside = aside or _is_far(value, unitless)
+        elif edge in ("transform", "translate"):
+            style.floats |= _is_far(value, False)
         if name in (*_SIDES, "translate") or name.startswith("inset"):
             style.shifts |= re.search("[1-9]", value) is not None
         elif name in ("rotate", "scale", "zoom"):
@@ -983,6 +998,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         unsure = unsure or (name == "display" and re.match("table-|contents", value) is not None)
         if name == "position":
             positions.add(value)
+        widened = widened or name.startswith(("float", "padding"))
         if name in ("scale", "zoom"):
             shrinking[name] = min(shrinking.get(name, 1), _factor(value))
         elif name in ("transform", "-webkit-transform"):
@@ -1105,6 +1121,12 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     if positions <= {"absolute", "fixed"}:  # Only a relative one moves up from its place.
         lifts.pop("bottom", None)
     style.lifted = sum(lifts.values())
+    style.floats |= style.lifted <= -20 or (aside and "relative" in positions)
+    # Some filings lay out every page in boxes with a position from a variable. To doubt
+    # those would leave out all their text, so a box that hides text that way is missed.
+    style.floats |= not positions.isdisjoint(("absolute", "fixed", "sticky"))
+    box = tag in _BLOCKS if display in ("", "?") else display not in _INSIDE_LINE
+    style.paints = (style.papers or {None}) != {None} and (box or widened or style.floats)
     style.shrink = math.prod(shrinking.values(), start=min(max(seen, 0), 1))
     return style
 
@@ -1159,6 +1181,7 @@ class _FilingHTMLParser(HTMLParser):
         self._links: dict[str, _Rgb] = {"link": _LINK, "vlink": _VISITED}
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
+        self._floats_at: list[int] = []
         # What is left of the opacity and size, and of the font size, in each open element
         # that changes them, how far the text and its first line are moved, the opacity of
         # the text color, how far the text is moved up, and whether anything turns it.
@@ -1179,6 +1202,8 @@ class _FilingHTMLParser(HTMLParser):
         self._doctype = False
         self._doubtful_ranges: list[tuple[int, int]] = []
         self._may_be_frameset = True  # Nothing before here rules it out.
+        # What a late <html> or <body> leaves of the size and the opacity of all text.
+        self._root_left = 1.0
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -1318,8 +1343,9 @@ class _FilingHTMLParser(HTMLParser):
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
                     self._root.doubtful |= style.clips or style.tiny
-                    self._root.doubtful |= min(style.shrink, style.ink or 1) < 1
-                    self._root.doubtful |= style.font < (1 if style.size == "relative" else 0.5)
+                    self._root_left *= style.shrink * min(style.font, 1)
+                    self._root_left *= 1 if style.ink is None else style.ink
+                    self._root.doubtful |= self._root_left < 0.5 or style.turns
                     self._root.doubtful |= style.moved + style.lifted + (style.indent or 0) < 0
                     # Filers often set the colors that a browser starts with. They change
                     # nothing unless an earlier tag set others.
@@ -1390,7 +1416,7 @@ class _FilingHTMLParser(HTMLParser):
         if style.size in ("zero", "own"):
             self._sized_at.append(index)
         # A box takes its size from the one inside it, or from the one around it.
-        for boxes in (self._clips_at, self._tiny_at):
+        for boxes in (self._clips_at, self._tiny_at, self._floats_at):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
         boxed = bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
@@ -1398,8 +1424,15 @@ class _FilingHTMLParser(HTMLParser):
             self._clips_at.append(index)
         if style.tiny:
             self._tiny_at.append(index)
+        if style.floats:
+            self._floats_at.append(index)
+        if self._floats_at and style.paints:
+            self._root.doubtful = True  # What it covers cannot be told without a layout.
         changed = self._set_change(index, style)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
+        if tag == "annotation-xml":
+            encoding = dict(attrs).get("encoding") or ""
+            self._open[-1].holds_html = encoding.lower() in ("text/html", "application/xhtml+xml")
 
     def _set_change(self, index: int, style: _Style) -> bool:
         """Note how small, faint and far off an element makes its text.
@@ -1423,7 +1456,7 @@ class _FilingHTMLParser(HTMLParser):
         self._changed.append((index, left, font, moved, indent, ink, lifted, turned))
         # Filers set tiny sizes of their own around text with another one.
         shrinks = min(style.shrink, ink) < 1 or (style.size == "relative" and style.font < 1)
-        faint = shrinks and left * min(font, 1) * ink < 0.1
+        faint = shrinks and left * min(font, 1) * ink * self._root_left < 0.1
         astray = turned and (style.shifts or min(style.moved, style.lifted) < 0)
         # Filers lift page numbers by a few points.
         return faint or astray or moved + indent <= -100 or lifted <= -20
@@ -1434,7 +1467,6 @@ class _FilingHTMLParser(HTMLParser):
         if tag == "frameset" and self._innermost("template") < 0:
             # A browser then shows no text of the whole page, or else ignores the tag.
             self._root.unseen |= self._may_be_frameset
-            self._root.doubtful = True
         elif tag != "input" or (attrs.get("type") or "").lower() != "hidden":
             self._may_be_frameset &= tag not in _BEFORE_NO_FRAMESET
 
@@ -1444,10 +1476,8 @@ class _FilingHTMLParser(HTMLParser):
         if drawing < 0:
             return False
         note = self._innermost("annotation-xml")
-        if note > drawing:
-            encoding = dict(self._open[note].attrs).get("encoding") or ""
-            if encoding.lower() in ("text/html", "application/xhtml+xml"):
-                return False
+        if note > drawing and self._open[note].holds_html:
+            return False
         return drawing > max(map(self._innermost, _HTML_IN_DRAWING))
 
     def _reads_tags_as_text(self) -> bool:
@@ -1579,6 +1609,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._sized_at,
                 self._clips_at,
                 self._tiny_at,
+                self._floats_at,
                 self._inline_at,
             ):
                 if indexes and indexes[-1] == len(self._open):
@@ -1841,6 +1872,7 @@ class _FilingHTMLParser(HTMLParser):
             self._open_element(tag, dict(reversed(attrs)))
 
     def handle_endtag(self, tag: str) -> None:
+        self._may_be_frameset &= tag != "br" or self._reads_tags_as_text()  # It makes a line.
         if tag == "ix:header":
             self._in_ix_header = False
             return
@@ -1908,8 +1940,9 @@ class _FilingHTMLParser(HTMLParser):
             self._newline()
 
     def handle_data(self, data: str) -> None:
-        if data.strip(" \t\r\n\f"):  # A browser takes a non-breaking space for text.
-            self._may_be_frameset &= self._reads_tags_as_text()
+        if data.strip(" \t\r\n\f\0"):  # A browser takes a non-breaking space for text.
+            in_drawing = self._open_at["svg"] or self._open_at["math"]
+            self._may_be_frameset &= self._reads_tags_as_text() and not in_drawing
         if self._in_ix_header:
             if self._capture_kind is not None:
                 self._capture_parts.append(data)
