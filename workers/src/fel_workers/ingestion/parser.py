@@ -96,6 +96,7 @@ _CELLS = ("td", "th")
 _ROW_GROUPS = ("tbody", "thead", "tfoot")
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
+_MAX_UNCLOSED = 100  # Not a rule of browsers: it bounds the work on a hostile filing.
 _MARKERS = (*_SCOPES, "template")  # An unclosed formatting element ends with these.
 _BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template", "html", "body"}
 # Start tag -> the open elements of the same list or table that it ends.
@@ -410,6 +411,7 @@ class _OpenElement:
     tag: str
     start: int
     style: _Style
+    attrs: frozenset[tuple[str, str | None]] = frozenset()
 
 
 def _is_nil(attrs: Mapping[str, str | None]) -> bool:
@@ -515,7 +517,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             continue  # A browser ignores it.
         if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
-        if name in ("color", "-webkit-text-fill-color"):
+        if name == "-webkit-text-fill-color" and _WHITE.fullmatch(value):
+            style.doubtful = True  # It overrides the color of every element inside.
+        if name == "color":
             colors.append(value)
         elif name in ("background", "background-color") or (
             name == "background-image" and value != "none"
@@ -719,7 +723,7 @@ class _FilingHTMLParser(HTMLParser):
                     style.left_out = True
             if tag not in _BLOCKS and tag not in _UNSEEN_TAGS:
                 self._reopen()
-            self._push(tag, style)
+            self._push(tag, style, frozenset(attrs.items()))
             self._track_visibility()
 
     def _waiting(self) -> list[_OpenElement]:
@@ -734,18 +738,20 @@ class _FilingHTMLParser(HTMLParser):
         """Keep these for the next text. A browser keeps three at most that are alike."""
         marker = max(map(self._innermost, _MARKERS))
         kept: list[_OpenElement] = []
+        alike: defaultdict[object, int] = defaultdict(int)
         for element in elements:
-            if [other.tag for other in kept].count(element.tag) < 3:
+            alike[element.tag, element.attrs] += 1
+            if alike[element.tag, element.attrs] <= 3 and len(kept) < _MAX_UNCLOSED:
                 kept.append(element)
         self._unclosed += [(marker, element) for element in reversed(kept)]
 
     def _reopen(self) -> None:
         if self._unclosed and self._innermost("table") <= max(map(self._innermost, _MARKERS)):
             for element in reversed(self._waiting()):
-                self._push(element.tag, element.style)
+                self._push(element.tag, element.style, element.attrs)
             self._track_visibility()
 
-    def _push(self, tag: str, style: _Style) -> None:
+    def _push(self, tag: str, style: _Style, attrs: frozenset[tuple[str, str | None]]) -> None:
         index = len(self._open)
         if style.painted is not None:
             self._painted_at.append(index)
@@ -764,7 +770,7 @@ class _FilingHTMLParser(HTMLParser):
             self._visibility_at.append(index)
         if style.size in ("zero", "own"):
             self._sized_at.append(index)
-        self._open.append(_OpenElement(tag, self._pos, style))
+        self._open.append(_OpenElement(tag, self._pos, style, attrs))
 
     def _innermost(self, tag: str) -> int:
         return self._open_at[tag][-1] if self._open_at[tag] else -1

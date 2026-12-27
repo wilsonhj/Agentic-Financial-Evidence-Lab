@@ -450,6 +450,7 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:hsl(0 0% 100% / 1)", True),
         ("color:hsl(210,50%,20%)", False),
         ("-webkit-text-fill-color:#fff", True),
+        ("-webkit-text-fill-color:#fff;color:black", True),
         ("color:white;background-color:hsl(0,0%,100%)", True),
         ("color:white;background-color:rgba(0,0,0,0)", True),
         ("color:white;background-color:#00000000", True),
@@ -819,6 +820,9 @@ def test_a_table_left_open_in_a_template_does_not_end_the_one_around_it() -> Non
         ("<div><span><b {}>Draft</span> 999</div><div>Draft</div>", []),
         ("<div><div><b {}>Draft</div> 999 <i>x</i></b> Up</div>", ["Up"]),
         ("<ul><li><b {}>Draft<li>Draft</b> Up</ul>", ["Up"]),
+        # Only three that are alike open again, so none pushes out the hidden one.
+        ("<div><div><b {}><b><b><b>Draft</div> 999</div>", []),
+        ("<div><div><b {}><b><b><b>Draft</div></b></b></b> 999</b> Up</div>", ["Up"]),
         # The end of a cell or a template ends it for good.
         ("<table><tr><td><b {}>Draft</td></tr></table><div>Up</div>", ["Up"]),
         ("<template><div><b {}>Draft</div></template><div>Up</div>", ["Up"]),
