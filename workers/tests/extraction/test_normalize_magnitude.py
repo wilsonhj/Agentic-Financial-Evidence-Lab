@@ -338,6 +338,8 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("$500 million in FY2026", "500", 0),
         ("$500 million in 2026", "500", 0),
         ("$3 million in Q3", "3", 0),
+        ("$100-million revenue target", "100", 9),
+        ("$100-million revenue target", "100", 0),
     ],
 )
 def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:
@@ -375,6 +377,8 @@ def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, sc
         ("$900 million to $1.2 billion", "900", "1200", 6, []),
         ("$120 million, plus or minus $2 million", "118", "122", 6, []),
         ("$0 to $5 million", "0", "5", 6, []),
+        ("$120- to $125-million", "120", "125", 6, []),
+        ("$120- to $125-million", "120", "125", 0, ["low", "high"]),
         ("$120 million to $125 million", "120", "125", 9, ["low", "high"]),
         ("$120 to $125 million", "120", "125", 0, ["low", "high"]),
         ("$900 million to $1.2 billion", "900", "1.2", 6, ["high"]),

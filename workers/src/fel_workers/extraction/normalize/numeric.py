@@ -48,7 +48,10 @@ _NUM_RE = re.compile(
     r"(?P<sign>[-+\u2212])?\s*"
     r"(?P<body>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
     r"(?P<close_bare>\s*\))?"
-    rf"(?:\s*(?P<suffix>{_SUFFIX_ALTERNATION})s?\b(?!/(?P=suffix)))?"
+    # A hyphen may join only a whole magnitude word ('$100-million'): 'k' or 'm'
+    # after one is a label ('Form 10-K').
+    rf"(?:(?:\s*|[-\u2010\u2011](?=(?:thousand|million|billion|trillion)s?\b))"
+    rf"(?P<suffix>{_SUFFIX_ALTERNATION})s?\b(?!/(?P=suffix)))?"
     r"(?P<close_suffixed>\s*\))?",
     re.IGNORECASE,
 )
@@ -259,7 +262,9 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
 
 # What may sit between two bounds that share one magnitude word ('$120 to $125
 # million'). 'and' joins bounds only after 'between'.
-_RANGE_JOINER_RE = re.compile(rf"\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)?\s*\(?\s*", re.IGNORECASE)
+_RANGE_JOINER_RE = re.compile(
+    rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)?\s*\(?\s*", re.IGNORECASE
+)
 _AND_JOINER_RE = re.compile(r"\s*and\s*", re.IGNORECASE)
 
 
