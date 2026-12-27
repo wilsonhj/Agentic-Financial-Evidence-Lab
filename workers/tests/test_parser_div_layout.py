@@ -515,6 +515,10 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:white;background-color:navy;background-color:white", True),
         ("position:absolute;left:-9999px", True),
         ("text-indent:100%;overflow:hidden", True),
+        ("background:navy;-webkit-background-clip:text;background-clip:text;color:white", True),
+        ("background:navy text;color:white", True),
+        ("background:navy;background-clip:var(--c);color:white", True),
+        ("background:navy;background-clip:padding-box;color:white", False),
         ("text-indent:99%;white-space:nowrap;overflow:hidden", True),
         ("text-indent:40px;overflow:hidden;width:100%", False),
         ("position:absolute;left:-72pt", True),
@@ -1018,8 +1022,37 @@ def test_an_unusual_color_attribute_is_doubtful() -> None:
 
 
 def test_a_background_that_ends_early_ends_inside_the_blocks_in_it() -> None:
-    html = '<b style="background:navy"><div style="color:white">Up</b><i> Draft</i></div>'
-    assert _texts(_parse(f"<div>{html}</div>")) == ["Up"]
+    html = '<b style="background:navy"><div style="color:red">Up</b><i> On</i></div>'
+    assert _texts(_parse(f"<div>{html}</div>")) == ["Up On"]
+    # The background of a line does not lie behind the blocks in it.
+    assert _texts(_parse(f"<div>{html.replace('red', 'white')}</div>")) == []
+
+
+def test_many_nested_backgrounds_leave_the_one_behind_a_box_unknown() -> None:
+    spans = "".join(f'<span style="background:rgb(9,{i},99)">' for i in range(0, 250, 10))
+    assert _texts(_parse(f"<div>{spans}<div>Draft</div></div><p>Up</p>")) == ["Up"]
+
+
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ('<div style="display:contents;background:navy;color:white">Draft</div>', []),
+        ('<span style="background:navy"><div style="color:white">Draft</div></span>', []),
+        (
+            '<span style="background:navy"><u><p>x</p><div style="color:white">Draft</div></u>',
+            ["x"],
+        ),
+        ('<div style="height:1px;background:navy;color:white">Draft</div>', []),
+        ('<span style="background:navy;color:white">Up</span>', ["Up"]),
+        ('<span style="background:navy"><u style="color:white">Up</u></span>', ["Up"]),
+        (
+            '<div style="background:navy"><span><div style="color:white">Up</div></span></div>',
+            ["Up"],
+        ),
+    ],
+)
+def test_a_background_counts_only_where_it_is_painted(html: str, texts: list[str]) -> None:
+    assert _texts(_parse(f"<div>{html}</div>")) == texts
 
 
 def test_visible_formatting_left_open_does_not_keep_a_hidden_item_open() -> None:
@@ -1241,6 +1274,8 @@ def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
     wrapped = '<DOCUMENT><TYPE>10-K<TEXT><html><body link="{}" vlink="purple"><div>Up</div>'
     assert _texts(parse_filing(wrapped.format("blue").encode())) == ["10-K", "Up"]
     assert _texts(parse_filing(wrapped.format("white").encode())) == []
+    navy = '<div style="background:navy"><a href="x">Draft</a><body link="navy"></div>'
+    assert _texts(_parse(f"{navy}<p>Up</p>")) == ["Up"]
 
 
 def test_a_late_body_that_leaves_text_readable_hides_nothing() -> None:
@@ -1910,6 +1945,11 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         assert _texts(_parse(box.format(f"{style};background:white", ""))) == ["Up"]
         inside = '<div style="background:white;height:99px"></div>'
         assert _texts(_parse(box.format(style, inside))) == ["Up"]
+    for place in ("grid-area:1/1", "grid-row:1", "grid-column-start:1"):
+        cells = f'<div style="{place}">Draft</div><div style="{place};background:white">On</div>'
+        assert _texts(_parse(f'<div style="display:grid">{cells}</div>')) == []
+    cells = '<div style="background:white">Up</div>' * 2
+    assert _texts(_parse(f'<div style="display:grid;grid-row-gap:9px">{cells}</div>')) == ["Up"] * 2
     for style in ("position:relative;top:0.6em;background:black", "position:absolute;top:0"):
         assert _texts(_parse(box.format(style, ""))) == ["Draft", "Up"]
     after = '<div style="position:absolute">Up</div><div style="background:white">On</div>'
@@ -1931,6 +1971,7 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         '<div style="border-top:99px solid white"></div>',
         '<span style="float:left;width:999px;height:999px;background:white"></span>',
         '<div style="background:url(a.png)"></div>',
+        '<div style="border-style:solid;border-width:1px var(--w)"></div>',
         '<div style="background-image:linear-gradient(white,white)"></div>',
     ],
 )
@@ -1977,6 +2018,9 @@ def test_text_that_blends_into_a_translucent_background_gives_no_new_passage() -
         ("box-shadow:0 0 1px color-mix(in srgb, rgb(0 0 0) 50%, var(--c))", False),
         *(("box-shadow:0 0 0 var(--size) white", True), ("outline:1px solid var(--c)", False)),
         ("outline:var(--w) solid white", True),
+        *(("outline:var(--w) solid rgb(255,255,255)", True), ("outline-width:var(--w)", True)),
+        *(("margin-bottom:calc(9em - 40px)", True), ("margin-bottom:calc(9px * cos(9))", True)),
+        *(("margin-bottom:calc(2 * 4px)", False), ("margin:0 0 max(((((1px)))), 2px)", True)),
     ],
 )
 def test_a_length_that_can_be_told_covers_only_if_it_is_large(css: str, pulls: bool) -> None:
@@ -2031,13 +2075,30 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         assert _texts(_parse(columns)) == ["One", "One"]
     for joined in ("display:inline;float:none", "display:contents;float:left"):
         assert _texts(_parse(line.format(joined)))[0] == "Net income was\n$50\nmillion."
-    for spread in ("flex", "inline-flex", "grid"):
+    for flex in ("inline-flex", "inline grid", "grid inline"):
+        for figure in (
+            f'<span style="display:{flex}"><b>12%</b></span>',
+            f'<b style="display:{flex}">12%</b>',
+        ):
+            parsed = _parse(f"<div>Revenue rose {figure} this year.</div>")
+            assert _texts(parsed) == ["Revenue rose 12% this year."]
+    for word in ("None.", "Yes.", "2025.", "Civil."):
+        spans = f'<span style="display:block">{word}</span><span style="display:block">On</span>'
+        assert _texts(_parse(f"<div>{spans}</div>"))[-1] == "On"
+    for spread in ("flex", "grid"):
         children = f'<div style="display:{spread}">{{}}</div>'.format
         assert _texts(_parse(children('<div style="display:inline">One</div>' * 2))) == ["One"] * 2
         assert _texts(_parse(children('<div style="display:contents">One</div>' * 2))) == [
             "One\nOne"
         ]
-        for marker in ("\u2022", "o", "xxxviii.", "1."):  # As in 58 of the filings seen.
+        for marker in (
+            "\u2022",
+            "o",
+            "xxxviii.",
+            "xliii.",
+            "(a)",
+            "1.",
+        ):  # As in 58 of the filings seen.
             item = f'<span>{marker}</span><div style="display:inline">Net income</div>'
             assert _texts(_parse(children(item))) == [f"{marker}\nNet income"]
     for spread in ("display:block", "display:table-cell", "float:left", "position:absolute"):
