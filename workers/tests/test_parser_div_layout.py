@@ -1249,6 +1249,8 @@ def test_a_late_body_that_leaves_text_readable_hides_nothing() -> None:
 def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
     zoomed = '<DOCUMENT><TYPE>10-K<TEXT><html><body style="zoom:110%"><div>Up</div>'
     assert _texts(parse_filing(zoomed.encode())) == ["10-K", "Up"]
+    above = '<div style="position:relative;top:9px">Draft<body style="zoom:9"></div>'
+    assert _texts(_parse(f"{above}<p>Up</p>")) == ["Up"]
     turned = '<div><body style="zoom:9"><div style="position:relative;top:9px">Draft</div>'
     assert _texts(_parse(f"{turned}<div>Up</div>")) == ["Up"]
     for style in ("font-size:20%", "opacity:0.4", "rotate:180deg", "scale:3"):
@@ -1531,6 +1533,11 @@ def test_no_style_sheet_shows_what_an_important_style_hides() -> None:
         assert _texts(_parse(f'{sheet}<p style="{hiding}">Up</p><p>On</p>')) == ["Up", "On"]
         html = f'{sheet}<p style="{hiding}!important">Draft</p><p>On</p>'
         assert _texts(_parse(html)) == ["On"]
+    # Opacity needs a box, which a sheet can take away.
+    for priority in ("", "!important"):
+        faded = f'<p style="opacity:0{priority}">Up</p><p style="display:none{priority}">Draft</p>'
+        assert _texts(_parse(f"<style>p{{display:contents}}</style>{faded}")) == ["Up"]
+        assert _texts(_parse(f"<style>p{{display:flex}}</style>{faded}<p>On</p>")) == ["On"]
     # An element inside only inherits it.
     inside = f'{sheet}<p style="visibility:hidden!important">Draft <b>up</b></p>'
     assert _texts(_parse(inside)) == ["up"]
@@ -1850,6 +1857,12 @@ def test_a_heading_left_open_takes_only_the_text_before_its_first_block() -> Non
         parsed = _parse(f"{html}<p>On</p>")
         assert _texts(parsed) == ["Revenue grew.", "Costs fell.", "On"]
         assert _headings(parsed) == [ROOT_HEADING, *titles]
+    hidden = '<div hidden>Draft</div><div style="display:none">Draft</div>'
+    parsed = _parse(f"<div><h2>{hidden}<div>Results</div>{blocks}</div><p>On</p>")
+    assert _texts(parsed) == ["Revenue grew.", "Costs fell.", "On"]
+    assert _headings(parsed) == [ROOT_HEADING, "Results"]
+    parsed = _parse(f"<div><h2>{hidden}</div><p>On</p>")
+    assert (_texts(parsed), _headings(parsed)) == (["On"], [ROOT_HEADING])
     parsed = _parse(f"<h2>Results{blocks}</h2><p>On</p>")
     assert _texts(parsed) == ["On"]
     assert _headings(parsed) == [ROOT_HEADING, "Results\nRevenue grew.\nCosts fell."]
@@ -1943,6 +1956,9 @@ def test_moves_and_shadows_that_may_cover_text_give_no_new_passage() -> None:
         '<div style="outline:99px solid white">over</div>',
         '<div style="-webkit-box-shadow:0 0 0 99px white">over</div>',
         '<div style="box-shadow:var(--shadow)">over</div>',
+        f'<div style="opacity:0;margin-bottom:-99px">A</div><div style="{white}">B</div>',
+        '<div style="position:relative">'
+        f'<div style="position:inherit;top:-15px;margin-top:-15px;{white}">over</div></div>',
         '<div style="top:1e999px"><div style="position:relative;top:99px">'
         f'<div style="{white}">over</div></div></div>',
         f'<div style="margin-bottom:calc(0px - 99px)">A</div><div style="{white}">B</div>',
@@ -1983,6 +1999,20 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         for marker in ("\u2022", "o", "xxxviii.", "1."):  # As in 58 of the filings seen.
             item = f'<span>{marker}</span><div style="display:inline">Net income</div>'
             assert _texts(_parse(children(item))) == [f"{marker}\nNet income"]
+    for spread in ("display:block", "display:table-cell", "float:left", "position:absolute"):
+        span = f'<span style="{spread}">{{}}</span>'
+        assert _texts(_parse(f"<div>{span.format('One')}{span.format('Two')}</div>")) == [
+            "One",
+            "Two",
+        ]
+        nested = f"<div>One <b>two {span.format('three')} four</b> five</div>"
+        assert _texts(_parse(nested)) == ["One two", "three", "four five"]
+        item = f"<div>{span.format('(iv)')}Net {span.format('income')}</div>"
+        assert _texts(_parse(item)) == ["(iv) Net", "income"]
+        assert _texts(_parse(f"<p>{span.format('One')}{span.format('Two')}</p>")) == ["One Two"]
+    for joined in ("display:inline-block", "display:contents;float:left", "color:navy"):
+        span = f'<span style="{joined}">One</span>'
+        assert _texts(_parse(f"<div>{span}{span}</div>")) == ["One One"]
     inline = '<div style="display:inline">'
     assert _texts(_parse(f"<p>One.{inline}Two.</div> Three.")) == ["One.", "Two.\nThree."]
     assert _texts(_parse(f"{inline}<p>One.</div> Two.")) == ["One.", "Two."]
