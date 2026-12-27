@@ -515,6 +515,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:white;background-color:navy;background-color:white", True),
         ("position:absolute;left:-9999px", True),
         ("text-indent:100%;overflow:hidden", True),
+        ("text-indent:99%;white-space:nowrap;overflow:hidden", True),
+        ("text-indent:40px;overflow:hidden;width:100%", False),
         ("position:absolute;left:-72pt", True),
         ("position:absolute;right:100%", True),
         ("position:absolute;left:100vw", True),
@@ -1236,6 +1238,9 @@ def test_a_repeated_body_adds_only_attributes_that_no_earlier_one_set() -> None:
 
 def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
     assert _texts(_parse('<div><body bgcolor="white" text="#000000">Up</div>')) == ["Up"]
+    wrapped = '<DOCUMENT><TYPE>10-K<TEXT><html><body link="{}" vlink="purple"><div>Up</div>'
+    assert _texts(parse_filing(wrapped.format("blue").encode())) == ["10-K", "Up"]
+    assert _texts(parse_filing(wrapped.format("white").encode())) == []
 
 
 def test_a_late_body_that_leaves_text_readable_hides_nothing() -> None:
@@ -1538,6 +1543,17 @@ def test_no_style_sheet_shows_what_an_important_style_hides() -> None:
         faded = f'<p style="opacity:0{priority}">Up</p><p style="display:none{priority}">Draft</p>'
         assert _texts(_parse(f"<style>p{{display:contents}}</style>{faded}")) == ["Up"]
         assert _texts(_parse(f"<style>p{{display:flex}}</style>{faded}<p>On</p>")) == ["On"]
+    both = '<p style="display:none;opacity:0{}">{}</p><p>On</p>'
+    rule = "<style>p{{display:{}}}</style>".format
+    assert _texts(_parse(rule("contents") + both.format("", "Draft"))) == ["On"]
+    assert _texts(_parse(rule("contents") + both.format("!important", "Draft"))) == ["On"]
+    assert _texts(_parse(rule("block!important") + both.format("!important", "Draft"))) == ["On"]
+    assert _texts(_parse(rule("contents!important") + both.format("!important", "Up"))) == [
+        "Up",
+        "On",
+    ]
+    column = '<p style="display:table-column;opacity:0">Draft</p><p>On</p>'
+    assert _texts(_parse(rule("contents") + column)) == ["On"]
     # An element inside only inherits it.
     inside = f'{sheet}<p style="visibility:hidden!important">Draft <b>up</b></p>'
     assert _texts(_parse(inside)) == ["up"]
@@ -1911,6 +1927,7 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
     "paint",
     [
         '<img style="background:white;height:99px">',
+        *("<iframe></iframe>", "<video>x</video>", '<embed src="a.swf">'),
         '<div style="border-top:99px solid white"></div>',
         '<span style="float:left;width:999px;height:999px;background:white"></span>',
         '<div style="background:url(a.png)"></div>',
@@ -1928,6 +1945,9 @@ def test_a_box_that_paints_nothing_covers_nothing() -> None:
     for hiding in ("style=display:none", "style=opacity:0", "style=visibility:hidden", "hidden"):
         assert _texts(_parse(f"<div {hiding}>{over}</div><div>Up</div>")) == ["Up"]
     assert _texts(_parse(f"<template>{over}</template><div>Up</div>")) == ["Up"]
+    frame = '<iframe style="position:absolute;{}"></iframe><div>Up</div>'
+    assert _texts(_parse(frame.format("display:none"))) == ["Up"]
+    assert _texts(_parse(frame.format("top:0"))) == []
     contents = over.replace("position", "display:contents;position")
     assert _texts(_parse(f"{contents}<div>Up</div>")) == ["Draft", "Up"]
     shown = over.replace("position", "visibility:visible;position")
@@ -1944,6 +1964,27 @@ def test_text_that_blends_into_a_translucent_background_gives_no_new_passage() -
         assert _texts(_parse(page.format("black", paper, gray))) == []
         assert _texts(_parse(page.format("black", paper, "red"))) == ["Draft"]
         assert _texts(_parse(page.format("white", paper, gray))) == ["Draft"]
+
+
+@pytest.mark.parametrize(
+    ("css", "pulls"),
+    [
+        *(("margin-bottom:calc(12px + 4px)", False), ("margin-bottom:calc(20px - 4px)", False)),
+        *(("margin-bottom:calc(4px - 40px)", True), ("margin-bottom:calc(-1 * 40px)", True)),
+        *(("margin:-99px 0 calc(1px + 1px)", False), ("margin:0 0 calc(1px - 99px) 0", True)),
+        *(("margin:0 var(--m)", True), ("margin-bottom:max(1px, 2px)", False)),
+        ("box-shadow:0 0 1px rgb(var(--shadow-rgb, 0 0 0) / .2)", False),
+        ("box-shadow:0 0 1px color-mix(in srgb, rgb(0 0 0) 50%, var(--c))", False),
+        *(("box-shadow:0 0 0 var(--size) white", True), ("outline:1px solid var(--c)", False)),
+        ("outline:var(--w) solid white", True),
+    ],
+)
+def test_a_length_that_can_be_told_covers_only_if_it_is_large(css: str, pulls: bool) -> None:
+    after = '<div style="background:white">B</div><div>On</div>'
+    parsed = _parse(f'<div>Up</div><div style="{css}">A</div>{after}')
+    # The margin above only hides what it moves.
+    kept = [text for text in _texts(parsed) if text != "A"]
+    assert kept == ([] if pulls else ["Up", "B", "On"])
 
 
 def test_moves_and_shadows_that_may_cover_text_give_no_new_passage() -> None:

@@ -93,6 +93,8 @@ _TEXT_TAGS = tuple(
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
 _SELDOM_SEEN_TAGS = frozenset("datalist details fencedframe marquee object".split())
+# These paint a box of their own, whatever becomes of the text in them.
+_MEDIA_TAGS = frozenset("canvas embed iframe object video".split())
 _VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
@@ -338,6 +340,7 @@ _MAY_SHOW = {
     "style": re.compile(_IMPORTANT),
     "faint": re.compile(f"{_IMPORTANT}|{_NO_BOX}"),
     "faded": re.compile(_NO_BOX),
+    "gone": re.compile(rf"{_NO_BOX}[^;{{}}!:]*+!\s*+important"),
     "attribute": re.compile(rf"{_SETS.format('display|all')}(?!\s*+none)"),
     # An element inherits its visibility and font size, unless a rule sets them.
     "around": re.compile(_SETS.format("font|font-size|visibility|all")),
@@ -409,6 +412,12 @@ _FONT_LOOK = re.compile(
 )
 # These put in a value from elsewhere.
 _UNTOLD = re.compile(r"(?<![a-z-])(?:var|env|attr)\(")
+_HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+_VARIABLE = re.compile(rf"(?<![a-z-])(?:var|env|attr){_HELD}")
+_COLOR_FUNCTION = re.compile(
+    rf"(?<![a-z-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark){_HELD}"
+)
+_WORD = re.compile(rf"(?:[^ ()]|{_HELD})+")
 _LINE_HEIGHT = re.compile(r" ?/ ?(?:[a-z]+\([^()]*\)|[^ ()]+)")
 _MAY_BE_ZERO = re.compile(r"var|-|min|clamp|(?<![.0-9])[.0]++(?![0-9])")
 # These public identifiers make a browser treat a page as one without a doctype.
@@ -915,8 +924,31 @@ def _offset(value: str, unitless: bool) -> float:
     return number * (10 if size[2] == "%" else _PIXELS.get(size[2], 0))
 
 
+def _thickest(value: str) -> float:
+    """About how thick a border or an outline is."""
+    told = _VARIABLE.sub(" ", value)  # It holds one width only.
+    return _farthest(told if re.search(r"(?<![\w#])[.0-9]", told) else value, False)
+
+
+def _pulls(name: str, value: str, unitless: bool) -> bool:
+    """Whether a margin may move what follows up by a line or more."""
+    if _UNTOLD.search(value):
+        return True
+    sides = _WORD.findall(value) or [value]
+    below = sides[2 if name == "margin" and len(sides) > 2 else 0 if name == "margin" else -1]
+    if total := re.fullmatch(r"calc\( ?([-+.0-9a-z% ]+)\)", below):
+        terms = re.split(r" ([-+]) ", f" + {total[1].strip()}")[1:]
+        lengths = [_SIZE.fullmatch(term) for term in terms[1::2]]
+        if all(lengths):
+            signed = zip(terms[::2], terms[1::2], strict=True)
+            moved = sum(_offset(term, True) * (-1 if sign == "-" else 1) for sign, term in signed)
+            return moved <= -20
+    return _offset(below, unitless) <= -20 or ("(" in below and "-" in below)
+
+
 def _farthest(value: str, unitless: bool) -> float:
     """About how many pixels the longest length in it is, or many if it cannot be told."""
+    value = _COLOR_FUNCTION.sub(" ", value)
     if _UNTOLD.search(value):
         return 1e6
     lengths = (
@@ -991,7 +1023,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     unsure = False  # Whether they may not count.
     floated = widened = casts = False
     # Filers place logos and charts this way, so an image does not count.
-    painted_over = False
+    painted_over = tag in _MEDIA_TAGS
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
     strays: dict[str, float] = {}
     for declaration in declarations:
@@ -1056,11 +1088,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         elif edge in ("transform", "translate"):
             strays[edge] = max(strays.get(edge, 0), _farthest(value, False))
         elif name in _DOWNWARD:
-            sides = value.split(" ")
-            below = sides[
-                2 if name == "margin" and len(sides) > 2 else -1 if name != "margin" else 0
-            ]
-            style.pulls |= "(" in value or _offset(below, unitless) <= -20
+            style.pulls |= _pulls(name, value, unitless)
         if name in (
             "box-shadow",
             "-webkit-box-shadow",
@@ -1068,9 +1096,12 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             "outline-width",
             "outline-offset",
         ):
-            casts = casts or _farthest(value, False) >= 20
-        elif name.startswith("border") and not name.endswith(("radius", "spacing")):
-            painted_over = painted_over or _farthest(value, False) >= 20
+            reach = _farthest(value, False) if "shadow" in name else _thickest(value)
+            casts = casts or reach >= 20
+        elif name.startswith("border") and not name.endswith(
+            ("collapse", "color", "radius", "spacing", "style")
+        ):
+            painted_over = painted_over or _thickest(value) >= 20
         elif name in ("background", "background-image"):
             painted_over = painted_over or re.search("''|gradient|image", value) is not None
         elif name.startswith("padding") and not name.endswith(("left", "right")):
@@ -1165,6 +1196,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             pixels = unitless and name != "line-height"
             tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
         tiny = tiny or (name == "aspect-ratio" and value != "auto")  # It may be flat.
+        # A line may start near the far edge of its box.
+        tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
         limits = limits or tiny or (name == "text-indent" and "-" in value)
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
         limits = tiny = True
@@ -1189,16 +1222,19 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     seen = 1.0
     if opacity := re.match(_NUMBER, won.get("opacity", "")):
         seen = float(opacity[0]) / (100 if won["opacity"].endswith("%") else 1)
+    dropped = display in ("none", "table-column", "table-column-group")
     style.left_out = (
-        display in ("none", "table-column", "table-column-group")
+        dropped
         or (seen <= 0 and display != "contents")  # Which has no box of its own.
         # A collapsed row does not even show its visible cells.
         or (style.visibility == "collapse" and display.startswith("table-"))
     )
     final = {name for name, (important, _) in wins.items() if important}
-    if display == "none" and "display" in final:
+    if dropped and "display" in final:
         style.hidden_by = "final"
-    elif seen <= 0 and display != "contents":
+    elif dropped and seen <= 0 and "opacity" in final:
+        style.hidden_by = "gone"
+    elif seen <= 0 and not dropped and display != "contents":
         style.hidden_by = "faded" if "opacity" in final else "faint"
     elif style.left_out or by_attribute:
         style.hidden_by = "style" if style.left_out else "attribute"
@@ -1465,7 +1501,8 @@ class _FilingHTMLParser(HTMLParser):
                 self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
         if tag in _VOID_TAGS:
-            if tag in ("embed", "hr", "img", "input") and "style" in attrs:  # It may cover text.
+            # It may cover text.
+            if tag == "embed" or (tag in ("hr", "img", "input") and "style" in attrs):
                 style = _style(tag, attrs, unitless=not self._doctype)
                 self._push(tag, style, frozenset(attrs.items()))
                 self._close_from(len(self._open) - 1)
@@ -1507,9 +1544,12 @@ class _FilingHTMLParser(HTMLParser):
                     self._root.doubtful |= style.moved + style.lifted + (style.indent or 0) < 0
                     # Filers often set the colors that a browser starts with. They change
                     # nothing unless an earlier tag set others.
-                    self._root.doubtful |= any(map(attrs.get, self._links)) or (
-                        bool(style.inks or style.papers) and self._root_colored
+                    colors = filter(None, map(attrs.get, self._links))
+                    linked = set(map(_html_color, colors))
+                    self._root.doubtful |= _alike(linked, (_WHITE,)) or (
+                        bool(linked) and self._root_colored
                     )
+                    self._root.doubtful |= bool(style.inks or style.papers) and self._root_colored
                     style = (
                         _Style() if late else _Style(visibility=style.visibility, size=style.size)
                     )
@@ -1589,9 +1629,11 @@ class _FilingHTMLParser(HTMLParser):
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
         self._open[-1].foreign = foreign
-        if style.left_out or style.unseen:
+        inert = style.left_out or style.unseen
+        shows = not self._inert_at and (not inert or (tag in _MEDIA_TAGS and not style.left_out))
+        shows = shows and self._visibility() == "visible"
+        if inert:
             self._inert_at.append(index)
-        shows = not self._inert_at and self._visibility() == "visible"
         in_flex = index > 0 and self._open[index - 1].style.spreads
         paints = shows and (style.paints or (in_flex and (style.papers or {None}) != {None}))
         if self._floats_at and paints:
