@@ -267,7 +267,14 @@ _RANGE_JOINER_RE = re.compile(
     rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)?\s*\(?\s*", re.IGNORECASE
 )
 _AND_JOINER_RE = re.compile(r"\s*and\s*", re.IGNORECASE)
-_TO_WORD_RE = re.compile(r"\bto\b", re.IGNORECASE)
+# The other wording that makes two sized figures the two ends of one range, as in
+# '$80 million to a profit of $5 million'. A bare 'to' ('subject to') does not.
+_RESULT_WORDS = r"(?:(?:net|operating)\s+)?(?:loss|profit|income|gain)"
+_TO_BOUND_RE = re.compile(
+    rf"[-\u2010\u2011]?\s*(?:(?:{_SUFFIX_ALTERNATION})s?\b)?\s*\)?\s*(?:{_RESULT_WORDS}\s+)?"
+    rf"to\s+(?:an?\s+)?(?:{_RESULT_WORDS}\s+(?:of\s+)?)?\(?\s*",
+    re.IGNORECASE,
+)
 
 
 class StatedAmount(NamedTuple):
@@ -275,7 +282,7 @@ class StatedAmount(NamedTuple):
 
     amount: Decimal  # unsigned, with its magnitude word applied
     sized: bool  # whether a magnitude word applies to it
-    opens_range: bool  # whether the text runs from it "to" the next number
+    opens_range: bool  # whether a range runs from it to the next number
 
 
 def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
@@ -302,7 +309,7 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
             joined = bool(
                 _RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap)
             )
-            opens_range = joined or _TO_WORD_RE.search(gap) is not None
+            opens_range = joined or _TO_BOUND_RE.fullmatch(gap) is not None
         if suffix:
             scale = _SCALE_SUFFIX[suffix.lower()]
         elif following is None or not joined:
