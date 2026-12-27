@@ -444,7 +444,9 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:White;background-color:#FFF", True),
         ("color:rgb(255, 255, 255)", True),
         ("color:white;background-color:#002060", False),
-        ("color:white;color:black", False),
+        ("color:white!important;color:black", True),
+        ("color:white;color:bogus", True),
+        ("color:white;background-color:navy;background-color:white", True),
         ("position:absolute;left:-9999px", True),
         ("text-indent:100%;overflow:hidden", True),
         ("position:absolute;left:-72pt", True),
@@ -506,9 +508,13 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("font:0.0/0 Arial", True),
         ("font-size:0;font-size:xxx-small", True),
         ("height:0;overflow:auto", True),
-        ("display:none;all:bogus", True),
+        ("display:none;all:none", True),
         ("display:none;display:garbage()", True),
         ("display:none;display:?", True),
+        ("--d:none;display:var(--d,?)", True),
+        ("opacity:sin(0)", True),
+        ("all:var(--x)", True),
+        ("font:0400 0 Arial", True),
         ("font-size:0.01pt", True),
         ("font-size:12px;font-size:0bogus", False),
         ("font-size:0;font-size:12pts!important", True),
@@ -729,6 +735,19 @@ def test_white_text_shows_on_the_background_around_it() -> None:
         assert _texts(_parse(f"<{around}>{white}</div>{white}")) == ["Results"]
     ended = f'<div><b style="background:navy"><i>x</i></b>{white}</div>'
     assert "Results" not in _texts(_parse(ended))
+
+
+def test_color_attributes_may_leave_out_the_number_sign() -> None:
+    for white in ("#FFFFFF", "ffffff", "White"):
+        assert _texts(_parse(f'<div><font color="{white}">Draft</font></div>')) == []
+        text = f'<div bgcolor="{white}"><div style="color:white">Draft</div></div>'
+        assert _texts(_parse(text)) == []
+    assert _texts(_parse('<div bgcolor="002060"><font color="ffffff">Up</font></div>')) == ["Up"]
+
+
+def test_visible_formatting_left_open_does_not_keep_a_hidden_item_open() -> None:
+    items = '<li hidden>Draft<b style="font-size:12pt"><li><p>Shown</p>'
+    assert _texts(_parse(f"<ul>{items}</ul><p>After</p>")) == ["Shown", "After"]
 
 
 def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:

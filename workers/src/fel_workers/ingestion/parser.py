@@ -219,7 +219,7 @@ _OWN_SIZES = re.compile(r"(?:xx?-)?small|medium|(?:x{1,3}-)?large")
 _FONT_NAMES = frozenset("caption icon menu message-box small-caption status-bar initial".split())
 # What may stand before the size in the font shorthand.
 _FONT_LOOK = re.compile(
-    r"normal|italic|oblique|small-caps|bold(?:er)?|lighter|[1-9][0-9.]*|-?[0-9.]+deg"
+    r"normal|italic|oblique|small-caps|bold(?:er)?|lighter|0*[1-9][0-9.]*|-?[0-9.]+deg"
     r"|(?:(?:ultra|extra|semi)-)?(?:condensed|expanded)"
 )
 # These put in a value from elsewhere.
@@ -386,6 +386,11 @@ class _Style:
     size: str | None = None
     """Its font size, if it sets one: zero, own, or relative to that around it."""
 
+    @property
+    def hides(self) -> bool:
+        unseen = self.visibility in ("hidden", "collapse") or self.size == "zero"
+        return self.left_out or self.doubtful or self.white or unseen
+
 
 @dataclass
 class _OpenElement:
@@ -410,6 +415,12 @@ def _unpaired(css: str) -> bool:
         elif not held or held.pop() != _BRACKETS[mark]:
             return True
     return bool(held)
+
+
+def _hex_color(value: str | None) -> str:
+    """The value of an HTML color attribute, which may leave out the "#"."""
+    value = (value or "").strip().lower()
+    return f"#{value}" if re.fullmatch("[0-9a-f]{3}|[0-9a-f]{6}", value) else value
 
 
 def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
@@ -468,7 +479,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     # An escape, an open string or a bracket around a ";" cannot be read here.
     style.doubtful |= not readable or "\\" in css
     # The last valid declaration of a property counts, but an important one goes first.
-    style.painted = _NO_PAINT.fullmatch((attrs.get("bgcolor") or "none").strip().lower()) is None
+    # White text counts as white, and a background as none, if any declaration says so.
+    colors = [_hex_color(attrs.get("color"))] if tag == "font" else []
+    backgrounds = [_hex_color(attrs.get("bgcolor"))]
     wins: dict[str, tuple[bool, str]] = {}
     if "hidden" in attrs:
         wins["display"] = (False, "none")
@@ -481,14 +494,14 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             " ".join(filter(None, re.split(r"[ \t\r\n\f]", text)))  # No other space counts.
             for text in (name, value, priority)
         )
-        if not value or "?" in value or priority != ("important" if mark else ""):
+        if value in ("", "?") or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
         if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
         if name == "color":
-            style.white = _WHITE.fullmatch(value) is not None
+            colors.append(value)
         elif name in ("background", "background-color", "background-image"):
-            style.painted |= _NO_PAINT.fullmatch(value) is None
+            backgrounds.append(value)
         if name in ("font", "font-size"):
             value, doubtful = _font_size(name, value, unitless)
             name, style.doubtful = "font-size", style.doubtful or doubtful
@@ -512,6 +525,10 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             or (name == "text-indent" and "-" in value)
         )
     style.doubtful |= clips and (limits or len(tiny) == 2)
+    style.white = any(map(_WHITE.fullmatch, colors))
+    style.painted = any(backgrounds) and not any(
+        map(_NO_PAINT.fullmatch, filter(None, backgrounds))
+    )
     won = {name: value for name, (_, value) in wins.items()}
     style.size = won.get("font-size")
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
@@ -575,7 +592,7 @@ class _FilingHTMLParser(HTMLParser):
         self._sized_at: list[int] = []  # Those that set a font size.
         self._painted_at: list[int] = []  # Those that have a background.
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
-        self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide or show text.
+        self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide text.
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         self._doctype = False
@@ -688,7 +705,7 @@ class _FilingHTMLParser(HTMLParser):
                     self._bounds_at.append(index)
             elif tag not in _FORMATTING_TAGS:
                 self._inline_at.append(index)
-            elif style != _Style():
+            elif style.hides:
                 self._styled_at.append(index)
             if style.visibility is not None:
                 self._visibility_at.append(index)
