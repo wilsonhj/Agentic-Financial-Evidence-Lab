@@ -622,6 +622,10 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:rgb(0 0 0 / 1%)", True),
         ("color:rgba(0,0,0,1e-9)", True),
         ("transform:scale(-0)", True),
+        ("transform:translateX(-99%)", True),
+        ("translate:-99%", True),
+        ("transform:translate(0,-50%)", False),
+        ("translate:-50.0% 5px", False),
         ("transform:scale(0.2);opacity:0.2", True),
         ("transform:scale(0.5);-webkit-transform:scale(0.5);zoom:50%", False),
         ("aspect-ratio:1000/1;overflow:hidden", True),
@@ -634,6 +638,13 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("text-indent:-252pt;padding:0 1pt", True),
         ("text-indent:-252pt;margin-left:252pt;margin-left:0", True),
         ("text-indent:-90px;margin-left:-90px", True),
+        ("text-indent:-252pt;margin-left:252pt;margin-inline-start:0", True),
+        ("text-indent:-252pt;margin-left:252pt;-webkit-margin-start:0", True),
+        ("text-indent:-252pt;margin:0 0 bogus 252pt", True),
+        ("text-indent:-252pt;margin:0 0 0 252pt 0", True),
+        ("text-indent:-252pt;margin:0 auto 0 252pt", False),
+        ("text-indent:-252pt;margin-left:252pt;display:table-cell", True),
+        ("--n:none;display:var(--n,(!)\\2a)", True),
         ("text-indent:-15.385%;padding-left:13.333%", False),
         ("text-indent:-0.5in", False),
         ("aspect-ratio:1000/1", False),
@@ -1196,7 +1207,7 @@ def test_elements_that_open_again_together_add_one_range() -> None:
     parser = parser_module._FilingHTMLParser()
     parser.feed(f"<div>{left_open}</div>" + "<div>x</div>" * 50)
     parser.close()
-    assert len(parser._hidden_ranges) <= 51
+    assert 0 < len(parser._styled_ranges) <= 51
 
 
 def test_a_body_in_a_template_does_not_hide_the_filing() -> None:
@@ -1278,6 +1289,53 @@ def test_nested_elements_multiply_what_they_shrink() -> None:
         assert _texts(_parse(around.format("Draft"))) == ["Once", "Again"]
         ended = f'<div style="{style}">Once</div><div style="opacity:0.3">Up</div>'
         assert _texts(_parse(ended)) == ["Once", "Up"]
+
+
+def test_nested_font_sizes_multiply() -> None:
+    small = '<div style="font-size:{}">'
+    for size in ("0.2em", "20%", "font:0.2em/3 Arial"):
+        style = size if ":" in size else f"font-size:{size}"
+        html = f'<div style="{style}">' * 2
+        assert _texts(_parse(f"{html}Draft</div>Up</div>")) == ["Up"]
+    own = (
+        f"{small.format('0.2em')}{small.format('10pt')}{small.format('0.5em')}Up</div></div></div>"
+    )
+    assert _texts(_parse(own)) == ["Up"]
+    larger = f"{small.format('200%')}{small.format('0.3em')}{small.format('0.3em')}Up"
+    assert _texts(_parse(larger)) == ["Up"]
+
+
+def test_an_element_fades_nothing_after_it() -> None:
+    # The <b> goes on outside the faded element.
+    reopened = '<div style="opacity:0.2"><div><b style="opacity:0.3">Draft</div></div>'
+    assert _texts(_parse(f"{reopened}<div>Up</div>")) == ["Up"]
+    ended = '<div><b style="opacity:0.2"><div>x</b><div style="opacity:0.3">Up</div></div></div>'
+    assert "Up" in _texts(_parse(ended))
+    inside = '<b style="opacity:0.2"><div style="opacity:0.3"><p>x</p>Draft<p>y</p></b>Up</div>'
+    texts = _texts(_parse(inside))
+    assert "Up" in texts and "Draft" not in texts
+
+
+@pytest.mark.parametrize(
+    "sheet",
+    [
+        *(
+            "<style>p { display:block !important }</style>",
+            "<style>[hidden]{display:block}</style>",
+        ),
+        *("<style>@import url(x.css)</style>", '<link rel="stylesheet" href="x.css">'),
+    ],
+)
+def test_a_style_sheet_may_show_what_a_style_hides(sheet: str) -> None:
+    for hiding in ('style="display:none"', "hidden", 'style="visibility:hidden"'):
+        html = f"<p {hiding}>Up</p><div {hiding}>Draft</div><script>Draft</script>"
+        assert _texts(_parse(sheet + html)) == ["Up"]
+        assert _texts(_parse(html + sheet)) == ["Up"]
+
+
+def test_another_style_sheet_shows_nothing_that_a_style_hides() -> None:
+    sheet = "<style>p { margin: 0 }</style>"
+    assert _texts(_parse(f'{sheet}<p style="display:none">Draft</p><p>Up</p>')) == ["Up"]
 
 
 def test_a_body_that_fades_or_shrinks_the_page_hides_what_it_holds() -> None:
