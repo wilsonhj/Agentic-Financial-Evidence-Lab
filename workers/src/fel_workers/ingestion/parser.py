@@ -31,12 +31,13 @@ bytes once and passes the hash through.
 
 from __future__ import annotations
 
+import colorsys
 import hashlib
 import re
 import uuid
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
@@ -235,22 +236,42 @@ _MAY_BE_ZERO = re.compile(r"var|-|min|clamp|(?<![.0-9])[.0]++(?![0-9])")
 _QUIRKS = re.compile(
     r"-//(?:ietf//|w3c//dtd (?:html (?:3|experimental|4\.0 (?:transitional|frameset))|w3 html))"
 )
-_WHITE = re.compile(
-    r"white|#f{3,4}|#f{6}|#f{8}|rgba?\( ?(?:255|100%)(?:[ ,]+(?:255|100%)){2} ?(?:[,/][^()]*)?\)"
-    r"|hsla?\( ?[^ ,()]+[ ,]+[^ ,()]+[ ,]+100% ?(?:[,/][^()]*)?\)"
-)
-_WHITE_BACKGROUND = re.compile(rf"(?:^| )(?:{_WHITE.pattern})(?: |$)")
-# The colors that are known and not see-through.
-_COLOR = re.compile(
-    r"#(?:[0-9a-f]{3}f?|[0-9a-f]{6}(?:ff)?)"
-    r"|(?:rgb|hsl)a?\([^,/()]*(?:,[^,/()]*,[^,/()]*)?(?:[,/] ?(?:1|100%|0?\.[5-9])[^()]*)?\)"
-    r"|(?:dark|medium|midnight|royal|steel|dodger|deepsky|cornflower|cadet|slate)?blue"
-    r"|(?:dark|dim|slate|darkslate)?gr[ae]y|(?:dark|forest|sea|darkolive|olivedrab)?green"
-    r"|(?:dark|indian|orange)?red|(?:dark)?orange|(?:saddle)?brown|black|navy|teal|maroon"
-    r"|purple|olive|indigo|firebrick|crimson"
-)
-# A background with such a color, an image or a gradient.
-_PAINT = re.compile(rf"(?:.* )?(?:''|[a-z-]*gradient\(.*|{_COLOR.pattern})(?: .*)?")
+_Rgb = tuple[float, float, float]
+_BLACK: _Rgb = (0, 0, 0)
+_WHITE: _Rgb = (255, 255, 255)
+_NAMES = """
+aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc
+bisque ffe4c4 black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a
+burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50
+cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan
+008b8b darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b
+darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc darkred 8b0000
+darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey
+2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff dimgray
+696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22
+fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080
+green 008000 greenyellow adff2f grey 808080 honeydew f0fff0 hotpink ff69b4 indianred cd5c5c
+indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5 lawngreen 7cfc00
+lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow
+fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a
+lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899
+lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta
+ff00ff maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3
+mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a
+mediumturquoise 48d1cc mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose
+ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab
+6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98
+paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink
+ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown
+bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57
+seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090
+slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080
+thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff
+whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32
+""".split()
+_NAMED_COLORS = dict(zip(_NAMES[::2], _NAMES[1::2], strict=True))
+_COLOR_IN = re.compile(r"#[0-9a-f]+|(?:rgb|hsl)a?\([^()]*\)|[a-z]+")
+_MAX_COLORS = 16  # No filer gives one element more; it bounds the work.
 # Browsers read bgcolor on these only.
 _BGCOLOR_TAGS = frozenset(("body", "table", "tr", "marquee", *_CELLS, *_ROW_GROUPS))
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
@@ -398,10 +419,10 @@ class _Style:
     """A reader may not see it: it may be clipped, moved away or transparent."""
     visibility: str | None = None
     """The CSS visibility that it sets: visible, hidden or collapse."""
-    white: bool | None = None
-    """Whether its text is white, which shows only on a background, if it sets a color."""
-    painted: bool | None = None
-    """Whether its background has a color other than white, if it sets one."""
+    inks: frozenset[_Rgb | None] | None = None
+    """The text colors that it may set. None among them is the color around it."""
+    papers: frozenset[_Rgb | None] | None = None
+    """The same for its background, without images."""
     size: str | None = None
     """Its font size, if it sets one: zero, own, or relative to that around it."""
 
@@ -432,10 +453,57 @@ def _unpaired(css: str) -> bool:
     return bool(held)
 
 
-def _hex_color(value: str | None) -> str:
-    """The value of an HTML color attribute, which may leave out the "#"."""
-    value = (value or "").strip().lower()
-    return f"#{value}" if re.fullmatch("[0-9a-f]{3}|[0-9a-f]{6}", value) else value
+def _rgb(value: str) -> _Rgb | None:
+    """Read a CSS color, or None if it is unknown or lets much of another through."""
+    digits = _NAMED_COLORS.get(value) or (value[1:] if value.startswith("#") else "")
+    if re.fullmatch("[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8}", digits):
+        if len(digits) < 6:
+            digits = "".join(2 * digit for digit in digits)
+        channels = bytes.fromhex(digits)
+        if channels[3:] and channels[3] < 128:
+            return None
+        return channels[0], channels[1], channels[2]
+    if not (found := re.fullmatch(r"(rgb|hsl)a?\(([^()]*)\)", value)):
+        return None
+    parts = [
+        re.fullmatch(rf"({_NUMBER})(%|deg)?", part)
+        for part in re.split(r"[ ,/]+", found[2].strip())
+    ]
+    numbers = [min(max(float(part[1]), 0), 1000) for part in parts if part]
+    if len(numbers) != len(parts) or len(parts) not in (3, 4):
+        return None
+    if parts[3:] and parts[3] and numbers[3] / (100 if parts[3][2] else 1) < 0.5:
+        return None
+    if found[1] == "hsl":
+        hue, saturation, lightness = numbers[0] / 360, numbers[1] / 100, numbers[2] / 100
+        red, green, blue = colorsys.hls_to_rgb(hue, min(lightness, 1), min(saturation, 1))
+        return red * 255, green * 255, blue * 255
+    red, green, blue = (
+        min(number * 2.55 if part and part[2] else number, 255)
+        for number, part in zip(numbers[:3], parts, strict=False)
+    )
+    return red, green, blue
+
+
+def _html_color(value: str) -> _Rgb | None:
+    """Read the color of an HTML attribute, which may leave out the "#"."""
+    value = value.strip().lower()
+    return _rgb(value) or _rgb(f"#{value}")
+
+
+def _paper(value: str) -> set[_Rgb | None]:
+    """The colors in a CSS background: none for an image, which may have any."""
+    colors: set[_Rgb | None] = {_rgb(found) for found in _COLOR_IN.findall(value)} - {None}
+    return colors or (set() if "''" in value or "gradient(" in value else {None})
+
+
+def _alike(some: Iterable[_Rgb], others: Collection[_Rgb]) -> bool:
+    """Whether a reader could not tell one of these colors from one of the others."""
+    return any(
+        all(abs(a - b) <= 16 for a, b in zip(one, other, strict=True))
+        for one in some
+        for other in others
+    )
 
 
 def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
@@ -498,9 +566,15 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     # An escape, an open string or a bracket around a ";" cannot be read here.
     style.doubtful |= not readable or "\\" in css
     # The last valid declaration of a property counts, but an important one goes first.
-    # White text counts as white, and a background as none, if any declaration says so.
-    colors = [_hex_color(attrs.get("color"))] if tag == "font" else []
-    backgrounds = [_hex_color(attrs.get("bgcolor"))] if tag in _BGCOLOR_TAGS else []
+    # Every color that a declaration sets counts, as text may hide in any of them.
+    inks: set[_Rgb | None] = set()
+    papers: set[_Rgb | None] = set()
+    painted = False
+    if ink := attrs.get("color" if tag == "font" else "text") if tag in ("font", "body") else None:
+        inks.add(_html_color(ink))
+    if tag in _BGCOLOR_TAGS and (paper := attrs.get("bgcolor")):
+        papers.add(_html_color(paper))
+        painted = True
     wins: dict[str, tuple[bool, str]] = {}
     if "hidden" in attrs:
         wins["display"] = (False, "none")
@@ -517,14 +591,16 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             continue  # A browser ignores it.
         if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
-        if name == "-webkit-text-fill-color" and _WHITE.fullmatch(value):
+        if name == "-webkit-text-fill-color" and _alike([_rgb(value) or _BLACK], [_WHITE]):
             style.doubtful = True  # It overrides the color of every element inside.
         if name == "color":
-            colors.append(value)
-        elif name in ("background", "background-color") or (
-            name == "background-image" and value != "none"
-        ):
-            backgrounds.append(value)
+            inks.add(_BLACK if value == "initial" else _rgb(value))
+        elif name == "background-color":
+            papers.add(_rgb(value))
+            painted = True
+        elif name == "background" or (name == "background-image" and value != "none"):
+            papers |= _paper(value)
+            painted = True
         if name in ("font", "font-size"):
             value, doubtful = _font_size(name, value, unitless)
             name, style.doubtful = "font-size", style.doubtful or doubtful
@@ -548,16 +624,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             or (name == "text-indent" and "-" in value)
         )
     style.doubtful |= clips and (limits or len(tiny) == 2)
-    colors = list(filter(None, colors))
-    if any(map(_WHITE.fullmatch, colors)):
-        style.white = True
-    elif colors and all(map(_COLOR.fullmatch, colors)):
-        style.white = False
-    set_to = list(filter(None, backgrounds))
-    if any(map(_WHITE_BACKGROUND.search, set_to)):
-        style.painted = False
-    elif set_to and all(map(_PAINT.fullmatch, set_to)):
-        style.painted = True
+    style.inks = frozenset(inks) if inks else None
+    style.papers = frozenset(papers) if painted else None
     won = {name: value for name, (_, value) in wins.items()}
     style.size = won.get("font-size")
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
@@ -619,13 +687,15 @@ class _FilingHTMLParser(HTMLParser):
         self._bounds_at: list[int] = []  # The same without <address>, <div> and <p>.
         self._visibility_at: list[int] = []  # Those that set a visibility.
         self._sized_at: list[int] = []  # Those that set a font size.
-        self._painted_at: list[int] = []  # Those that have a background.
-        self._colored_at: list[int] = []  # Those that set a text color.
+        # Those that set a color, with the text colors and backgrounds that apply in them,
+        # and whether a reader could take one for the other.
+        self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool]] = []
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
         # Formatting elements that ended without an end tag, with the innermost of the
         # _MARKERS around them. A browser opens them again at the next text there.
         self._unclosed: list[tuple[int, _OpenElement]] = []
         self._invisible_from: int | None = None
+        self._blended_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         self._doctype = False
         self._doubtful_ranges: list[tuple[int, int]] = []
@@ -721,6 +791,8 @@ class _FilingHTMLParser(HTMLParser):
                 implied = tag == "tr" and self._open and self._open[-1].tag == "table"
                 if (style.visibility or around) == "collapse" or (implied and around == "collapse"):
                     style.left_out = True
+            if tag in ("a", "nobr"):  # Neither holds another.
+                self._close_element(tag)
             if tag not in _BLOCKS and tag not in _UNSEEN_TAGS:
                 self._reopen()
             self._push(tag, style, frozenset(attrs.items()))
@@ -741,8 +813,11 @@ class _FilingHTMLParser(HTMLParser):
         alike: defaultdict[object, int] = defaultdict(int)
         for element in elements:
             alike[element.tag, element.attrs] += 1
-            if alike[element.tag, element.attrs] <= 3 and len(kept) < _MAX_UNCLOSED:
+            if alike[element.tag, element.attrs] <= 3:
                 kept.append(element)
+        if len(kept) > _MAX_UNCLOSED:
+            self._root.doubtful = True
+            del kept[_MAX_UNCLOSED:]
         self._unclosed += [(marker, element) for element in reversed(kept)]
 
     def _reopen(self) -> None:
@@ -753,12 +828,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def _push(self, tag: str, style: _Style, attrs: frozenset[tuple[str, str | None]]) -> None:
         index = len(self._open)
-        if style.painted is not None:
-            self._painted_at.append(index)
-        if style.white is not None:
-            self._colored_at.append(index)
-        if style.painted is not None or style.white is not None:
-            style.doubtful |= self._white_on_white(style)
+        if style.inks is not None or style.papers is not None:
+            self._set_colors(index, style)
         self._open_at[tag].append(index)
         if tag in _BLOCKS:
             self._blocks_at.append(index)
@@ -839,8 +910,6 @@ class _FilingHTMLParser(HTMLParser):
                 self._bounds_at,
                 self._visibility_at,
                 self._sized_at,
-                self._painted_at,
-                self._colored_at,
                 self._inline_at,
             ):
                 if indexes and indexes[-1] == len(self._open):
@@ -850,6 +919,8 @@ class _FilingHTMLParser(HTMLParser):
                 unclosed.clear()
             elif element.tag in _FORMATTING_TAGS and len(self._open) > index:
                 unclosed.append(element)
+        while self._colors and self._colors[-1][0] >= index:
+            self._colors.pop()
         while self._unclosed and self._unclosed[-1][0] >= index:
             self._unclosed.pop()
         if unclosed:
@@ -873,20 +944,27 @@ class _FilingHTMLParser(HTMLParser):
             else "visible"
         )
 
-    def _white_on_white(self, style: _Style) -> bool:
-        """Whether a new element shows white text and no other background behind it."""
-        for indexes, name in ((self._colored_at, "white"), (self._painted_at, "painted")):
-            # The elements that ended early set nothing any more.
-            while indexes and indexes[-1] < len(self._open):
-                if getattr(self._open[indexes[-1]].style, name) is not None:
-                    break
-                indexes.pop()
-        white, painted = style.white, style.painted
-        if white is None and self._colored_at:
-            white = self._open[self._colored_at[-1]].style.white
-        if painted is None and self._painted_at:
-            painted = self._open[self._painted_at[-1]].style.painted
-        return bool(white and not painted)
+    def _colors_here(self) -> tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool]:
+        while self._colors and not self._open[self._colors[-1][0]].tag:
+            self._colors.pop()  # That element ended early.
+        if self._colors:
+            return self._colors[-1]
+        return -1, frozenset((_BLACK,)), frozenset((_WHITE,)), False
+
+    def _set_colors(self, index: int, style: _Style) -> None:
+        _, *around, _ = self._colors_here()
+        inks, papers = (
+            (
+                outer
+                if own is None
+                else frozenset(color for color in own if color)
+                | (outer if None in own else frozenset())
+            )
+            for own, outer in zip((style.inks, style.papers), around, strict=True)
+        )
+        if len(inks) + len(papers) > _MAX_COLORS:
+            style.doubtful, inks, papers = True, *around
+        self._colors.append((index, inks, papers, _alike(inks, papers)))
 
     def _shows_text(self) -> bool:
         """Whether text here is visible and has a size."""
@@ -904,6 +982,12 @@ class _FilingHTMLParser(HTMLParser):
         elif not invisible and self._invisible_from is not None:
             self._hidden_ranges.append((self._invisible_from, self._pos))
             self._invisible_from = None
+        blended = self._colors_here()[3]
+        if blended and self._blended_from is None:
+            self._blended_from = self._pos
+        elif not blended and self._blended_from is not None:
+            self._doubtful_ranges.append((self._blended_from, self._pos))
+            self._blended_from = None
 
     def _merge_hidden_ranges(self) -> None:
         # As in a browser, an element without an end tag hides all that follows.

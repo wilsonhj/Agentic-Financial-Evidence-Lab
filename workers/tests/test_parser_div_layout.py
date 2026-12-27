@@ -457,6 +457,15 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:white;background-color:bogus", True),
         ("color:white;background-image:none;background-color:rgb(0, 32, 96)", False),
         ("color:white;background:url(a.png) no-repeat", False),
+        ("color:white;background:linear-gradient(white, #fff)", True),
+        ("color:white;background:linear-gradient(navy, teal)", False),
+        ("color:#002060;background:#002060", True),
+        ("color:rgb(0, 32, 96);background:#012161 none", True),
+        ("color:#fefefe", True),
+        ("color:#767676", False),
+        ("background:black", True),
+        ("color:white;color:initial;background:black", True),
+        ("color:tan;background:navy", False),
         ("color:white;background:white url('a.png')", True),
         ("color:white;background-color:navy;background-color:white", True),
         ("position:absolute;left:-9999px", True),
@@ -760,6 +769,8 @@ def test_white_text_shows_on_the_background_around_it() -> None:
         assert _texts(_parse(around.format(inner))) == ["Title"]
     for inner in ("background:white;color:black", "background:teal", "color:#FF0000"):
         assert _texts(_parse(around.format(inner))) == ["Title", "Draft"]
+    inside = '<div style="background:black"><font color="white">Up</font></div>'
+    assert _texts(_parse(inside)) == ["Up"]
     navy = '<div style="color:white;background:navy">Up {} on</div>'
     assert _texts(_parse(navy.format('<span style="background:white">999</span>'))) == ["Up", "on"]
     clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
@@ -820,6 +831,11 @@ def test_a_table_left_open_in_a_template_does_not_end_the_one_around_it() -> Non
         ("<div><span><b {}>Draft</span> 999</div><div>Draft</div>", []),
         ("<div><div><b {}>Draft</div> 999 <i>x</i></b> Up</div>", ["Up"]),
         ("<ul><li><b {}>Draft<li>Draft</b> Up</ul>", ["Up"]),
+        (
+            '<div>Up <div><font {}>Draft<font size="1">a<font size="2">b<font size="3">c</div>'
+            " 999</div>",
+            ["Up"],
+        ),
         # Only three that are alike open again, so none pushes out the hidden one.
         ("<div><div><b {}><b><b><b>Draft</div> 999</div>", []),
         ("<div><div><b {}><b><b><b>Draft</div></b></b></b> 999</b> Up</div>", ["Up"]),
@@ -832,6 +848,19 @@ def test_an_unclosed_hidden_formatting_element_hides_what_follows(
     html: str, texts: list[str], hiding: str
 ) -> None:
     assert _texts(_parse(html.format(hiding))) == texts
+
+
+@pytest.mark.parametrize("tag", ["a", "nobr"])
+def test_a_link_ends_the_open_one_before_it(tag: str) -> None:
+    html = f"<p><{tag} hidden>Draft<{tag}>Shown</{tag}> text.</p><p>Later.</p>"
+    assert _texts(_parse(html)) == ["Shown text.", "Later."]
+    closed = f'<div><{tag} style="display:none"/>Draft<{tag}>Shown</{tag}></div><div>Later.</div>'
+    assert _texts(_parse(closed)) == ["Shown", "Later."]
+
+
+def test_too_many_unclosed_elements_hold_back_new_passages() -> None:
+    many = "".join(f"<b class=c{i}>" for i in range(120))
+    assert _texts(_parse(f"<div><div><b hidden>{many}Draft</div> 999</div>")) == []
 
 
 def test_text_that_waits_for_a_script_or_an_old_browser_is_not_a_passage() -> None:
