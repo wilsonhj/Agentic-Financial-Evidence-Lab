@@ -380,9 +380,13 @@ def test_a_collapsed_row_hides_even_its_visible_cells(collapsed: str) -> None:
 def test_a_collapsed_column_leaves_out_the_rows_of_its_table(columns: str) -> None:
     tag = "colgroup" if columns.startswith("{}</") else "col"
     table = f"<table>{columns}<tr><td><p>Cash</p></td><td><p>Draft 12</p></td></tr></table>"
-    for style in ("visibility:collapse", "visibility:hidden", "display:none"):
+    for style in (
+        *("visibility:collapse", "visibility:collapse;display:table-column", "visibility:hidden"),
+        *("display:none", "display:none;visibility:collapse", "display:block;visibility:collapse"),
+    ):
         parsed = _parse(table.format(f'<{tag} style="{style}">') + "<p>Seen.</p>")
-        assert any("Draft" in text for text in _texts(parsed)) != (style == "visibility:collapse")
+        folds = style.startswith("visibility:collapse")
+        assert any("Draft" in text for text in _texts(parsed)) != folds
         assert _texts(parsed)[-1] == "Seen."
     inner = table.format(f'<{tag} style="visibility:collapse">')
     outer = f"<table><tr><td>Debt 9</td><td>{inner}</td></tr></table>"
@@ -1058,6 +1062,22 @@ def test_a_background_that_ends_early_ends_inside_the_blocks_in_it() -> None:
     assert _texts(_parse(f"<div>{html.replace('red', 'white')}</div>")) == []
 
 
+@pytest.mark.parametrize("display", ["initial", "unset", "inline", "contents", "block"])
+def test_a_dark_page_is_dark_whatever_its_display_is(display: str) -> None:
+    page = (
+        '<!DOCTYPE html><html style="{}"><body {}><div style="color:white">Up</div></body></html>'
+    )
+    dark = f"display:{display};background:navy"
+    assert _texts(parse_filing(page.format(dark, "").encode())) == ["Up"]
+    up = [] if display == "contents" else ["Up"]
+    for body in (f'style="{dark}"', f'style="display:{display}" bgcolor="navy"'):
+        assert _texts(parse_filing(page.format("", body).encode())) == up
+        assert _texts(parse_filing(page.format("background:none", body).encode())) == up
+    # Then the background of a body in a line does not lie behind the blocks in it.
+    light = page.format("background:white", f'style="{dark}"').encode()
+    assert _texts(parse_filing(light)) == (["Up"] if display == "block" else [])
+
+
 def test_a_root_without_a_box_has_one_all_the_same() -> None:
     page = '<!DOCTYPE html><html style="display:contents;{}"><body><div>Draft</div><p>Draft</p>'
     assert _texts(parse_filing(page.format("background:#000").encode())) == ["Draft"]
@@ -1399,8 +1419,12 @@ def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
     gray = '<div style="background:#ddd">{}</div><body link="#0000ee"><div>On</div>'
     assert _texts(_parse(gray.format("Up"))) == ["Up", "On"]
     assert _texts(_parse(gray.format('<a href="x">Up</a>'))) == ["Up", "On"]
-    block = '<a href="x"><i style="background:navy"><div>Draft</div></i></a><body link="white">'
-    assert _texts(_parse(f"<div>{block}</div><p>Up</p>")) == ["Up"]
+    for block in (
+        '<a href="x"><i style="background:navy"><div>Draft</div></i></a>',
+        '<a href="x" style="background:navy"><div>Draft</div></a>',
+    ):
+        page = f'<div>{block}<body link="white"></div><p>Up</p>'
+        assert _texts(_parse(page)) == ["Up"]
     inside = '<div><a href="x"><b style="background:navy">Draft</b></a><body link="navy"></div>'
     assert _texts(_parse(f"{inside}<p>Up</p>")) == ["Up"]
     navy = '<div style="background:navy"><a href="x">Draft</a><body link="navy"></div>'
@@ -1530,6 +1554,10 @@ def test_a_form_directly_in_a_table_holds_none_of_its_rows() -> None:
 def test_a_hidden_element_closed_after_its_form_does_not_open_again() -> None:
     parsed = _parse("<form><b hidden>Draft</form> 999</b><p>Revenue grew.</p><p>Later.</p>")
     assert _texts(parsed) == ["Revenue grew.", "Later."]
+    crossed = "<form hidden><b><div>Draft</form></b></div><p>Revenue grew.</p><div>Later.</div>"
+    assert _texts(_parse(crossed)) == ["Revenue grew.", "Later."]
+    deeper = "<form hidden><b><i><div><u>Draft</form></b></i></u></div>"
+    assert _texts(_parse(f"{deeper}<table><tr><td>Cash 1</td></tr></table>")) == ["Cash 1"]
 
 
 @pytest.mark.parametrize(
@@ -1779,6 +1807,15 @@ def test_a_display_does_not_show_what_a_browser_hides_until_it_is_found() -> Non
         *("display:table", "display:unset"),
     ):
         assert _texts(_parse(html.format(style))) == ["Draft", "On"]
+    for style in (
+        *("content-visibility:hidden", "content-visibility:bogus"),
+        "content-visibility:hidden!important;content-visibility:visible",
+        *("display:inline;float:left", "display:unset;position:absolute"),
+    ):
+        assert _texts(_parse(html.format(f"display:block;{style}"))) == ["On"]
+    item = '<div style="display:flex"><p hidden="until-found" style="display:{}">Draft</p></div>'
+    assert _texts(_parse(item.format("inline"))) == []
+    assert _texts(_parse(item.format("contents"))) == ["Draft"]
     for rule in ("content-visibility:visible", "display:contents", "display:inline"):
         sheet = f"<style>p{{{rule}}}</style>"
         assert _texts(_parse(sheet + html.format(""))) == ["Draft"]
@@ -1791,7 +1828,26 @@ def test_a_shadow_root_may_hide_the_text_beside_it() -> None:
     for mode in ("open", "closed", "OPEN"):
         assert _texts(_parse(html.format(mode))) == ["Up"]
     assert _texts(_parse(html.format("none"))) == ["Draft", "Up"]
+    inside = '<div>Income was <span><template shadowrootmode="open"></template>999</span> on.</div>'
+    assert _texts(_parse(f"{inside}<p>Up</p>")) == ["Up"]
     assert _texts(_parse(f"<template>{html.format('open')}</template><div>On</div>")) == ["On"]
+    root = '<template shadowrootmode="open">{}</template>'
+    for host in ("<p>Draft{}</p>", "<h2>Draft{}</h2>", "<x-y><p>Draft</p>{}</x-y>"):
+        for hides in ("", "<i>x</i>", "<template><slot></slot></template>"):
+            parsed = _parse(f"{host.format(root.format(hides))}<p>Up</p>")
+            assert _texts(parsed) == ["Up"]
+            assert "Draft" not in [section.heading for section in parsed.sections]
+        shows = _parse(host.format(root.format("<b><slot></slot></b>")))
+        assert "Draft" in [*_texts(shows), *(section.heading for section in shows.sections)]
+    cell = f"<table><tr><td>Cash 1{root.format('')}</td></tr></table>"
+    assert _texts(_parse(cell)) == ["Cash 1"]
+
+
+def test_a_style_sheet_after_a_header_in_a_template_may_count() -> None:
+    header = "<div>Draft</div><template><ix:header></template>"
+    for sheet in ("<style>div{display:none}</style>", '<link rel="stylesheet" href="a.css">'):
+        for end in ("", "</ix:header>"):
+            assert "Draft" not in _texts(_parse(f"{header}{end}{sheet}"))
 
 
 def test_a_style_sheet_in_a_template_changes_nothing_outside_it() -> None:

@@ -150,6 +150,11 @@ _BEFORE_NO_FRAMESET = frozenset(
     "applet area body br button dd dt embed hr iframe image img input keygen li listing marquee"
     " object pre select table textarea wbr xmp".split()
 )
+# Of the usual elements, only these can have a shadow root.
+_SHADOW_HOSTS = frozenset(
+    "article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section"
+    " span".split()
+)
 # None of these begins the body of a page.
 _HEAD_TAGS = frozenset(
     "base basefont bgsound head html link meta noframes noscript script style template"
@@ -649,6 +654,8 @@ class _Style:
     box: bool = False  # It is no part of a line, or a box of its own in one.
     breaks: bool = False  # It is a block, whatever its tag is.
     cell: str = ""  # Where in a grid it puts itself.
+    seeks: bool = False  # As an item of a flex or a grid box it is hidden until it is found.
+    folds: bool = False  # It is a table column that shows none of its cells.
     lays: bool = False  # It is a flex or a grid box, and each element in it is a box.
     spreads: bool = False  # It makes a block of each element in it, side by side perhaps.
     clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
@@ -711,6 +718,7 @@ class _OpenElement:
     holds_html: bool = False
     foreign: bool = False  # It belongs to a drawing or a formula.
     covers: bool = False  # It, or a box in it, may hide the text that it lies over.
+    shadow: bool = False  # It shows instead of all else in the element around it.
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
     cells: set[str] | None = None  # The places in it that are taken.
 
@@ -1138,7 +1146,9 @@ def _style(
     lifts: dict[str, float] = {}
     positions: set[str] = set()
     unsure = False  # Whether they may not count.
-    floated = widened = casts = flat = reveals = False
+    floated = widened = casts = flat = False
+    # Whether that is important, and what is hidden until it is found shows.
+    reveals = (False, False)
     clipped = (False, False)  # Whether that is important, and paint may be in the letters only.
     places: dict[str, set[str]] = {}  # In a grid.
     # Filers place logos and charts this way, so an image does not count.
@@ -1324,7 +1334,11 @@ def _style(
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
-        reveals = reveals or name in ("all", "content-visibility")
+        if name in ("all", "content-visibility") and (mark or not reveals[0]):
+            if value == "hidden":
+                reveals = (bool(mark), False)
+            elif "(" in value or value in ("visible", "auto", "initial", *_INHERITS):
+                reveals = (bool(mark), True)
         if name in ("contain", "content-visibility"):
             clips = clips or re.search("paint|content|auto", value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
@@ -1361,12 +1375,18 @@ def _style(
     display = won.get("display", "")
     by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
     # Browsers hide what such a box holds, unless it is part of a line.
-    until_found = (attrs.get("hidden") or "").lower() == "until-found" and not reveals
-    until_found &= by_attribute or _SKIPS_CONTENT.fullmatch(display) is not None
+    until_found = (attrs.get("hidden") or "").lower() == "until-found" and not reveals[1]
+    # A box that floats or has a place of its own is a block after all.
+    apart = floated or not positions.isdisjoint(("absolute", "fixed"))
+    in_line_only = display in _INSIDE_LINE and display != "contents"
+    style.seeks = until_found and in_line_only
+    until_found &= (
+        by_attribute or (in_line_only and apart) or _SKIPS_CONTENT.fullmatch(display) is not None
+    )
     seen = 1.0
     if opacity := re.match(_NUMBER, won.get("opacity", "")):
         seen = float(opacity[0]) / (100 if won["opacity"].endswith("%") else 1)
-    if tag == "html" and display == "contents":
+    if tag == "html" and display in _INSIDE_LINE:
         display = "block"  # A browser gives the root a box all the same.
     dropped = display in ("none", "table-column", "table-column-group")
     style.left_out = (
@@ -1392,8 +1412,10 @@ def _style(
     in_line = "inline" in display
     style.lays = re.search("flex|grid|-box", display) is not None
     style.spreads = style.lays and not in_line
-    # A box that floats or has a place of its own is a block after all.
-    apart = floated or not positions.isdisjoint(("absolute", "fixed"))
+    style.folds = style.visibility == "collapse" and (
+        display in ("", "?", "inherit", "revert", "revert-layer", "contents")
+        or display.startswith("table-column")
+    )
     style.contents = display == "contents"
     if style.contents and not boxless:
         return _style(tag, attrs, unitless=unitless, boxless=True)
@@ -1640,10 +1662,14 @@ class _FilingHTMLParser(HTMLParser):
         self._note_frames(tag, attrs)
         # Other rules tell what these show and what ends them. No filing seen has one.
         self._root.doubtful |= tag in ("math", "select", "svg")
+        shadow = False
         if tag == "template" and template < 0:
             # It takes the place of all else that the element around it holds.
             mode = (attrs.get("shadowrootmode") or "").lower()
-            self._root.doubtful |= mode in ("open", "closed")
+            shadow = mode in ("open", "closed")
+            self._root.doubtful |= shadow
+        if tag == "slot" and template >= 0:
+            self._open[template].shadow = False  # It shows what the element around holds.
         in_table = self._innermost("table") > max(
             unseen, *map(self._innermost, ("caption", *_CELLS))
         )
@@ -1669,7 +1695,7 @@ class _FilingHTMLParser(HTMLParser):
                 self.tables.append(self._table_stack.pop())
         table = max(unseen, self._innermost("table"))
         if in_table and tag in ("col", "colgroup"):
-            if _style(tag, attrs, unitless=not self._doctype).visibility == "collapse":
+            if _style(tag, attrs, unitless=not self._doctype).folds:
                 # Which cells it hides is not worked out, so that the whole table is left out.
                 style = self._open[table].style
                 style.left_out, style.hidden_by = True, style.hidden_by or "style"
@@ -1691,6 +1717,10 @@ class _FilingHTMLParser(HTMLParser):
                 self._root_attrs[tag].update(attrs)
             style = _style(tag, attrs, unitless=not self._doctype)
             if tag == "body":
+                # Even in a line it colors the whole page, unless <html> has a color.
+                html = self._innermost("html")
+                plain = html < 0 or (self._open[html].style.papers or {None}) == {None}
+                style.box = style.box or (plain and not style.contents)
                 self._links |= {
                     name: _html_color(color) for name in self._links if (color := attrs.get(name))
                 }
@@ -1744,6 +1774,7 @@ class _FilingHTMLParser(HTMLParser):
             if tag == "form" and template < 0:
                 self._form = len(self._open)
             self._push(tag, style, frozenset(attrs.items()))
+            self._open[-1].shadow = shadow
             self._track_visibility()
 
     def _waiting(self) -> list[_OpenElement]:
@@ -1777,6 +1808,8 @@ class _FilingHTMLParser(HTMLParser):
     def _push(self, tag: str, style: _Style, attrs: frozenset[tuple[str, str | None]]) -> None:
         index, foreign = len(self._open), self._in_drawing()
         lays_at = self._open[index - 1].lays_at if index and not style.contents else -1
+        if style.seeks and lays_at >= 0 and not style.left_out:
+            style.left_out, style.hidden_by = True, "until found"
         boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
         if style.inks is not None or style.papers is not None or boxed_in:
             self._set_colors(index, style)
@@ -2008,7 +2041,7 @@ class _FilingHTMLParser(HTMLParser):
     def _close_from(self, index: int) -> None:
         """Close this element and all inside it."""
         target = index
-        while index and self._open[index - 1].tag == _ENDED_FORM:
+        while index and self._open[index - 1].tag in (_ENDED_FORM, ""):
             index -= 1
         unclosed: list[_OpenElement] = []
         while len(self._open) > index:
@@ -2028,6 +2061,10 @@ class _FilingHTMLParser(HTMLParser):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
             self._record_hidden(element)
+            if element.shadow and self._open:
+                host = self._open[-1]
+                # A tag with a hyphen is one that a page may define.
+                host.style.unseen |= host.tag in _SHADOW_HOSTS or "-" in host.tag
             self._block_ended |= element.tag in _ENDS_PARAGRAPH and not element.style.inline
             if element.tag in _MARKERS:
                 unclosed.clear()
@@ -2275,6 +2312,7 @@ class _FilingHTMLParser(HTMLParser):
             self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
             self._note_frames(tag, attr_map)
+            self._root.doubtful |= inert  # The end tag of the <template> may not be seen.
             self._in_ix_header = True
             return
         if self._in_ix_header:
