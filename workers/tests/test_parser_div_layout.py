@@ -627,6 +627,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("transform:translate(0,-50%)", False),
         ("translate:0 -50.0%", False),
         ("translate:-50%", True),
+        ("opacity:inherit", True),
+        ("margin-left:inherit", True),
+        ("text-indent:inherit", False),
+        ("font-size:calc(1px / 100)", True),
+        ("font-size:calc(0.1px + 0.1px)", True),
+        ("font-size:calc(9pt + 1px)", False),
         ("font-size:calc(1em * 0.01)", True),
         ("font-size:calc(1em / 100)", True),
         ("font-size:calc(1em + 1px)", False),
@@ -1232,7 +1238,7 @@ def test_elements_that_open_again_together_add_one_range() -> None:
     parser = parser_module._FilingHTMLParser()
     parser.feed(f"<div>{left_open}</div>" + "<div>x</div>" * 50)
     parser.close()
-    assert 0 < len(parser._styled_ranges) <= 51
+    assert 0 < len(parser._styled_ranges["attribute"]) <= 51
 
 
 def test_a_body_in_a_template_does_not_hide_the_filing() -> None:
@@ -1338,6 +1344,9 @@ def test_an_element_fades_nothing_after_it() -> None:
     assert _texts(_parse(f"{reopened}<div>Up</div>")) == ["Up"]
     ended = '<div><b style="opacity:0.2"><div>x</b><div style="opacity:0.3">Up</div></div></div>'
     assert "Up" in _texts(_parse(ended))
+    clipped = '<div><b style="{}"><div>x</b><div style="{}">Up</div></div></div>'
+    for styles in (("overflow:hidden", "height:0"), ("height:0", "overflow:hidden")):
+        assert "Up" in _texts(_parse(clipped.format(*styles)))
     inside = '<b style="opacity:0.2"><div style="opacity:0.3"><p>x</p>Draft<p>y</p></b>Up</div>'
     texts = _texts(_parse(inside))
     assert "Up" in texts and "Draft" not in texts
@@ -1348,9 +1357,9 @@ def test_an_element_fades_nothing_after_it() -> None:
     [
         *(
             "<style>p { display:block !important }</style>",
-            "<style>[hidden]{display:block}</style>",
+            "<style>p{display:\\62lock}</style>",
         ),
-        *("<style>@import url(x.css)</style>", '<link rel="stylesheet" href="x.css">'),
+        *("<style>@IMPORT url(x.css)</style>", '<link rel="stylesheet" href="x.css">'),
     ],
 )
 def test_a_style_sheet_may_show_what_a_style_hides(sheet: str) -> None:
@@ -1360,15 +1369,34 @@ def test_a_style_sheet_may_show_what_a_style_hides(sheet: str) -> None:
         assert _texts(_parse(html + sheet)) == ["Up"]
 
 
+def test_a_plain_rule_shows_only_what_an_attribute_hides() -> None:
+    sheet = "<style>.b{display:inline-block}</style>"
+    for hiding in ("hidden", 'hidden style="color:red"', 'hidden style="display:revert"'):
+        assert _texts(_parse(f"{sheet}<p {hiding}>Up</p><div {hiding}>Draft</div>")) == ["Up"]
+    for hiding in ('style="display:none"', 'hidden style="opacity:0"', 'style="opacity:0"'):
+        assert _texts(_parse(f"{sheet}<p {hiding}>Draft</p><p>Up</p>")) == ["Up"]
+    root = f"{sheet}<html hidden><body"
+    assert _texts(parse_filing(f"{root}><p>Up</p>".encode())) == ["Up"]
+    assert _texts(parse_filing(f'{root} style="display:none"><p>Up</p>'.encode())) == []
+    for other in ("@media all{p{margin:0}}", ".display{margin:0}", "p{-x-display:block}"):
+        html = f"<style>{other}</style><p hidden>Draft</p><p>Up</p>"
+        assert _texts(_parse(html)) == ["Up"]
+
+
 def test_a_style_sheet_may_show_what_an_element_inherits() -> None:
     cell = '<td style="font-size:0"><span class="t">Cash</span></td>'
     row = f"<table><tr>{cell}<td>12</td></tr></table>"
     assert _texts(_parse(f"<style>.t{{font-size:10pt}}</style>{row}")) == ["Cash 12"]
     around = '<div style="visibility:hidden"><p>Up</p>Draft</div>'
     assert _texts(_parse(f"<style>p{{visibility:visible}}</style>{around}")) == ["Up"]
-    # Neither shows what is not displayed.
-    sheet = "<style>p{font-size:10pt;visibility:visible}</style>"
-    assert _texts(_parse(f'{sheet}<p style="display:none">Draft</p><p>Up</p>')) == ["Up"]
+    # Neither shows what a style of its own hides.
+    sheet = "<style>p{font-size/**/:10pt;visibility:visible}</style>"
+    for hiding in ("display:none", "visibility:hidden", "font-size:0"):
+        assert _texts(_parse(f'{sheet}<p style="{hiding}">Draft</p><p>Up</p>')) == ["Up"]
+        inside = f'{sheet}<p style="{hiding}">Draft <b>up</b></p><p>Up</p>'
+        assert _texts(_parse(inside)) == (["Up"] if hiding == "display:none" else ["up", "Up"])
+    for other in ("p{font-family:Arial}", "@media all{p{margin:0}}", ".font{margin:0}"):
+        assert _texts(_parse(f"<style>{other}</style>{around}<p>On</p>")) == ["On"]
 
 
 def test_a_style_may_show_a_closed_dialog() -> None:
@@ -1384,6 +1412,8 @@ def test_a_faint_color_adds_to_what_fades() -> None:
     nested = '<div style="{}">One<div style="{}">Two</div></div>'
     assert _texts(_parse(nested.format("opacity:0.3", faint))) == ["One"]
     assert _texts(_parse(nested.format(faint, "opacity:0.3"))) == ["One"]
+    unsure = "opacity:0.3;color:black;color:inherit"
+    assert _texts(_parse(nested.format(faint, unsure))) == ["One"]
     # A color replaces the one around it.
     assert _texts(_parse(nested.format(faint, faint))) == ["One", "Two"]
     assert _texts(_parse(nested.format(faint, "opacity:0.3;color:black"))) == ["One", "Two"]

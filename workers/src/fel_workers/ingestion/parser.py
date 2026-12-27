@@ -298,10 +298,18 @@ _PLAIN_LINE = re.compile(
 )
 _ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^0-9a-f\r\n\f]))")
 _DECLARATION = re.compile(r"(?:[^;\\]|\\[^\r\n\f]?)++")  # An escaped ";" ends none.
-# What in a style sheet may show text that a style or an attribute hides.
-_MAY_SHOW = re.compile(r"!(?!--)|\\|@import|display|\ball\b", re.IGNORECASE)
-# The same inside an element that hides only what inherits its visibility or font size.
-_MAY_SHOW_INSIDE = re.compile(rf"{_MAY_SHOW.pattern}|font|visibility", re.IGNORECASE)
+# What in a style sheet may show text that a filing hides, by what hides it. Only an
+# important rule goes before a style.
+_WINS = r"!(?!--)|\\|@import"
+_SETS = r"(?<![\w-])(?:{})\s*+(?::|/\*)"
+_MAY_SHOW = {
+    "style": re.compile(_WINS, re.IGNORECASE),
+    "attribute": re.compile(rf"{_WINS}|{_SETS.format('display|all')}", re.IGNORECASE),
+    # An element inherits its visibility and font size, unless a rule sets them.
+    "around": re.compile(
+        rf"{_WINS}|{_SETS.format('font|font-size|visibility|all')}", re.IGNORECASE
+    ),
+}
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -550,6 +558,7 @@ class _Style:
     """What an element does to the text in it."""
 
     unseen: bool = False  # Whatever a style sheet says.
+    by_attribute: bool = False  # Left out by no style, but by an attribute such as hidden.
     left_out: bool = False
     clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
     tiny: bool = False  # The box may be too small for text.
@@ -691,7 +700,10 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         line = re.search(r"[0-9.](?:r?lh|cq[a-z]+)(?![a-z])", value)
         if known and relative and not absolute and not line:
             return "relative", _MAY_BE_ZERO.search(value) is not None
-        return "own", not known or bool(line or _MAY_BE_ZERO.search(value))
+        lengths = re.findall(rf"({_NUMBER})({_OWN_UNIT})(?![a-z])", value)
+        tiny = all(float(number) * _PIXELS[unit] < 1 for number, unit in lengths)
+        unsure = line or tiny or _MAY_BE_ZERO.search(value) or re.search("[*/]", value)
+        return "own", not known or bool(unsure)
     if name == "font":  # The font family comes last.
         words = value.split(" ")
         look = 0
@@ -844,7 +856,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         painted = True
     wins: dict[str, tuple[bool, str]] = {}
     if hidden:
-        wins["display"] = (False, "none")
+        wins["display"] = (False, "by attribute")
     if tag == "font" and re.match(r"\s*[-+]?[0-9]", attrs.get("size") or ""):
         wins["font-size"] = (False, "own")
     limits = tiny = clips = lined = shrinks = False
@@ -896,6 +908,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             move = re.search(r"translate(?:x|3d)?\( ?([^(), ]*)", value)
             left = move[1] if move else "0"
         if edge:
+            style.doubtful |= left == "inherit" and edge != "text-indent"  # As above.
             offset = _offset(left, unitless and edge not in ("transform", "translate"))
             offsets[edge] = min(offsets.get(edge, math.inf), offset if edge != "right" else -offset)
         # These may replace the left margin or padding, and such a box may have none.
@@ -989,17 +1002,19 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     style.font = fonts.get(style.size or "", 1)
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
     display = won.get("display", "")
-    if display.startswith("revert") and hidden:
-        display = "none"
+    by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
     seen = 1.0
     if opacity := re.match(_NUMBER, won.get("opacity", "")):
         seen = float(opacity[0]) / (100 if won["opacity"].endswith("%") else 1)
-    style.left_out |= (
+    style.left_out = (
         display in ("none", "table-column", "table-column-group")
         or (seen <= 0 and display != "contents")  # Which has no box of its own.
         # A collapsed row does not even show its visible cells.
         or (style.visibility == "collapse" and display.startswith("table-"))
     )
+    style.by_attribute = by_attribute and not style.left_out
+    style.left_out |= by_attribute
+    style.doubtful |= won.get("opacity") == "inherit"  # It fades the text once more.
     # A table inside may inherit a collapse.
     style.doubtful |= style.visibility == "collapse"
     if unsure or tag in _TABLE_PARTS:
@@ -1080,12 +1095,13 @@ class _FilingHTMLParser(HTMLParser):
         # Formatting elements that ended without an end tag, with the innermost of the
         # _MARKERS around them. A browser opens them again at the next text there.
         self._unclosed: list[tuple[int, _OpenElement]] = []
-        self._invisible_from: int | None = None
+        self._invisible_from = 0
+        self._invisible_by: str | None = None  # The kind of what hides the text, if any.
         self._blended_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
-        self._styled_ranges: list[tuple[int, int]] = []  # Hidden, but a style sheet may differ.
-        self._unshown_ranges: list[tuple[int, int]] = []  # The same by what they inherit.
-        self._may_show = self._may_show_inside = False  # Whether one may show either.
+        # Hidden unless a style sheet differs, and the kinds of these that one may show.
+        self._styled_ranges: dict[str, list[tuple[int, int]]] = {kind: [] for kind in _MAY_SHOW}
+        self._shown: set[str] = set()
         self._doctype = False
         self._doubtful_ranges: list[tuple[int, int]] = []
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
@@ -1198,7 +1214,12 @@ class _FilingHTMLParser(HTMLParser):
             elif tag == "a" and "href" in attrs and (style.inks is None or None in style.inks):
                 style.inks = (style.inks or frozenset()) | set(self._links.values())
             if tag in ("html", "body"):
-                self._root.left_out |= style.left_out
+                if style.left_out:
+                    # A rule that shows one of the two does not show the other.
+                    self._root.by_attribute = style.by_attribute and (
+                        self._root.by_attribute or not self._root.left_out
+                    )
+                    self._root.left_out = True
                 self._root.doubtful |= style.doubtful
                 self._root_colored |= not (
                     (style.inks or set()) <= {_BLACK} and (style.papers or set()) <= {_WHITE}
@@ -1283,6 +1304,9 @@ class _FilingHTMLParser(HTMLParser):
         if style.size in ("zero", "own"):
             self._sized_at.append(index)
         # A box takes its size from the one inside it, or from the one around it.
+        for boxes in (self._clips_at, self._tiny_at):
+            while boxes and not self._open[boxes[-1]].tag:
+                boxes.pop()  # It ended early.
         boxed = bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
         if style.clips:
             self._clips_at.append(index)
@@ -1305,7 +1329,8 @@ class _FilingHTMLParser(HTMLParser):
             font = font * style.font if style.size == "relative" else style.font
         moved += style.moved
         indent = indent if style.indent is None else style.indent
-        ink = ink if style.ink is None else style.ink
+        if style.ink is not None:
+            ink = min(ink, style.ink) if None in (style.inks or ()) else style.ink
         self._changed.append((index, left, font, moved, indent, ink))
         # Filers set tiny sizes of their own around text with another one.
         shrinks = min(style.shrink, ink) < 1 or (style.size == "relative" and style.font < 1)
@@ -1464,7 +1489,7 @@ class _FilingHTMLParser(HTMLParser):
         if style.unseen:
             ranges = self._hidden_ranges
         elif style.left_out:
-            ranges = self._styled_ranges
+            ranges = self._styled_ranges["attribute" if style.by_attribute else "style"]
         elif style.doubtful or element.boxed or element.changed:
             ranges = self._doubtful_ranges
         else:
@@ -1517,12 +1542,15 @@ class _FilingHTMLParser(HTMLParser):
 
     def _track_visibility(self) -> None:
         """Start or end a hidden range where the text turns invisible or visible."""
-        invisible = not self._shows_text()
-        if invisible and self._invisible_from is None:
-            self._invisible_from = self._pos
-        elif not invisible and self._invisible_from is not None:
-            self._unshown_ranges.append((self._invisible_from, self._pos))
-            self._invisible_from = None
+        by = None
+        if not self._shows_text():
+            hiding = self._sized_at[-1:] if self._visibility() == "visible" else []
+            hiding = hiding or self._visibility_at[-1:]
+            by = "style" if hiding == [len(self._open) - 1] else "around"
+        if by != self._invisible_by:
+            if self._invisible_by and self._invisible_from < self._pos:
+                self._styled_ranges[self._invisible_by].append((self._invisible_from, self._pos))
+            self._invisible_from, self._invisible_by = self._pos, by
         blended = self._colors_here()[3]
         if blended and self._blended_from is None:
             self._blended_from = self._pos
@@ -1534,18 +1562,15 @@ class _FilingHTMLParser(HTMLParser):
         # As in a browser, an element without an end tag hides all that follows.
         self._close_from(0)
         if self._root.left_out:
-            self._styled_ranges = [(0, self._pos)]
+            kind = "attribute" if self._root.by_attribute else "style"
+            self._styled_ranges[kind] = [(0, self._pos)]
         if self._root.doubtful:
             self._doubtful_ranges = [(0, self._pos)]
-        surely = [
-            *self._hidden_ranges,
-            *(() if self._may_show else self._styled_ranges),
-            *(() if self._may_show_inside else self._unshown_ranges),
-        ]
+        surely, unsure = list(self._hidden_ranges), list(self._doubtful_ranges)
+        for kind, ranges in self._styled_ranges.items():
+            (unsure if kind in self._shown else surely).extend(ranges)
         self._hidden = self._merged(surely)
-        self._unsure = self._merged(
-            [*surely, *self._styled_ranges, *self._unshown_ranges, *self._doubtful_ranges]
-        )
+        self._unsure = self._merged(surely + unsure)
 
     def _merged(self, ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
         merged: list[tuple[int, int]] = []
@@ -1613,8 +1638,8 @@ class _FilingHTMLParser(HTMLParser):
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
         if tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower():
             self._root.doubtful = True  # Its rules may hide any text.
-            self._may_show |= tag == "link"
-            self._may_show_inside |= tag == "link"
+            if tag == "link":
+                self._shown.update(_MAY_SHOW)
         if tag == "meta" and (attr_map.get("name") or "").strip().lower() == "color-scheme":
             self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
@@ -1776,8 +1801,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._run_start = self._pos
             self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
         if self._open_at["style"]:
-            self._may_show |= _MAY_SHOW.search(data) is not None
-            self._may_show_inside |= _MAY_SHOW_INSIDE.search(data) is not None
+            self._shown |= {kind for kind, rule in _MAY_SHOW.items() if rule.search(data)}
         if not data.isspace():
             self._reopen()
         self._append_data(data)
