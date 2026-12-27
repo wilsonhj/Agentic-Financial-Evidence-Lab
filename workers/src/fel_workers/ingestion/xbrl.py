@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Context, Decimal, InvalidOperation, localcontext
 from types import MappingProxyType
 
 from fel_workers.ingestion.errors import NormalizationError, ReasonCode
@@ -280,13 +280,13 @@ _MAX_ACCURACY = 12
 
 
 @contextmanager
-def _every_digit_of(value: Decimal) -> Iterator[None]:
+def _every_digit_of(value: Decimal) -> Iterator[Context]:
     """Decimal rounds results to 28 digits by default; make room for all of them."""
     with localcontext() as context:
         # Bounds add digits down to half a unit of the finest accuracy.
         digits = len(value.as_tuple().digits) + 2 * _MAX_ACCURACY + 2
         context.prec = max(context.prec, digits)
-        yield
+        yield context
 
 
 def parse_fact_value(fact: InlineFact) -> Decimal:
@@ -324,13 +324,19 @@ def parse_fact_value(fact: InlineFact) -> Decimal:
                 f"fact '{fact.concept}' has non-finite value "
                 f"{fact.raw_text!r}; NaN/Infinity are never storable",
             )
-        with _every_digit_of(magnitude):
+        with _every_digit_of(magnitude) as context:
+            if not (
+                context.Emin <= fact.scale <= context.Emax
+                and context.Emin <= magnitude.adjusted() + fact.scale <= context.Emax
+            ):
+                raise NormalizationError(
+                    ReasonCode.INVALID_SCALE,
+                    f"fact '{fact.concept}' has out-of-range scale {fact.scale}",
+                )
             if negative:
                 magnitude = -magnitude
             if fact.sign == "-":
                 magnitude = -magnitude
-            # scaleb stays inside the try: exotic operands signal
-            # InvalidOperation and must fail closed, not crash the run.
             return magnitude.scaleb(fact.scale)
     except _ValueRejected as exc:
         raise NormalizationError(
