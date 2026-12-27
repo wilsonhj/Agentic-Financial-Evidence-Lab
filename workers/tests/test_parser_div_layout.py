@@ -659,6 +659,16 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("margin:-99in 0 0", True),
         ("text-indent:-99em", True),
         ("letter-spacing:-9em", True),
+        ("letter-spacing:-9px", True),
+        ("letter-spacing:-3px", True),
+        ("letter-spacing:-2.5pt", True),
+        ("letter-spacing:-0.2em", True),
+        ("letter-spacing:-.5em", True),
+        ("letter-spacing:-0.177em", False),
+        ("letter-spacing:-1.6pt", False),
+        ("letter-spacing:-0.95pt", False),
+        ("letter-spacing:-0.4px", False),
+        ("word-spacing:-3px", False),
         ("margin-left:108pt;text-indent:-108pt;overflow:hidden", True),
         ("width:0;overflow:hidden", True),
         ("color:)(;color:red", True),
@@ -1034,6 +1044,12 @@ def test_white_text_shows_on_the_background_around_it() -> None:
     assert _texts(_parse(navy.format('<span style="background:white">999</span>'))) == ["Up", "on"]
     clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
     assert _texts(_parse(clear.format(white))) == ["Results"]
+    # Browsers give a <mark> black letters on yellow.
+    mark = '<div style="background:navy;color:white">On <mark style="{}">Up</mark></div>'
+    for style in ("", "color:navy", "background:none;color:white", "background:navy;color:yellow"):
+        assert _texts(_parse(mark.format(style))) == ["On Up"]
+    for style in ("color:yellow", "background:bogus;color:yellow", "display:contents;color:navy"):
+        assert _texts(_parse(mark.format(style))) == ["On"]
     ended = f'<div><b style="background:navy"><i>x</i></b>{white}</div>'
     assert "Results" not in _texts(_parse(ended))
 
@@ -1885,6 +1901,41 @@ def test_a_shadow_root_may_hide_the_text_beside_it() -> None:
     assert _texts(_parse(cell)) == ["Cash 1"]
 
 
+def test_a_named_place_in_a_shadow_root_shows_only_what_is_for_it() -> None:
+    root = '<template shadowrootmode="open">{}</template>'
+    one, both = '<slot name="a"></slot>', '<slot name="a"></slot><slot></slot>'
+    child = '<p slot="{}">Revenue</p><p>Other</p>'
+    for slots, name, texts in (
+        *((one, "a", ["Revenue"]), (one, "b", []), (one, "A", []), (one, "", [])),
+        *((both, "a", ["Revenue", "Other"]), (both, "b", ["Other"])),
+        *((both, "", ["Revenue", "Other"]), ("<slot></slot>", "a", ["Other"])),
+        *((f'<slot name="a" hidden></slot>{one}', "a", []), (f"<p hidden>{one}</p>", "a", [])),
+    ):
+        for html in (
+            root.format(slots) + child.format(name),
+            child.format(name) + root.format(slots),
+        ):
+            assert _texts(_parse(f"<div>{html}</div><p>Up</p>")) == [*texts, "Up"]
+    nested = f'<div>{root.format(one)}<i><p slot="a">Draft</p></i></div><p>Up</p>'
+    assert _texts(_parse(nested)) == ["Up"]
+
+
+def test_a_drawing_in_a_template_changes_nothing_outside_it() -> None:
+    for tag in ("svg", "math", "select"):
+        for inner in (f"<{tag}></{tag}>", f"<{tag}>"):
+            assert _texts(_parse(f"<template>{inner}</template><div>Up</div>")) == ["Up"]
+        root = f'<div><template shadowrootmode="open"><{tag}></{tag}></template></div>'
+        assert _texts(_parse(f"{root}<div>Draft</div>")) == []
+    # These tags end the drawing, and the <template> in it too.
+    for tag in ("div", "p", "table", 'font color="red"'):
+        for html in (f"<svg><template><{tag}>x", f"<svg><template><svg><template><{tag}><svg>"):
+            assert "Up" in _texts(_parse(f"<p>Up</p>{html}"))
+    # A browser ends the <template> later than it seems to end here.
+    for inner in ("<![CDATA[></template>", '<style><a title="</style></template>">'):
+        html = f"<template><svg>{inner}<div>Draft</div>]]></svg></template><p>Up</p>"
+        assert _texts(_parse(html)) == ["Up"]
+
+
 def test_a_shadow_root_with_a_slash_stays_open() -> None:
     html = '<div>Draft</div><div><template shadowrootmode="open"/>{}</template></div><p>Up</p>'
     for held in ('<i style="position:fixed;inset:0"></i>', "<style>:host{inset:0}</style>"):
@@ -1935,7 +1986,10 @@ def test_a_text_that_waits_to_be_found_shows_by_its_own_style() -> None:
     html = '<p hidden="until-found" style="{}">Up</p><p>On</p>'
     for style in ("visible", "auto", "visible;all:hidden", "hidden;content-visibility:visible"):
         assert _texts(_parse(html.format(f"content-visibility:{style}"))) == ["Up", "On"]
-    for style in ("hidden", "bogus", "visible;content-visibility:hidden", "hidden;all:visible"):
+    for style in (
+        *("hidden", "bogus", "visible;content-visibility:hidden", "hidden;all:visible"),
+        *("revert-layer", "visible;all:revert-layer"),
+    ):
         assert _texts(_parse(html.format(f"content-visibility:{style}"))) == ["On"]
     plain = html.replace("until-found", "")
     assert _texts(_parse(plain.format("content-visibility:visible"))) == ["On"]

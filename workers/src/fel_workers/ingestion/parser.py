@@ -738,8 +738,13 @@ class _OpenElement:
     foreign: bool = False  # It belongs to a drawing or a formula.
     covers: bool = False  # It, or a box in it, may hide the text that it lies over.
     shadow: bool = False  # It shows in place of all else in the element around it.
-    slotted: bool | None = None  # That still shows in it, or None if it has no place for it.
-    rooted: bool = False  # It has such an element. A second one is an ordinary <template>.
+    # Whether each place in it shows what the element around holds for it, by name.
+    places: dict[str, bool] = field(default_factory=dict)
+    # The places in the first such element that it has. A second is an ordinary <template>.
+    rooted: dict[str, bool] | None = None
+    slot: str = ""  # The place in it for which this element is.
+    placed: list[tuple[int, int, str]] = field(default_factory=list)  # Such elements in it.
+    unshown: bool = False  # It, or one around it in the same <template>, shows nothing.
     sought: bool = (
         False  # It is an item of a flex or a grid box here, and hidden until it is found.
     )
@@ -1208,6 +1213,9 @@ def _style(
             # A zoom is no length, but may be worked out from some.
             sizes = value if name == "zoom" else _LENGTH.sub(_in_pixels, value)
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, (value, sizes)))
+        if name == "letter-spacing" and (space := _SIZE.fullmatch(value)):
+            # From about a fifth of the usual font size, letters lie over each other.
+            style.doubtful |= float(space[1]) * _PIXELS.get(space[2], 1) <= -3
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1368,6 +1376,12 @@ def _style(
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
         limits = limits or tiny or (name == "text-indent" and "-" in value)
+    if tag == "mark" and not boxless:  # Browsers give it these colors.
+        inks = inks or {_BLACK}
+        papers |= {_rgb("yellow")[0]} if papers <= {None} else set()
+        painted = True
+    elif tag == "mark":
+        inks = inks or {_BLACK}
     style.doubtful |= clipped[1]
     style.cell = _cell(places) if places else ""
     if flat and not (own_sizes.get("height") and own_sizes.get("width")):
@@ -1394,7 +1408,7 @@ def _style(
     by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
     # Browsers hide what such a box holds, unless it is part of a line.
     until_found = until = (attrs.get("hidden") or "").lower() == "until-found"
-    until_found &= won.get("content-visibility", "hidden") == "hidden"
+    until_found &= won.get("content-visibility", "hidden") in ("hidden", "revert-layer")
     found = until and not until_found  # Its own style shows it.
     # A box that floats or has a place of its own is a block after all.
     apart = floated or not positions.isdisjoint(("absolute", "fixed"))
@@ -1688,21 +1702,11 @@ class _FilingHTMLParser(HTMLParser):
         )
         while ends_drawing and self._in_drawing():
             self._close_from(max(self._innermost("svg"), self._innermost("math")))
+        template = self._innermost("template")  # That may have ended one.
         self._note_frames(tag, attrs)
         # Other rules tell what these show and what ends them. No filing seen has one.
-        self._root.doubtful |= tag in ("math", "select", "svg")
-        if tag == "slot" and template >= 0 and not attrs.get("name"):
-            root = self._open[template]
-            if root.slotted is None:  # Only the first shows what the element around holds.
-                own = _style(tag, attrs, unitless=not self._doctype)
-                styles = [own, *(element.style for element in self._open[template + 1 :])]
-                root.slotted = not any(
-                    style.left_out
-                    or style.unseen
-                    or style.size == "zero"
-                    or style.visibility in ("hidden", "collapse")
-                    for style in styles
-                )
+        if template < 0 or self._open[template].shadow:
+            self._root.doubtful |= tag in ("math", "select", "svg")
         in_table = self._innermost("table") > max(
             unseen, *map(self._innermost, ("caption", *_CELLS))
         )
@@ -1807,8 +1811,13 @@ class _FilingHTMLParser(HTMLParser):
             if tag == "form" and template < 0:
                 self._form = len(self._open)
             self._push(tag, style, frozenset(attrs.items()))
+            self._open[-1].slot = attrs.get("slot") or ""
             if tag == "template":
                 self._start_shadow(attrs)
+            elif tag == "slot" and template >= 0:
+                # Only the first with a name shows what the element around holds for it.
+                name, shown = attrs.get("name") or "", not self._open[-1].unshown
+                self._open[self._innermost("template")].places.setdefault(name, shown)
             self._track_visibility()
 
     def _waiting(self) -> list[_OpenElement]:
@@ -1871,6 +1880,13 @@ class _FilingHTMLParser(HTMLParser):
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
         self._open[-1].sought = style.seeks and lays_at >= 0
+        parent = self._open[index - 1]  # Or itself, if there is none.
+        self._open[-1].unshown = (parent.unshown and not parent.shadow) or (
+            style.left_out
+            or style.unseen
+            or style.size == "zero"
+            or style.visibility in ("hidden", "collapse")
+        )
         self._open[-1].foreign = foreign
         if tag == "a" and any(name == "href" for name, _ in attrs):
             self._note_link(self._colors_here()[2])
@@ -1972,8 +1988,8 @@ class _FilingHTMLParser(HTMLParser):
         # A tag with a hyphen is one that a page may define.
         may_host = host.tag in _SHADOW_HOSTS or "-" in host.tag
         around = self._open_at["template"][-2:-1]
-        if may_host and not host.rooted and all(self._open[at].shadow for at in around):
-            self._open[-1].shadow = host.rooted = True
+        if may_host and host.rooted is None and all(self._open[at].shadow for at in around):
+            self._open[-1].shadow, host.rooted = True, self._open[-1].places
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))
@@ -2111,10 +2127,10 @@ class _FilingHTMLParser(HTMLParser):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
             self._record_hidden(element)
-            if element.shadow:
-                self._open[-1].style.unseen |= not element.slotted
-                # What it holds may lie over any text.
+            if element.shadow:  # What it holds may lie over any text.
                 self._root.doubtful |= self._pos > element.start
+            if element.slot and self._open:
+                self._open[-1].placed.append((element.start, self._pos, element.slot))
             self._block_ended |= element.tag in _ENDS_PARAGRAPH and not element.style.inline
             if element.tag in _MARKERS:
                 unclosed.clear()
@@ -2134,6 +2150,15 @@ class _FilingHTMLParser(HTMLParser):
         style = element.style
         if element.covers:
             self._covers.append((element.start, self._pos))
+        if element.rooted is not None:
+            # What has no place in the <template> does not show.
+            at = element.start
+            for start, end, name in (*element.placed, (self._pos, self._pos, "")):
+                if not element.rooted.get("") and at < start:
+                    self._hidden_ranges.append((at, start))
+                if not element.rooted.get(name) and start < end:
+                    self._hidden_ranges.append((start, end))
+                at = end
         if style.unseen:
             ranges = self._hidden_ranges
         elif style.left_out:
@@ -2348,6 +2373,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
+        if tag in _TEXT_TAGS and (self._in_drawing() or self._open_at["select"]):
+            self._root.doubtful = True  # There a browser reads the tags in it.
         template = self._innermost("template")
         shadow = template >= 0 and self._open[template].shadow
         self._root.doubtful |= shadow  # As above.
@@ -2438,6 +2465,10 @@ class _FilingHTMLParser(HTMLParser):
                     self._pos,
                 )
             )
+
+    def unknown_decl(self, data: str) -> None:
+        # In a drawing, a browser reads a CDATA section to its own end.
+        self._root.doubtful |= self._in_drawing()
 
     def handle_decl(self, decl: str) -> None:
         """Browsers read a page with an old doctype, or with none, by other rules."""
