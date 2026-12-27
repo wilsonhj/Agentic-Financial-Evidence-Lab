@@ -417,7 +417,7 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:black !msorm", False),
         ("transform:translate(0,0) scale(1.000)", False),
         ("position:relative;left:-1pt;margin-top:-1em", False),
-        ("-webkit-text-fill-color:#000", False),
+        ("-webkit-text-fill-color:currentcolor", False),
         ("font:normal 10pt / 0 Arial", False),
         ("background-image:url(data:image/png;base64,AA==)", False),
         ("zoom:min(1, calc((100vw - 32px) / 612pt))", False),
@@ -425,6 +425,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:hsl(0 0% 0%)", False),
         ("color:rgb(0 0 0 / 50%)", False),
         ("color:000000", False),
+        ("color:ffffff", True),
+        ("color:white;background-color:000080", True),
         ("text-indent:-252pt;margin-left:252pt", False),
         ("height:0;line-height:0", False),
         ("position:relative;top:-9pt;overflow:hidden", False),
@@ -456,12 +458,27 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:white;background-color:#00000000", True),
         ("color:white;background-color:bogus", True),
         ("color:white;background-image:none;background-color:rgb(0, 32, 96)", False),
-        ("color:white;background:url(a.png) no-repeat", False),
+        ("color:white;background:url(a.png) no-repeat", True),  # It may be missing.
+        ("color:white;background:navy url(a.png) no-repeat", False),
+        ("color:rgba(255,255,255,0.4)", True),
+        ("color:hsl(0turn 0% 100%)", True),
+        ("color:hsl(600,100%,20%)", False),
+        ("color:canvas", True),
+        ("color:windowtext", False),
+        ("color:white;background-color:lab(100% 0 0)", True),
+        ("color:navy;background:currentcolor", True),
+        ("color:white;background:linear-gradient(navy, transparent)", True),
+        ("color:navy;-webkit-text-fill-color:#eee", True),
+        ("background-color:rgba(204,238,255,0.3)", False),
         ("color:white;background:linear-gradient(white, #fff)", True),
         ("color:white;background:linear-gradient(navy, teal)", False),
         ("color:#002060;background:#002060", True),
         ("color:rgb(0, 32, 96);background:#012161 none", True),
         ("color:#fefefe", True),
+        ("height:1px;overflow:hidden", True),
+        ("max-height:1px;overflow:hidden", True),
+        ("height:1px", False),
+        ("height:12pt;overflow:hidden", False),
         ("color:#767676", False),
         ("background:black", True),
         ("color:white;color:initial;background:black", True),
@@ -790,6 +807,16 @@ def test_color_attributes_may_leave_out_the_number_sign() -> None:
     assert _texts(_parse(f'<div bgcolor="002060">{up}</div>')) == []
 
 
+def test_an_unusual_color_attribute_is_doubtful() -> None:
+    for color in ("fffffff", "chucknorris", "rgb(1,2,3)"):
+        assert _texts(_parse(f'<div><font color="{color}">Draft</font></div>')) == []
+
+
+def test_a_background_that_ends_early_ends_inside_the_blocks_in_it() -> None:
+    html = '<b style="background:navy"><div style="color:white">Up</b><i> Draft</i></div>'
+    assert _texts(_parse(f"<div>{html}</div>")) == ["Up"]
+
+
 def test_visible_formatting_left_open_does_not_keep_a_hidden_item_open() -> None:
     items = '<li hidden>Draft<b style="font-size:12pt"><li><p>Shown</p>'
     assert _texts(_parse(f"<ul>{items}</ul><p>After</p>")) == ["Shown", "After"]
@@ -832,7 +859,7 @@ def test_a_table_left_open_in_a_template_does_not_end_the_one_around_it() -> Non
         ("<div><div><b {}>Draft</div> 999 <i>x</i></b> Up</div>", ["Up"]),
         ("<ul><li><b {}>Draft<li>Draft</b> Up</ul>", ["Up"]),
         (
-            '<div>Up <div><font {}>Draft<font size="1">a<font size="2">b<font size="3">c</div>'
+            '<div>Up <div><font {}>Draft<font face="a">a<font face="b">b<font face="c">c</div>'
             " 999</div>",
             ["Up"],
         ),
@@ -861,6 +888,49 @@ def test_a_link_ends_the_open_one_before_it(tag: str) -> None:
 def test_too_many_unclosed_elements_hold_back_new_passages() -> None:
     many = "".join(f"<b class=c{i}>" for i in range(120))
     assert _texts(_parse(f"<div><div><b hidden>{many}Draft</div> 999</div>")) == []
+
+
+@pytest.mark.parametrize("tag", ["audio", "canvas", "meter", "object", "progress", "video"])
+def test_fallback_text_is_not_a_passage(tag: str) -> None:
+    html = f"<div>Up <{tag}>999</{tag}> on</div><{tag}>Draft</{tag}><div>Later.</div>"
+    assert _texts(_parse(html)) == ["Up", "on", "Later."]
+
+
+def test_a_font_size_attribute_shows_text_inside_a_size_of_zero() -> None:
+    zero = '<div style="font-size:0"><font size="{}"{}><p>Revenue grew.</p></font></div>'
+    for size in ("3", "+1", " 7pt"):
+        assert _texts(_parse(zero.format(size, ""))) == ["Revenue grew."]
+    assert _texts(_parse(zero.format("bogus", ""))) == []
+    assert _texts(_parse(zero.format("3", ' style="font-size:0"'))) == []
+
+
+def test_visible_colors_show_inside_white_text() -> None:
+    for inner in ("color:black", "background:navy"):
+        html = f'<div style="color:white">Draft<div style="{inner}">Revenue grew.</div></div>'
+        assert _texts(_parse(html)) == ["Revenue grew."]
+
+
+@pytest.mark.parametrize(
+    ("css", "hidden"),
+    [
+        (".x{display:none}", True),
+        ("p{margin:0}.x{visibility:hidden", True),
+        ("@media all{p{margin:0} .x{font-size:0pt}}", True),
+        (".x{p{margin:0} display:none}", True),
+        (".x{color:#fff}", True),
+        ("@import url(a.css);", True),
+        ("/* .x{display:none} */ p:first-child{margin:0;font-size:10pt}", False),
+        ("th{background:navy;color:white} td[a='}display:none']{color:black}", False),
+    ],
+)
+def test_a_style_sheet_that_may_hide_text_holds_back_new_passages(css: str, hidden: bool) -> None:
+    html = f'<style>{css}</style><div class="x">Draft figure.</div><p>Seen.</p>'
+    assert _texts(_parse(html)) == (["Seen."] if hidden else ["Draft figure.", "Seen."])
+
+
+def test_a_linked_style_sheet_holds_back_new_passages() -> None:
+    html = '<link rel="stylesheet" href="a.css"><div>Draft</div><p>Seen.</p>'
+    assert _texts(_parse(html)) == ["Seen."]
 
 
 def test_text_that_waits_for_a_script_or_an_old_browser_is_not_a_passage() -> None:
