@@ -9,9 +9,13 @@ the old fingerprints read. A reviewer was shown two figures 1000x apart as a
 from __future__ import annotations
 
 import json
+from decimal import localcontext
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from fel_workers.extraction.normalize import normalize_payload
 from fel_workers.extraction.validate import validate_proposals
 from fel_workers.extraction.validate.duplicates import duplicate_groups, value_fingerprint
 
@@ -54,6 +58,26 @@ def test_scale_gap_surfaces_as_value_disagreement_conflict() -> None:
     codes = _reason_codes([_arr(scale=3), _arr(scale=6)])
     assert "value_disagreement" in codes
     assert "duplicate_candidate" not in codes
+
+
+@pytest.mark.parametrize("precision", [28, 5])
+@pytest.mark.parametrize("prefix", ["", "-"])
+def test_long_kpis_surface_as_value_disagreement(precision: int, prefix: str) -> None:
+    values = [f"{prefix}123456789012345678901234567890.{cents}" for cents in ("01", "02")]
+    with localcontext() as context:
+        context.prec = precision
+        payloads = [
+            normalize_payload(
+                {
+                    **_arr(value=value, scale=0),
+                    "raw_value": value,
+                    "sign": "negative" if prefix else "positive",
+                }
+            )
+            for value in values
+        ]
+        assert _reason_codes(payloads) == {"value_disagreement"}
+    assert [payload["value"] for payload in payloads] == values
 
 
 def test_same_magnitude_written_differently_is_still_a_duplicate() -> None:

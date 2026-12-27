@@ -10,7 +10,7 @@ one. The contract convention under test is mantissa + exponent, which is what
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 import pytest
@@ -258,6 +258,25 @@ def test_guidance_range_bounds_are_restated_onto_one_exponent() -> None:
     assert (out["low"], out["high"], out["scale"]) == ("900", "1200", 6)
     # And the ordering the range validator depends on survives the restatement.
     assert Decimal(out["low"]) < Decimal(out["high"])
+
+
+def test_guidance_range_scale_reconciliation_preserves_all_digits() -> None:
+    raw = {
+        **_kpi(),
+        "kind": "guidance",
+        "shape": "range",
+        "raw_value": "$900 million to $1.23456789 billion",
+        "low": "900 million",
+        "high": "1.23456789 billion",
+    }
+    with localcontext() as context:
+        context.prec = 5
+        normalized = normalize_payload(raw)
+    assert (normalized["low"], normalized["high"], normalized["scale"]) == (
+        "900",
+        "1234.56789",
+        6,
+    )
 
 
 def test_declared_sign_that_contradicts_the_value_is_blocked() -> None:

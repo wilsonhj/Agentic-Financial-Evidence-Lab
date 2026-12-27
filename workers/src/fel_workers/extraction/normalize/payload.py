@@ -113,14 +113,17 @@ def _reconcile_scale(mantissas: dict[str, tuple[Decimal, int]]) -> tuple[dict[st
     ``extraction-payload/v1`` carries one ``scale`` for the whole payload, so a
     range whose bounds were written at different magnitudes ("900 million to 1.2
     billion") has to be brought onto a common exponent. The *smallest* exponent
-    is chosen, which makes every adjustment a left shift — exact under Decimal,
-    never a division, so no bound can be rounded across the other.
+    is chosen, which makes every adjustment a left shift. Changing only the
+    Decimal exponent preserves every digit regardless of the ambient context.
     """
     common = min(scale for _mantissa, scale in mantissas.values())
-    restated = {
-        key: (mantissa.scaleb(scale - common) if scale != common else mantissa)
-        for key, (mantissa, scale) in mantissas.items()
-    }
+    restated: dict[str, Decimal] = {}
+    for key, (mantissa, scale) in mantissas.items():
+        if scale != common:
+            sign, digits, exponent = mantissa.as_tuple()
+            if isinstance(exponent, int):
+                mantissa = Decimal((sign, digits, exponent + scale - common))
+        restated[key] = mantissa
     return restated, common
 
 
