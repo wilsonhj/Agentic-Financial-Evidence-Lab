@@ -106,20 +106,10 @@ _ENDS_TABLE_PART = {
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
-# A browser ignores a declaration with any other value and keeps an earlier one.
-_CSS_VALUES = {
-    "display": frozenset(
-        "none block contents flex flow-root grid inline inline-block inline-flex inline-grid"
-        " inline-table list-item table table-caption table-cell table-column table-column-group"
-        " table-footer-group table-header-group table-row table-row-group"
-        " inherit initial revert revert-layer unset".split()
-    ),
-    "visibility": frozenset(
-        "visible hidden collapse inherit initial revert revert-layer unset".split()
-    ),
-}
-# Neither can hold a declaration, and a "/*" inside a string opens no comment.
+# Neither can hide anything itself, and a "/*" inside a string opens no comment.
 _CSS_STRING_OR_COMMENT = re.compile(r"""'[^']*'|"[^"]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
+_CAN_HIDE = ("display", "visibility", "opacity", "font-size")
+_ZERO = re.compile(r"[+-]?[0.]+(e.*|[a-z%]*)")
 ROOT_HEADING = "(document)"
 
 
@@ -268,37 +258,38 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
     """Whether a browser leaves this element out, and its own visibility if it sets one.
 
     Nothing inside an element that is left out can be seen, but a descendant
-    of an invisible one can make itself visible again. An element with the
-    hidden attribute counts as left out even if its style sets a display:
-    losing a passage is safer than citing one that a reader may not see.
+    of an invisible one can make itself visible again. Losing a passage is safer
+    than citing one that a reader may not see. So one declaration that hides
+    counts even if another overrides it, and so does a style that is not plain.
     """
-    if tag in _UNSEEN_TAGS or "hidden" in attrs:
+    closed = tag in ("details", "dialog") and "open" not in attrs
+    if closed or tag in _UNSEEN_TAGS or "hidden" in attrs:
         return True, None
-    style: dict[str, str] = {}
-    important: set[str] = set()
     css = _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
         lambda found: " " if found[0].startswith("/*") else " '' ",
         attrs.get("style") or "",
     ).lower()
+    if "\\" in css or "--" in css or css.count("'") % 2 or '"' in css:
+        return True, None  # An escape, a custom property or an open string.
+    visibility = None
     for declaration in css.split(";"):
         name, _, value = declaration.partition(":")
-        value, mark, priority = value.partition("!")
-        name, value = name.strip(), value.strip()
-        if value not in _CSS_VALUES.get(name, ()) or priority.strip() != (
-            "important" if mark else ""
+        name, value = name.strip(), " ".join(value.replace("!", " !").split())
+        plain = value.partition(" !")[0]
+        if (
+            any(declaration.count(a) != declaration.count(b) for a, b in ("()", "[]", "{}"))
+            or (name == "display" and plain == "none")
+            or (name == "content-visibility" and plain != "visible")
+            or (name in _CAN_HIDE and ("(" in plain or _ZERO.fullmatch(plain)))
         ):
-            continue
-        if mark or name not in important:
-            style[name] = value
-        if mark:
-            important.add(name)
-    visibility = style.get("visibility")
-    visibility = "visible" if visibility == "initial" else visibility
-    return (
-        style.get("display") == "none",
-        visibility if visibility in ("visible", "hidden", "collapse") else None,
-    )
+            return True, None
+        if name == "visibility" and visibility not in ("hidden", "collapse"):
+            if plain in ("hidden", "collapse"):
+                visibility = plain
+            elif value in ("visible", "visible !important", "initial"):
+                visibility = "visible"
+    return False, visibility
 
 
 class _FilingHTMLParser(HTMLParser):
@@ -345,6 +336,7 @@ class _FilingHTMLParser(HTMLParser):
         self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide or show text.
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
+        self._root_hidden = False  # By <html> or <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
         self.contexts: dict[str, XbrlContext] = {}
@@ -413,12 +405,16 @@ class _FilingHTMLParser(HTMLParser):
         styled = bool(self._styled_at) and self._styled_at[-1] > bound
         if bound > unseen and not styled and self._open[bound].tag in _ENDS_ITEM.get(tag, ()):
             self._close_from(bound)
+        if tag in _HEADING_LEVELS and self._open and self._open[-1].tag in _HEADING_LEVELS:
+            self._close_from(len(self._open) - 1)
         table = max(unseen, self._innermost("table"))
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
                 self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
-        if tag not in _VOID_TAGS and tag not in ("html", "body"):
+        if tag in ("html", "body"):
+            self._root_hidden |= _hiding(tag, attrs) not in ((False, None), (False, "visible"))
+        elif tag not in _VOID_TAGS:
             left_out, own = _hiding(tag, attrs)
             # A collapsed row or row group takes its cells with it, whatever they
             # set. A row directly in a collapsed table has an implied row group.
@@ -450,6 +446,8 @@ class _FilingHTMLParser(HTMLParser):
         A browser ignores the end tag of most inline elements that hold an open
         block, and one that would end a table cell or table around it.
         """
+        if tag in _HEADING_LEVELS:  # The end tag of any heading ends the open one.
+            tag = max(_HEADING_LEVELS, key=self._innermost)
         index = self._innermost(tag)
         if index < 0:
             return
@@ -464,7 +462,12 @@ class _FilingHTMLParser(HTMLParser):
             bound = within if table_part else cell
             if tag == "li":
                 bound = max(bound, self._innermost("ul"), self._innermost("ol"))
-        if index >= bound:
+        if index >= bound and not (
+            # A browser opens an unclosed formatting element again after this tag.
+            tag in _FORMATTING_TAGS
+            and self._styled_at
+            and self._styled_at[-1] > index
+        ):
             self._close_from(index)
         elif tag in _FORMATTING_TAGS and index > cell:
             self._end_formatting(index)
@@ -527,6 +530,8 @@ class _FilingHTMLParser(HTMLParser):
         # As in a browser, an element without an end tag hides all that follows.
         self._close_from(0)
         text = self.canonical_text
+        if self._root_hidden:
+            self._hidden_ranges = [(0, self._pos)]
         merged: list[tuple[int, int]] = []
         for start, end in sorted(self._hidden_ranges):
             if merged and start <= merged[-1][1]:
@@ -636,6 +641,13 @@ class _FilingHTMLParser(HTMLParser):
                     self._pos,
                 )
             )
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        super().handle_startendtag(tag, attrs)
+        # HTML ignores the slash, so an element that hides text stays open.
+        attr_map = dict(reversed(attrs))
+        if ":" not in tag and not self._in_ix_header and _hiding(tag, attr_map)[0]:
+            self._open_element(tag, attr_map)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "ix:header":

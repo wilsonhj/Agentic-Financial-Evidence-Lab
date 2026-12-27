@@ -179,7 +179,8 @@ def test_inline_xbrl_header_text_is_not_prose() -> None:
     [
         "<br hidden>",
         '<img style="display:none">',
-        '<div style="display:none"/>',
+        "<br hidden/>",
+        '<table><tr><td style="display:none"/></tr></table>',
         "<p hidden>",
         "<div><span hidden></div>",
         "<div hidden></span></p></div>",
@@ -385,29 +386,71 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
     ("style", "hidden"),
     [
         ("display: /*a;b*/ none", True),
-        ("--marker:'/*';display:none", True),
-        ("--marker:'/*';display:/*a;b*/none", True),
-        ("display:none;/* SEC filing override */display:block", False),
-        ("/* display:none */", False),
-        ("--marker:';display:none'", False),
-        ("display:none;display:bogus", True),
-        ("display:none;display:", True),
-        ("display:none;display:bl ock", True),
-        ("display:none;display:in/**/line", True),
-        ("visibility:hidden;visibility:bogus", True),
-        ("visibility:hidden;visibility:inherit", False),
+        ("display:none!important", True),
+        ("display:block;/* display:none */", False),
         ("display:'none'", False),
-        ("display:none;display:block 'x'", True),
-        ("visibility:hidden;visibility:revert-layer", False),
-        ("display:none!important;display:block", True),
-        ("display:none;display:block ! important", False),
+        ("display:none 'x'", False),
+        ("font-family:'a;display:none'", False),
+        ("visibility:visible", False),
+        ("opacity:0.5;font-size:10pt", False),
+        ("background:url('a;b')", False),
+        ("opacity:0", True),
+        ("opacity:.0%", True),
+        ("opacity:calc(1 - 1)", True),
+        ("font-size:0pt", True),
+        ("content-visibility:hidden", True),
+        # One declaration that hides is enough, whatever the others say.
+        ("display:none;display:block", True),
+        ("display:none;display:bogus", True),
+        ("visibility:hidden;visibility:inherit", True),
+        ("visibility:visible;visibility:hidden", True),
+        # A style that is not plain could hide the text.
+        (r"display:n\\6f ne", True),
+        ("--mode:none;display:var(--mode)", True),
+        ("color:(a;display:block;b)", True),
+        ("font-family:'a;color:red", True),
     ],
 )
-def test_css_comments_and_strings_do_not_change_what_a_style_hides(
-    style: str, hidden: bool
-) -> None:
+def test_a_style_hides_when_it_does_or_may_hide(style: str, hidden: bool) -> None:
     html = f'<div style="{style}">Text.</div><p>Seen.</p>'
     assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        "<html hidden><body>",
+        "<body style='display:none'>",
+        "<body style='visibility:hidden'>",
+        "<body><p>Before.</p><body hidden>",
+    ],
+)
+def test_a_hidden_root_hides_the_whole_filing(root: str) -> None:
+    filing = f"{root}<div>Secret</div><h1>Draft</h1><table><tr><td>Sum</td></tr></table></body>"
+    parsed = parse_filing(filing.encode())
+    assert _texts(parsed) == []
+    assert _headings(parsed) == [ROOT_HEADING]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<div><b><i hidden>Draft</b>Secret</i></div>",
+        '<section><div style="display:none"/><div>Secret</div></section>',
+        "<div><details><summary>Review</summary>Draft</details></div>",
+        "<dialog>Draft</dialog>",
+        "<h1 hidden>Draft<h2></h2>",
+        "<h1 hidden>Draft</h2>",
+    ],
+)
+def test_broken_or_closed_markup_shows_only_what_follows_it(html: str) -> None:
+    assert _texts(_parse(html + "<p>Seen.</p>")) == ["Seen."]
+
+
+def test_a_heading_ends_the_unclosed_heading_before_it() -> None:
+    parsed = _parse("<h1 hidden>Draft<h2>Results</h2><p>Seen.</p>")
+    assert _headings(parsed) == [ROOT_HEADING, "Results"]
+    assert _texts(parsed) == ["Seen."]
 
 
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
