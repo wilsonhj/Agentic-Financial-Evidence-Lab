@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import uuid
 
 import pytest
 
@@ -388,24 +389,39 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("display: /*a;b*/ none", True),
         ("display:none!important", True),
         ("display:block;/* display:none */", False),
-        ("display:'none'", False),
-        ("display:none 'x'", False),
         ("font-family:'a;display:none'", False),
         ("visibility:visible", False),
         ("opacity:0.5;font-size:10pt", False),
         ("background:url('a;b')", False),
+        ("visibility:hidden;visibility:initial", True),
+        ("color:#1a2b3c;text-indent:-4.895%;height:12pt;width:0.5%", False),
+        ("border-top:0;margin:0 0 0 24pt;min-width:0", False),
+        ("-sec-ix-hidden:F_a--b", False),
+        ("mso-hide:all", False),
         ("opacity:0", True),
         ("opacity:.0%", True),
         ("opacity:calc(1 - 1)", True),
         ("font-size:0pt", True),
         ("content-visibility:hidden", True),
+        ("font:0pt Arial", True),
+        ("height:0;overflow:hidden", True),
+        ("opacity:-1", True),
+        ("color:transparent", True),
+        ("color:#00000000", True),
+        ("color:rgba(0, 0, 0, 0)", True),
+        ("position:absolute;left:-9999px", True),
+        ("text-indent:100%;overflow:hidden", True),
+        ("z-index:-1", True),
+        # So does a property that the parser does not know.
+        ("clip-path:inset(100%)", True),
+        ("a-new-property:1", True),
         # One declaration that hides is enough, whatever the others say.
         ("display:none;display:block", True),
         ("display:none;display:bogus", True),
         ("visibility:hidden;visibility:inherit", True),
         ("visibility:visible;visibility:hidden", True),
         # A style that is not plain could hide the text.
-        (r"display:n\\6f ne", True),
+        (r"display:n\6f ne", True),
         ("--mode:none;display:var(--mode)", True),
         ("color:(a;display:block;b)", True),
         ("font-family:'a;color:red", True),
@@ -440,11 +456,16 @@ def test_a_hidden_root_hides_the_whole_filing(root: str) -> None:
         "<div><details><summary>Review</summary>Draft</details></div>",
         "<dialog>Draft</dialog>",
         "<h1 hidden>Draft<h2></h2>",
+        '<div>Seen<span style="visibility:hidden"/>Draft</div>',
+        '<div><span style="display:none"><span/></span>Secret</div>',
+        '<p style="visibility:hidden"><i style="visibility:visible;visibility:inherit">x</i></p>',
         "<h1 hidden>Draft</h2>",
     ],
 )
 def test_broken_or_closed_markup_shows_only_what_follows_it(html: str) -> None:
-    assert _texts(_parse(html + "<p>Seen.</p>")) == ["Seen."]
+    parsed = _parse(html + "<p>Seen.</p>")
+    assert [text for text in _texts(parsed) if text != "Seen"] == ["Seen."]
+    assert _headings(parsed) == [ROOT_HEADING]
 
 
 def test_a_heading_ends_the_unclosed_heading_before_it() -> None:
@@ -462,6 +483,15 @@ def test_a_hidden_fact_is_kept_but_its_paragraph_is_not_a_passage() -> None:
     parsed = _parse(_IX_HEADER + f"<div hidden>Assets were {_FACT.format('7')}.</div><p>Seen.</p>")
     assert [fact.raw_text for fact in parsed.facts] == ["7"]
     assert sorted(_texts(parsed)) == ["7", "Seen."]
+
+
+def test_a_hidden_figure_that_fills_its_row_is_not_offered_as_prose() -> None:
+    """Retrieval takes any span for prose that is not the anchor of a row."""
+    row = f"<tr><td style='display:none'>{_FACT.format('777')}</td></tr>"
+    parsed = _parse(_IX_HEADER + f"<table>{row}</table>")
+    anchor = str(uuid.uuid5(uuid.UUID(parsed.tables[0].id), "row|0"))
+    assert [(span.id, span.text) for span in parsed.spans] == [(anchor, "777")]
+    assert parsed.facts[0].span_id == anchor
 
 
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("sec_excerpt_*.html")), ids=lambda p: p.stem)

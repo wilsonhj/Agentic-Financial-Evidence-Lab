@@ -108,8 +108,35 @@ _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong 
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 # Neither can hide anything itself, and a "/*" inside a string opens no comment.
 _CSS_STRING_OR_COMMENT = re.compile(r"""'[^']*'|"[^"]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
-_CAN_HIDE = ("display", "visibility", "opacity", "font-size")
-_ZERO = re.compile(r"[+-]?[0.]+(e.*|[a-z%]*)")
+# The style properties that hide no text, unless _MAY_HIDE says so about the value.
+# Any other property hides: a list of all the ways to hide text would never be complete.
+_PLAIN_PROPERTY = re.compile(
+    r"(?:align|background|border|break|column|flex|grid|justify|list-style|margin|outline|padding"
+    r"|page-break|text-decoration)(?:-[a-z-]+)?"
+    r"|font(?:-(?:family|kerning|size|stretch|style|variant|weight))?"
+    r"|text-(?:align|align-last|autospace|indent|justify|transform)|-webkit-text-size-adjust"
+    r"|(?:min-|max-)?(?:width|height)|line-height|letter-spacing|word-(?:break|spacing|wrap)"
+    r"|top|right|bottom|left|position|float|clear|z-index|overflow(?:-(?:wrap|x|y))?|opacity"
+    r"|color|display|visibility|white-space|vertical-align|direction|unicode-bidi|hyphens"
+    r"|box-sizing|table-layout|caption-side|empty-cells|tab-size|gap|orphans|widows|cursor"
+)
+_ZERO = r"(?:^|.* )[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?"
+_SHOWN_COLOR = (  # Four or eight digits include an opacity.
+    r"#(?![0-9a-f]{4}$|[0-9a-f]{8}$)[a-z0-9]+|rgb\([0-9]+ ?, ?[0-9]+ ?, ?[0-9]+\)"
+    r"|(?!transparent)[a-z]+"
+)
+_MAY_HIDE = {
+    **dict.fromkeys(
+        ("font", "font-size", "line-height", "width", "height", "max-width", "max-height"),
+        re.compile(rf"{_ZERO}|.*(?:\(|-[0-9]).*"),
+    ),
+    "opacity": re.compile(rf"{_ZERO}|.*[(-].*"),
+    "color": re.compile(rf"(?!(?:{_SHOWN_COLOR})$).*"),
+    "display": re.compile(r"(?![a-z -]+$).*|(?:.* )?none(?: .*)?"),
+    "text-indent": re.compile(r".*(?:\(|(?<![.0-9])[0-9]{3}).*"),
+    "z-index": re.compile(r".*-.*"),
+}
+_FAR_AWAY = re.compile(r"-[0-9]{3}|(?<![#.\w])[0-9]{4}")  # Moved off the page.
 ROOT_HEADING = "(document)"
 
 
@@ -255,12 +282,12 @@ class _OpenElement:
 
 
 def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None]:
-    """Whether a browser leaves this element out, and its own visibility if it sets one.
+    """Whether a reader may not see this element, and its own visibility if it sets one.
 
     Nothing inside an element that is left out can be seen, but a descendant
     of an invisible one can make itself visible again. Losing a passage is safer
-    than citing one that a reader may not see. So one declaration that hides
-    counts even if another overrides it, and so does a style that is not plain.
+    than citing one that a reader may not see. So one declaration that may hide
+    counts, whatever the others say, and so does a property that is not known.
     """
     closed = tag in ("details", "dialog") and "open" not in attrs
     if closed or tag in _UNSEEN_TAGS or "hidden" in attrs:
@@ -270,25 +297,26 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
         lambda found: " " if found[0].startswith("/*") else " '' ",
         attrs.get("style") or "",
     ).lower()
-    if "\\" in css or "--" in css or css.count("'") % 2 or '"' in css:
-        return True, None  # An escape, a custom property or an open string.
+    if "\\" in css or css.count("'") % 2 or '"' in css:
+        return True, None  # An escape or an open string.
     visibility = None
     for declaration in css.split(";"):
-        name, _, value = declaration.partition(":")
-        name, value = name.strip(), " ".join(value.replace("!", " !").split())
-        plain = value.partition(" !")[0]
+        name, colon, value = declaration.partition(":")
+        name, value = name.strip(), " ".join(value.partition("!")[0].split())
+        if not colon or name.startswith(("-sec-", "mso-")):
+            continue  # Browsers ignore it.
         if (
-            any(declaration.count(a) != declaration.count(b) for a, b in ("()", "[]", "{}"))
-            or (name == "display" and plain == "none")
-            or (name == "content-visibility" and plain != "visible")
-            or (name in _CAN_HIDE and ("(" in plain or _ZERO.fullmatch(plain)))
+            not _PLAIN_PROPERTY.fullmatch(name)
+            or (name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value))
+            or any(value.count(a) != value.count(b) for a, b in ("()", "[]", "{}"))
+            or (not name.startswith(("background", "font")) and _FAR_AWAY.search(value))
         ):
             return True, None
         if name == "visibility" and visibility not in ("hidden", "collapse"):
-            if plain in ("hidden", "collapse"):
-                visibility = plain
-            elif value in ("visible", "visible !important", "initial"):
-                visibility = "visible"
+            if value in ("visible", "hidden", "collapse"):
+                visibility = value
+            elif value != "initial":
+                visibility = None
     return False, visibility
 
 
@@ -644,10 +672,9 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_startendtag(tag, attrs)
-        # HTML ignores the slash, so an element that hides text stays open.
-        attr_map = dict(reversed(attrs))
-        if ":" not in tag and not self._in_ix_header and _hiding(tag, attr_map)[0]:
-            self._open_element(tag, attr_map)
+        # HTML ignores the slash, so the element stays open.
+        if ":" not in tag and not self._in_ix_header:
+            self._open_element(tag, dict(reversed(attrs)))
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "ix:header":
@@ -980,6 +1007,7 @@ def parse_filing(
     # Register rows first so a paragraph or fact with the same range shares
     # the row's anchor. The version-scoped table UUID and original body index
     # are available to retrieval without changing tables_meta.rows.
+    facts_at = {_trim_range(text, fact.start, fact.end) for fact in parser.raw_facts}
     tables: list[ExtractedTable] = []
     for table in sorted(parser.tables, key=lambda t: t.order):
         table_id = uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}")
@@ -1003,7 +1031,9 @@ def parse_filing(
             if text[start:end].split() != " ".join(table.rows[index]).split():
                 continue
             # Nor a row with text that the reader cannot see: a span has no gaps.
-            if parser.visible_parts(start, end) != [(start, end)]:
+            # A fact keeps its span, so a row with only that fact keeps its anchor:
+            # without it, retrieval would take the hidden figure for prose.
+            if (start, end) not in facts_at and parser.visible_parts(start, end) != [(start, end)]:
                 continue
             add_span(table.section_index, start, end, str(uuid.uuid5(table_id, f"row|{index}")))
 
