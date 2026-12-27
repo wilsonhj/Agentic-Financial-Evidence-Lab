@@ -1685,6 +1685,35 @@ def test_an_element_after_a_list_marker_does_not_copy_the_long_text_before_it() 
     assert peak < 1_000_000  # Of the two million characters.
 
 
+@pytest.mark.parametrize(
+    "tag",
+    [
+        f'<b style="{"".join(f"color:#{color:06x};" for color in range(50_000))}">',
+        f'<b style="{"".join(f"background-color:#{color:06x};" for color in range(50_000))}">',
+        f"<b {' '.join(f'a{number}' for number in range(50_000))}>",
+        f"<a href=x {' '.join(f'a{number}' for number in range(50_000))}>",
+    ],
+    ids=["colors", "backgrounds", "attributes", "link"],
+)
+def test_an_element_that_opens_again_is_not_read_again(tag: str) -> None:
+    parser = parser_module._FilingHTMLParser()
+    parser.feed(f"<div>{tag}x</div>")
+    tracemalloc.start()
+    try:
+        parser.feed("<div>x</div>" * 50)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 200_000
+
+
+def test_elements_with_equal_attributes_share_them() -> None:
+    parser = parser_module._FilingHTMLParser()
+    parser.feed("<div><b a=1 c=2>x<b c=2 a=1>x</div>")
+    first, second = (element.attrs for _, element in parser._unclosed)
+    assert first is second and len(first) == 2
+
+
 def test_a_link_does_not_add_the_style_sheet_before_it_again() -> None:
     parser = parser_module._FilingHTMLParser()
     parser.feed("<style>p{color:red}</style>" + '<link rel="stylesheet"><a rel="stylesheet">' * 50)

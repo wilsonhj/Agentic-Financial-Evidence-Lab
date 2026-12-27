@@ -813,6 +813,7 @@ class _OpenElement:
     # The places in the first such element that it has. A second is an ordinary <template>.
     rooted: dict[str, bool] | None = None
     slot: str = ""  # The place in it for which this element is.
+    links: bool = False  # It is an <a> with an address.
     placed: list[tuple[int, int, str]] = field(default_factory=list)  # Such elements in it.
     unshown: bool = False  # It, or one around it in the same <template>, shows nothing.
     sought: bool = (
@@ -1643,6 +1644,11 @@ def _style(
     style.clips = clips and (shrinks or not (own_sizes.get("height") and own_sizes.get("width")))
     # The parts of a table grow with what they hold.
     style.tiny = tiny and tag not in ("table", "tr", *_CELLS)
+    # A formatting element may open again in every block, so its style stays small.
+    if max(len(inks), len(papers)) > _MAX_COLORS:
+        style.doubtful = True
+        inks = {_UNREADABLE} if len(inks) > _MAX_COLORS else inks
+        papers = {_UNREADABLE} if len(papers) > _MAX_COLORS else papers
     style.inks = frozenset(inks) if inks else None
     style.ink = min(opacities, default=None)
     style.papers = frozenset(papers) if painted else None
@@ -1873,6 +1879,9 @@ class _FilingHTMLParser(HTMLParser):
             kind: [] for kind in ("final", *_MAY_SHOW)
         }
         self._sheets: list[list[str]] = []
+        self._known_attrs: dict[
+            frozenset[tuple[str, str | None]], frozenset[tuple[str, str | None]]
+        ] = {}
         self._source = ""
         self._lines: list[int] = []  # Where each line of it starts.
         self._text_end = -1  # Where a browser ends the tag that makes tags mere text.
@@ -2141,10 +2150,20 @@ class _FilingHTMLParser(HTMLParser):
     def _reopen(self) -> None:
         if self._unclosed and self._innermost("table") <= max(map(self._innermost, _MARKERS)):
             for element in reversed(self._waiting()):
-                self._push(element.tag, element.style, element.attrs)
+                self._push(element.tag, element.style, element.attrs, element)
             self._track_visibility()
 
-    def _push(self, tag: str, style: _Style, attrs: frozenset[tuple[str, str | None]]) -> None:
+    def _push(
+        self,
+        tag: str,
+        style: _Style,
+        attrs: frozenset[tuple[str, str | None]],
+        before: _OpenElement | None = None,
+    ) -> None:
+        """Open an element, or open it again as it was before."""
+        if before is None and tag in _FORMATTING_TAGS:
+            # Equal ones become the same, so that to compare them takes no time.
+            attrs = self._known_attrs.setdefault(attrs, attrs)
         index, foreign = len(self._open), self._in_drawing()
         lays_at = self._open[index - 1].lays_at if index and not style.contents else -1
         boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
@@ -2192,7 +2211,11 @@ class _FilingHTMLParser(HTMLParser):
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed, unboxed))
         self._open[-1].sought = style.seeks and lays_at >= 0
-        self._open[-1].slot = dict(attrs).get("slot") or "" if attrs else ""
+        if before is not None:
+            self._open[-1].slot, self._open[-1].links = before.slot, before.links
+        elif attrs:
+            self._open[-1].slot = dict(attrs).get("slot") or ""
+            self._open[-1].links = tag == "a" and any(name == "href" for name, _ in attrs)
         parent = self._open[index - 1]  # Or itself, if there is none.
         self._open[-1].unshown = (parent.unshown and not parent.shadow) or (
             style.left_out
@@ -2207,7 +2230,7 @@ class _FilingHTMLParser(HTMLParser):
         self._open[-1].painted = parent.painted or (
             (apart or tag not in ("html", "body")) and (style.papers or {None}) != {None}
         )
-        if tag == "a" and any(name == "href" for name, _ in attrs):
+        if self._open[-1].links:
             self._note_link(self._colors_here()[2])
         outer = self._open[index - 1].lays_at if index and style.contents else -1
         self._open[-1].lays_at = index if style.lays else outer
