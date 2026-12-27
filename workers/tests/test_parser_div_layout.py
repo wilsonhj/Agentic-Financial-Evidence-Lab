@@ -510,9 +510,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("content:url(a.png)", True),
         ("mix-blend-mode:screen", True),
         ("mix-blend-mode:normal", False),
+        ("transform:rotate(180deg);transform-origin:-9999px 0", True),
+        ("transform:rotate(90deg);transform-origin:top left", False),
         ("text-decoration:line-through white 40px", True),
         ("text-decoration-line:line-through;text-decoration-thickness:40px", True),
         ("-webkit-text-decoration:line-through white", True),
+        ("text-decoration-line:inherit;text-decoration-color:white", True),
         ("text-decoration:line-through", False),
         ("text-decoration:underline;text-decoration-color:#0000ff", False),
         ("-webkit-text-stroke:20px white", True),
@@ -936,7 +939,15 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
         ("<div hidden>Draft<tr></tr> 999</div><div>Up</div>", ["Up"]),
         ("<td hidden>Up</td><div>On</div>", ["Up", "On"]),
         # A browser reads these as text.
-        ("<div hidden>Draft<noscript></div></noscript> 999</div><div>Up</div>", ["Up"]),
+        *(
+            (f"<div hidden>Draft<{tag}></div></{tag}> 999</div><div>Up</div>", ["Up"])
+            for tag in ("noscript", "textarea", "xmp")
+        ),
+        ("<div hidden>Draft<plaintext></div></plaintext> 999", []),
+        # So they open no table and no heading either.
+        ("<noscript><table><tr><td>Draft</noscript><div>Up</div>", ["Up"]),
+        ("<noscript><h2>Draft</noscript><div>Up</div>", ["Up"]),
+        ("<table><tr><td>Up<noscript></table></noscript></td></tr></table>", ["Up"]),
     ],
 )
 def test_tags_end_and_open_elements_as_in_a_browser(html: str, texts: list[str]) -> None:
@@ -998,13 +1009,25 @@ def test_a_tiny_box_in_one_that_clips_is_doubtful(html: str, texts: list[str]) -
     assert _texts(_parse(html)) == texts
 
 
+def test_a_visibility_with_a_variable_may_show_a_paragraph_in_a_hidden_block() -> None:
+    hidden = '<div style="visibility:hidden">'
+    style = 'style="visibility:var(--v, visible)"'
+    parsed = _parse(f"{hidden}<p {style}>Up</p><div {style}>Draft</div>Draft</div>")
+    assert _texts(parsed) == ["Up"]
+
+
 def test_a_reset_with_a_variable_keeps_a_size_of_zero_from_around_it() -> None:
     for tag in ("p", "h2", "div"):
         draft = f'<{tag} style="all:var(--x)">Draft</{tag}>'
         assert _texts(_parse(f'<div style="font-size:0">{draft}</div><p>Up</p>')) == ["Up"]
 
 
+def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
+    assert _texts(_parse('<div><body bgcolor="white" text="#000000">Up</div>')) == ["Up"]
+
+
 def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
+    assert _texts(_parse('<div><body text="white">Draft</div><p>Up</p>')) == ["Up"]
     draft = '<div style="overflow:hidden;height:100%">Draft</div>'
     assert _texts(_parse(f'<div><body style="height:0">{draft}</div><p>Up</p>')) == ["Up"]
 

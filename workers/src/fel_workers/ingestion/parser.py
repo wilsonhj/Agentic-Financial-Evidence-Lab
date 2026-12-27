@@ -84,7 +84,7 @@ _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_L
 # Their text reaches the canonical rendering, but no reader sees it as prose.
 _UNSEEN_TAGS = frozenset("title style script template iframe noembed noframes".split())
 # In these a browser reads every tag but the end tag as text.
-_TEXT_TAGS = ("title", "iframe", "noembed", "noframes", "noscript")
+_TEXT_TAGS = tuple("title iframe noembed noframes noscript plaintext textarea xmp".split())
 # A browser shows something else, or nothing, in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
@@ -257,8 +257,7 @@ _MAY_HIDE = {
     ),
     **dict.fromkeys(
         (
-            "left",
-            "right",
+            *("left", "right", "transform-origin", "-webkit-transform-origin"),
             *(f"inset-{side}" for side in _LOGICAL_SIDES if side.count("-")),
         ),
         re.compile(rf".*(?:\(|-[0-9]{{2}}|[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"),
@@ -291,6 +290,7 @@ _INHERITS = ("inherit", "unset", "revert", "revert-layer")
 _VISIBILITY = {
     **{value: value for value in ("visible", "hidden", "collapse")},
     "initial": "visible",
+    "?": "visible",  # Perhaps, so that the element is doubtful but not left out.
 }
 _NUMBER = r"[-+]?(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:e[-+]?[0-9]++)?"
 _VALID = {
@@ -748,7 +748,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         untold = name == "all" and _UNTOLD.search(value) is not None
         resets = untold or (name == "all" and value in ("initial", *_INHERITS))
         for changed in _VALID if resets else (name,):
-            new = "?" if untold else value
+            # Without a fallback, the variable leaves what is inherited.
+            new = value if not untold else "inherit" if changed == "visibility" else "?"
             if resets and changed == "font-size":
                 new = "own" if value == "initial" else "relative"
             if changed in _VALID and _VALID[changed].fullmatch(new):
@@ -761,7 +762,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
                 own_sizes[name] = told and own_sizes.get(name, True)
             shrinks = shrinks or not (told or name in ("height", "width") or value == "none")
         if name.removeprefix("-webkit-").startswith("text-decoration"):
-            struck = struck or "line-through" in value or "(" in value
+            struck = struck or re.search(r"line-through|\(|inherit|revert", value) is not None
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
@@ -913,7 +914,7 @@ class _FilingHTMLParser(HTMLParser):
         unseen = max(map(self._innermost, _UNSEEN_TAGS))
         template = self._innermost("template")
         if (
-            any(map(self._open_at.__getitem__, _TEXT_TAGS))
+            self._reads_tags_as_text()
             or (tag in _TABLE_PARTS and max(template, self._innermost("table")) < 0)
             or (tag == "form" and self._form is not None and template < 0)
         ):
@@ -959,6 +960,10 @@ class _FilingHTMLParser(HTMLParser):
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
                     self._root.doubtful |= style.clips or style.tiny
+                    # Filers often set the colors that a browser starts with.
+                    self._root.doubtful |= not (
+                        (style.inks or set()) <= {_BLACK} and (style.papers or set()) <= {_WHITE}
+                    )
                     style = _Style()
             elif tag == "table" and style.size is None and not self._doctype:
                 style.size = "own"  # Without a doctype, a table does not inherit the font size.
@@ -1028,6 +1033,9 @@ class _FilingHTMLParser(HTMLParser):
             self._tiny_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs))
 
+    def _reads_tags_as_text(self) -> bool:
+        return any(map(self._open_at.__getitem__, _TEXT_TAGS))
+
     def _innermost(self, tag: str) -> int:
         return self._open_at[tag][-1] if self._open_at[tag] else -1
 
@@ -1037,9 +1045,9 @@ class _FilingHTMLParser(HTMLParser):
         A browser ignores the end tag of most inline elements that hold an open
         block, and one that would end a table cell or table around it.
         """
-        if tag in ("html", "body"):
+        if tag in ("html", "body", "plaintext"):
             return  # What follows still belongs to them.
-        if tag not in _TEXT_TAGS and any(map(self._open_at.__getitem__, _TEXT_TAGS)):
+        if self._reads_tags_as_text() and tag not in _TEXT_TAGS:
             return
         if tag in _HEADING_LEVELS:  # The end tag of any heading ends the open one.
             tag = max(_HEADING_LEVELS, key=self._innermost)
@@ -1300,6 +1308,8 @@ class _FilingHTMLParser(HTMLParser):
         if self._in_ix_header:
             self._start_header_tag(tag, attr_map)
             return
+        if self._reads_tags_as_text() and not tag.startswith("ix:"):
+            return
         if tag in _ENDS_PARAGRAPH:
             self._end_run()
         if tag in _BLOCK_TAGS:
@@ -1374,6 +1384,8 @@ class _FilingHTMLParser(HTMLParser):
             return
         if self._in_ix_header:
             self._end_header_tag(tag)
+            return
+        if self._reads_tags_as_text() and tag not in _TEXT_TAGS and not tag.startswith("ix:"):
             return
         if tag in _ENDS_PARAGRAPH:
             self._end_run()
