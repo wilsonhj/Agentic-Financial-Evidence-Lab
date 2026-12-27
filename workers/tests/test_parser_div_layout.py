@@ -876,6 +876,19 @@ def test_an_old_doctype_is_none(doctype: str, texts: list[str]) -> None:
     assert _texts(parse_filing(f"<!DOCTYPE {doctype}>{html}".encode())) == texts
 
 
+def test_a_size_without_a_unit_is_in_pixels_where_there_is_no_doctype() -> None:
+    def texts(style: str, doctype: str = "") -> list[str]:
+        html = f'{doctype}<div style="{style}">Text.</div><p>Seen.</p>'
+        return _texts(parse_filing(html.encode()))
+
+    for style in ("height:1;overflow:hidden", "max-width:2;overflow:hidden", "font-size:1000"):
+        assert texts(style) == ["Seen."]
+        # Elsewhere a browser ignores such a size.
+        assert texts(style, "<!DOCTYPE html>") == ["Text.", "Seen."]
+    for style in ("font-size:64", "height:20;overflow:hidden", "line-height:1;overflow:hidden"):
+        assert texts(style) == ["Text.", "Seen."]
+
+
 def test_white_text_shows_on_the_background_around_it() -> None:
     white = '<div style="color:white">Results</div>'
     for around in ('div style="background:navy"', 'div style="background-color:#002060ff"'):
@@ -1128,7 +1141,7 @@ def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
 @pytest.mark.parametrize(
     "override",
     [
-        *("display:\\62 lock", "d\\69splay:block", "display:b\\lock", "x:\\;display:block"),
+        *("display:\\62 lock", "d\\69splay:block", "display:b\\lock"),
         *("display:inline\\2d block", "all:\\2a", "display:\\62 lock!important"),
     ],
 )
@@ -1141,6 +1154,7 @@ def test_an_escaped_override_may_show_a_hidden_paragraph(override: str) -> None:
     "style",
     [
         *("display:none;\\*:x", "display:none;colo\\72:red", "display:none!important;display:\\2a"),
+        *("display:none;x:\\;display:block", "x:\\;;display:none", "x:\\\\;display:none"),
         "display:none;display:bloc\\212a",
     ],
 )

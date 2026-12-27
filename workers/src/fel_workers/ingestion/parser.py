@@ -137,7 +137,7 @@ _LOGICAL_SIDES = tuple(
 )
 # About how many pixels a unit is; those of the font, a line or the window are typical.
 _PIXELS = {
-    **{"": 16, "%": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 38, "mm": 3.8, "q": 1},
+    **{"": 1, "%": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 38, "mm": 3.8, "q": 1},
     **{f"{root}{unit}": 16 for root in ("", "r") for unit in ("em", "ex", "ch", "ic", "cap", "lh")},
     **{
         f"{of}{side}": 10
@@ -287,6 +287,7 @@ _PLAIN_LINE = re.compile(
     r"|from-font|currentcolor|initial|inherit|unset|revert|revert-layer)(?: |$))+"
 )
 _ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^0-9a-f\r\n\f]))")
+_DECLARATION = re.compile(r"(?:[^;\\]|\\[^\r\n\f]?)++")  # An escaped ";" ends none.
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -672,10 +673,16 @@ def _in_pixels(length: re.Match[str]) -> str:
     return f"{min(float(length[1]) * _PIXELS[length[2]], 99999):.0f}px"
 
 
-def _is_tiny(size: str) -> bool:
-    """Whether a box of this size, or one that cannot be told here, may be too small for text."""
+def _is_tiny(size: str, *, pixels: bool = False) -> bool:
+    """Whether a box of this size, or one that cannot be told here, may be too small for text.
+
+    A bare number stands for pixels, or else for lines of text.
+    """
     known = _SIZE.fullmatch(size)
-    return "(" in size or (known is not None and float(known[1]) * _PIXELS.get(known[2], 0) < 3)
+    if "(" in size or known is None:
+        return "(" in size
+    unit = _PIXELS.get(known[2], 0) if known[2] or pixels else 16
+    return float(known[1]) * unit < 3
 
 
 def _escaped(found: re.Match[str]) -> str:
@@ -716,7 +723,7 @@ def _flex(value: str) -> tuple[float, str]:
 def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
     """Judge an element by its tag, its attributes and its own CSS.
 
-    Without a doctype, a browser takes a unitless font size for pixels.
+    Without a doctype, a browser takes a size without a unit for pixels.
     """
     style = _Style(left_out=tag in _UNSEEN_TAGS | _REPLACED_TAGS)
     style.left_out |= tag == "dialog" and "open" not in attrs
@@ -749,18 +756,15 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     grows: list[float] = []
     starts_tiny = False
     own_sizes: dict[str, bool] = {}
-    for declaration in css.split(";") if readable else ():
+    for declaration in _DECLARATION.findall(css) if readable else ():
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
             name, plain = (_unescaped(before, "[A-Za-z-]") or "").strip(), _unescaped(after)
-            joined = _ESCAPE.sub("", declaration).endswith("\\")  # It goes on after the ";".
-            if joined or plain is None:  # It may set these properties to any value.
+            if plain is None:  # It may set these properties to any value.
                 name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
-                for changed in _VALID if joined or name == "all" else {name} & _VALID.keys():
-                    if joined or "!" in after or not wins.get(changed, (False, ""))[0]:
+                for changed in _VALID if name == "all" else {name} & _VALID.keys():
+                    if "!" in after or not wins.get(changed, (False, ""))[0]:
                         wins[changed] = (False, "relative" if changed == "font-size" else "?")
-                if joined:
-                    break  # Where the next declaration starts is not known.
                 continue
             declaration = f"{name}:{plain}"
         name, _, value = declaration.partition(":")
@@ -833,7 +837,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             clips = clips or _CLIPS.fullmatch(value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
-        tiny = tiny or (name in _BOX and any(map(_is_tiny, re.split("[ /]+", value))))
+        if name in _BOX:
+            pixels = unitless and name != "line-height"
+            tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
         limits = limits or tiny or (name == "text-indent" and "-" in value)
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
         limits = tiny = True
