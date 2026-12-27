@@ -214,6 +214,7 @@ _VALID = {
 }
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|[sld]?v(?:w|h|i|b|min|max)"
+_TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
 _RELATIVE_UNIT = r"em|ex|ch|ic|cap|lh|%"
 _OWN_SIZES = re.compile(r"(?:xx?-)?small|medium|(?:x{1,3}-)?large")
 _FONT_NAMES = frozenset("caption icon menu message-box small-caption status-bar initial".split())
@@ -233,7 +234,11 @@ _QUIRKS = re.compile(
 _WHITE = re.compile(
     r"white|#f{3,4}|#f{6}|#f{8}|rgba?\( ?(?:255|100%)(?:[ ,]+(?:255|100%)){2} ?(?:[,/].*)?\)"
 )
-_NO_PAINT = re.compile(rf"{_WHITE.pattern}|none|transparent|initial|inherit|unset")
+_WHITE_BACKGROUND = re.compile(rf"(?:^| )(?:{_WHITE.pattern})(?: |$)")
+_NO_PAINT = re.compile(
+    r"(?:(?:none|transparent|initial|inherit|unset|(?:no-)?repeat|scroll|top|left"
+    r"|0(?:%|p[xt])?)(?: |$))+"
+)
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
@@ -381,8 +386,8 @@ class _Style:
     """The CSS visibility that it sets: visible, hidden or collapse."""
     white: bool = False
     """Its text is white, which a reader sees only on a background."""
-    painted: bool = False
-    """It has a background that is not white."""
+    painted: bool | None = None
+    """Whether its background has a color other than white, if it sets one."""
     size: str | None = None
     """Its font size, if it sets one: zero, own, or relative to that around it."""
 
@@ -453,9 +458,10 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
             return "", False
         if number == 0:
             return "zero", False
+        # Too small to read: about a pixel, or a tenth of the size around it.
         if re.fullmatch(_RELATIVE_UNIT, unit):
-            return "relative", False
-        return "own", number < 1 and unit not in ("in", "cm", "rem")
+            return "relative", number < (10 if unit == "%" else 0.1)
+        return "own", number < (0.1 if unit[:1] == "r" else _TINY_SIZE.get(unit, 1))
     if _OWN_SIZES.fullmatch(value) or (value == "initial" and name == "font-size"):
         return "own", False
     if value in ("smaller", "larger") or (value in _INHERITS and name == "font-size"):
@@ -526,9 +532,11 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         )
     style.doubtful |= clips and (limits or len(tiny) == 2)
     style.white = any(map(_WHITE.fullmatch, colors))
-    style.painted = any(backgrounds) and not any(
-        map(_NO_PAINT.fullmatch, filter(None, backgrounds))
-    )
+    set_to = list(filter(None, backgrounds))
+    if any(_WHITE_BACKGROUND.search(value) and "''" not in value for value in set_to):
+        style.painted = False
+    elif set_to and not any(map(_NO_PAINT.fullmatch, set_to)):
+        style.painted = True
     won = {name: value for name, (_, value) in wins.items()}
     style.size = won.get("font-size")
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
@@ -695,9 +703,10 @@ class _FilingHTMLParser(HTMLParser):
                 if (style.visibility or around) == "collapse" or (implied and around == "collapse"):
                     style.left_out = True
             index = len(self._open)
-            if style.painted:
+            if style.painted is not None:
                 self._painted_at.append(index)
-            style.doubtful |= style.white and not self._on_background()
+            on_background = self._on_background() if style.painted is None else style.painted
+            style.doubtful |= style.white and not on_background
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
                 self._blocks_at.append(index)
@@ -803,11 +812,13 @@ class _FilingHTMLParser(HTMLParser):
         )
 
     def _on_background(self) -> bool:
-        while self._painted_at and self._painted_at[-1] < len(self._open):
-            if self._open[self._painted_at[-1]].style.painted:
-                break
+        """Whether the innermost background here has a color other than white."""
+        while self._painted_at and (
+            self._painted_at[-1] >= len(self._open)
+            or self._open[self._painted_at[-1]].style.painted is None
+        ):
             self._painted_at.pop()  # That element ended early.
-        return bool(self._painted_at)
+        return bool(self._painted_at and self._open[self._painted_at[-1]].style.painted)
 
     def _shows_text(self) -> bool:
         """Whether text here is visible and has a size."""

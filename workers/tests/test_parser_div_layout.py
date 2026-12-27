@@ -516,6 +516,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("all:var(--x)", True),
         ("font:0400 0 Arial", True),
         ("font-size:0.01pt", True),
+        ("font-size:0.01em", True),
+        ("font-size:1%", True),
+        ("font-size:0.01rem", True),
+        ("font-size:0.001in", True),
+        ("font-size:0.8em", False),
+        ("font-size:0.14in", False),
         ("font-size:12px;font-size:0bogus", False),
         ("font-size:0;font-size:12pts!important", True),
         ("font:oblique 0deg 12pt Arial", False),
@@ -733,6 +739,11 @@ def test_white_text_shows_on_the_background_around_it() -> None:
     white = '<div style="color:white">Results</div>'
     for around in ('div style="background:navy"', 'div bgcolor="#002060"'):
         assert _texts(_parse(f"<{around}>{white}</div>{white}")) == ["Results"]
+    for inner in ("background:white", "background:white none", "background:#FFF repeat"):
+        nested = f'<div style="background:navy"><div style="{inner};color:white">Draft</div></div>'
+        assert _texts(_parse(nested)) == []
+    clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
+    assert _texts(_parse(clear.format(white))) == ["Results"]
     ended = f'<div><b style="background:navy"><i>x</i></b>{white}</div>'
     assert "Results" not in _texts(_parse(ended))
 
