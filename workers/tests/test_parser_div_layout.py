@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import pathlib
 import uuid
+from collections.abc import Iterator
 
 import pytest
 
@@ -326,6 +327,9 @@ def test_a_table_part_ends_what_is_open_beside_it() -> None:
     assert cited(f"<table><b hidden>x{row}<div>Draft</div>") == ["Cash 12"]
     assert cited(f"<table><div hidden>x{row}<div>On</div>") == ["Cash 12", "On"]
     assert cited(f"<table><div hidden><i>x{row}") == ["Cash 12"]
+    # In a drawing, the names of table parts mean nothing.
+    for drawing in ("svg", "math"):
+        assert cited(f'<table><{drawing} style="display:none">{row}</{drawing}>') == []
     # What stands in a cell ends with the cell only.
     assert cited(f"<table><tr><td><div hidden>{row}") == ["Cash 12"]
     assert "Draft 1" not in cited(
@@ -346,10 +350,23 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         ('<span style="unicode-bidi:bidi-override;direction:rtl">', "</span>"),
         ('<span style="unicode-bidi:isolate-override">', "</span>"),
         ('<span style="unicode-bidi:var(--u)">', "</span>"),
-        *(("&#x202e;", "&#x202c;"),),
+        *(("&#x202e;", "&#x202c;"), ("&#x202b;", "&#x202c;"), ("&#x2067;", "&#x2069;")),
+        *(('<span dir="RTL">', "</span>"), ('<span style="direction:rtl">', "</span>")),
+        ('<span style="direction:var(--d)">', "</span>"),
     ):
         texts = _texts(_parse(f"<div>Income was {start}21{end} million.</div><p>Seen.</p>"))
         assert not any("21" in text for text in texts) and texts[-1] == "Seen."
+    # A sign in the text reaches to the end of its block, and one that is not shown nowhere.
+    for sign in ("&#x202e;", "&#x202b;", "&#x2067;"):
+        for turned in (
+            f"{sign}Draft",
+            f'{sign}Draft <b style="float:left">x</b> 21',
+            f"<b>{sign}</b>21",
+        ):
+            assert _texts(_parse(f"<div>Up</div><div>{turned}</div><div>On</div>")) == ["Up", "On"]
+        for around in ("<template>{}</template>", "<title>{}</title>", "<i hidden>{}</i>"):
+            assert _texts(_parse(f"{around.format(sign + 'x')}<div>On</div>")) == ["On"]
+        assert "21" not in _texts(_parse(f'<div><i style="opacity:0">{sign}</i>21</div>'))
     usual = '<div>Income was <span style="unicode-bidi:embed" dir="ltr">21</span> in all.</div>'
     assert _texts(_parse(usual)) == ["Income was 21 in all."]
 
@@ -1481,7 +1498,7 @@ def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> 
         "grid-template-columns:100%;grid-auto-columns:1fr;grid-auto-flow:column",
         "grid-template-columns:100%;grid-auto-columns:1fr;grid-auto-flow:var(--f)",
         "grid-template:9999fr/1fr;grid-auto-rows:1fr",
-        "grid-auto-columns:0 1fr",
+        *("grid-auto-columns:0 1fr", "grid-auto-columns:100px 0"),
         "grid-template-rows:0.01fr",
     ):
         assert _texts(_parse(html.format(style))) == [], style
@@ -1541,6 +1558,12 @@ def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> 
         ):
             cells = grid.format(first(edge, f"grid-column:{lines}"))
             assert _texts(_parse(cells)) == ["Up", "On"], (edge, lines)
+    # The text of a cell may go on beyond the background of the grid, or of one around it.
+    cells = grid.format(first("grid-column:3", ""))
+    colored = cells.replace("display:grid", "display:grid;background:#ddd")
+    for painted in (colored, f'<div style="background:#ddd">{cells}</div>'):
+        assert _texts(_parse(painted)) == []
+    assert _texts(parse_filing(f'<body bgcolor="#eeeeee">{cells}'.encode())) == ["Up", "On"]
     # More backgrounds than are kept apart make the text doubtful.
     many = ";".join(f"background:#{shade:06x}" for shade in range(1, 40))
     assert _texts(_parse(grid.format(first(f"grid-column:3;{many}", "")))) == []
@@ -1553,6 +1576,21 @@ def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> 
     assert _texts(_parse(unclipped.replace("Up", inner))) == []
     assert _texts(_parse(unclipped.replace("grid-column:3", "grid-column:3;overflow:hidden"))) == []
     assert _texts(_parse(placed.format("grid-template-columns:1fr 1fr 1fr"))) == ["Up"]
+
+
+def test_a_cell_that_adds_a_track_does_not_look_at_every_box_around_it() -> None:
+    class Counted(list[int]):
+        reads = 0
+
+        def __iter__(self) -> Iterator[int]:
+            Counted.reads += 1
+            return super().__iter__()
+
+    parser = parser_module._FilingHTMLParser()
+    parser._clips_at = Counted()
+    grid = '<div style="display:grid;grid-template-columns:1fr;grid-auto-columns:0">'
+    parser.feed('<div style="overflow:hidden">' * 50 + grid + '<p style="grid-column:3">x</p>' * 50)
+    assert len(parser._clips_at) == 50 and Counted.reads == 0
 
 
 def test_a_wide_gap_moves_text_out_of_a_box_that_clips() -> None:

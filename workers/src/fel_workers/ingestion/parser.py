@@ -123,6 +123,8 @@ _LIST_MARKER = re.compile(
     r"|\(?(?:[0-9]{1,3}|[a-z]|(?=[ivxlc])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))[.)]\s*",
     re.IGNORECASE,
 )
+# These turn around what follows them in a block, or the order of the numbers in it.
+_RIGHT_TO_LEFT = frozenset("\u202b\u202e\u2067")
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
 _MAX_UNCLOSED = 100  # Not a rule of browsers: it bounds the work on a hostile filing.
@@ -237,6 +239,7 @@ _MAY_HIDE = {
     ),
     "content-visibility": re.compile(r"(?!(?:auto|visible)$).*"),
     "unicode-bidi": re.compile(r".*(?:override|\().*"),  # It turns the text around.
+    "direction": re.compile(r".*(?:rtl|\().*"),
     # More than one shadow may fill the gaps between the letters.
     "text-shadow": re.compile(r"(?!(?:(?:rgb|hsl)a?\([^()]*\)|[^(),])*+$).*"),
     **dict.fromkeys(
@@ -775,6 +778,7 @@ class _OpenElement:
     unboxed: bool = False  # It, or an element around it, has no box.
     squeezes: bool = False  # It is a grid with a track that may be too small for text.
     holds_edge: bool = False  # Something in it clips its text, or has a background.
+    painted: bool = False  # It, or an element around it but not the page, has a background.
     holds_html: bool = False
     foreign: bool = False  # It belongs to a drawing or a formula.
     covers: bool = False  # It, or a box in it, may hide the text that it lies over.
@@ -1065,25 +1069,25 @@ def _adds_small_tracks(
     """Whether a grid adds a track that may be too small.
 
     Otherwise, it does so for a cell that needs more rows or columns than these. A grid fills
-    the tracks of its template first, and then adds some in one direction only.
+    the tracks of its template first, and then adds some in one direction only. Without a
+    template it adds them all.
     """
     flow = " / ".join(tracks.get("auto-flow", ["row"]))
     itself, enough = False, [math.inf, math.inf]
     for index, (way, across) in enumerate((("rows", "column"), ("columns", "row"))):
         if added := tracks.get(f"auto-{way}"):
             template = tracks.get(f"template-{way}", ["none"])
-            bare = template in (["none"], ["initial"])
-            fixed = [] if bare else template
+            fixed = [] if template in (["none"], ["initial"]) else template
             if not _squeezes(" ".join([*fixed, *added]), pixels=pixels):
                 continue
             # Only then is it sure which tracks there are.
-            sure = "template-areas" not in tracks and (
-                bare or (len(template) == 1 and _PLAIN_TRACKS.fullmatch(template[0]))
+            sure = (
+                "template-areas" not in tracks
+                and len(fixed) == 1
+                and _PLAIN_TRACKS.fullmatch(fixed[0])
             )
             if sure and re.fullmatch(rf"(?:dense )?{across}(?: dense)?", flow):
-                enough[index] = 1 if bare else len(template[0].split())
-                firsts = (sizes.split(" ")[0] for sizes in added)
-                itself |= bare and any(_squeezes(size, pixels=pixels) for size in firsts)
+                enough[index] = len(fixed[0].split())
             else:
                 itself = True
     return itself, (enough[0], enough[1])
@@ -1296,6 +1300,7 @@ def _style(
     # A style may show these all the same.
     hidden = "hidden" in attrs or (tag == "dialog" and "open" not in attrs)
     style.doubtful = tag in _SELDOM_SEEN_TAGS or hidden or "popover" in attrs
+    style.doubtful |= (attrs.get("dir") or "").lower() == "rtl"  # Numbers may change places.
     css = _plain_css(attrs.get("style") or "")
     declarations, left_open, odd = _declarations(css)
     if boxless:
@@ -1948,10 +1953,11 @@ class _FilingHTMLParser(HTMLParser):
                 # Which cells it hides is not worked out, so that the whole table is left out.
                 style = self._open[table].style
                 style.left_out, style.hidden_by = True, style.hidden_by or "style"
-        for name in _ENDS_TABLE_PART.get(tag, ()):
+        drawn = self._in_drawing()  # There, these names mean nothing.
+        for name in () if drawn else _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
                 self._close_from(self._innermost(name))
-        if tag in ("col", *_TABLE_PARTS):
+        if tag in ("col", *_TABLE_PARTS) and not drawn:
             # A browser puts anything else that is open there in front of the table.
             holders = [self._innermost("table")]
             if tag in ("tr", *_CELLS):
@@ -2131,6 +2137,9 @@ class _FilingHTMLParser(HTMLParser):
             or style.visibility in ("hidden", "collapse")
         )
         self._open[-1].foreign = foreign
+        self._open[-1].painted = parent.painted or (
+            tag not in ("html", "body") and (style.papers or {None}) != {None}
+        )
         if tag == "a" and any(name == "href" for name, _ in attrs):
             self._note_link(self._colors_here()[2])
         outer = self._open[index - 1].lays_at if index and style.contents else -1
@@ -2140,7 +2149,10 @@ class _FilingHTMLParser(HTMLParser):
             grid = self._open[lays_at]
             grid.squeezes = True
             grid.boxed |= (
-                grid.holds_edge or grid.style.cuts or min(self._clips_at, default=index) < lays_at
+                grid.holds_edge
+                or grid.painted
+                or grid.style.cuts
+                or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
         if style.cell and lays_at >= 0:
             grid = self._open[lays_at]
@@ -2877,6 +2889,16 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _BLOCK_TAGS:
             self._newline()
 
+    def _note_turn(self) -> None:
+        """Doubt the block here, as a sign in its text turns around what follows in it."""
+        if self._open and (self._open[-1].unboxed or self._open[-1].style.unseen):
+            return
+        block = self._open[self._blocks_at[-1]] if self._blocks_at else None
+        if block is None or block.style.inline:
+            self._root.doubtful = True
+        else:
+            block.boxed = True
+
     def handle_data(self, data: str) -> None:
         if data.strip(" \t\r\n\f\0"):  # A browser takes a non-breaking space for text.
             self._end_head()
@@ -2888,7 +2910,8 @@ class _FilingHTMLParser(HTMLParser):
             if self._capture_kind is not None:
                 self._capture_parts.append(data)
             return
-        self._root.doubtful |= "\u202e" in data  # It turns around what follows.
+        if not data.isascii() and not _RIGHT_TO_LEFT.isdisjoint(data):
+            self._note_turn()
         if self._table_stack and self._table_stack[-1].cell_parts is not None:
             cell_parts = self._table_stack[-1].cell_parts
             normalized = " ".join(data.split())
