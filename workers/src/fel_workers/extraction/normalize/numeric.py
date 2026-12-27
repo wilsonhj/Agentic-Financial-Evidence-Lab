@@ -267,7 +267,7 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
 _HEDGE = r"(?:(?:approximately|about|roughly|around|nearly)\s+)?"
 _BOUND_LEAD = rf"{_HEDGE}(?:(?:{_HYPHEN_OR_DASH}|[+\u2212])\s*)?\(?\s*"
 _RANGE_JOINER_RE = re.compile(
-    rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:(?:to|{_HYPHEN_OR_DASH}|\u2212)\s*)?{_BOUND_LEAD}",
+    rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)\s*{_BOUND_LEAD}",
     re.IGNORECASE,
 )
 _AND_JOINER_RE = re.compile(rf"\s*\)?\s*and\s+{_BOUND_LEAD}", re.IGNORECASE)

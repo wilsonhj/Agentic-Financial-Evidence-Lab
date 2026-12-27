@@ -338,6 +338,8 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("$500 million in FY2026", "500", 0),
         ("$500 million in 2026", "500", 0),
         ("Up from FY2025 to $500 million", "20", 9),
+        ("2025 approximately $20 million", "20", 8),
+        ("2025 $20 million", "20", 8),
         ("$3 million in Q3", "3", 0),
         ("$100-million revenue target", "100", 9),
         ("$100-million revenue target", "100", 0),
