@@ -59,6 +59,9 @@ def _headings(parsed: ParsedDocument) -> list[str]:
     return [section.heading for section in parsed.sections]
 
 
+_ROW = "<table><tr><td>Cash</td><td>12</td></tr></table>"
+
+
 # -- passages ----------------------------------------------------------------
 
 
@@ -600,6 +603,19 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("position:absolute;bottom:30px", False),
         ("position:absolute;top:50%;transform:translate(0,-50%)", False),
         ("position:absolute;top:inherit", True),
+        ("transform:rotate(180deg) translate(0,90px)", True),
+        ("transform:rotate(-90deg) translate(90px,0)", True),
+        ("transform:scale(9) translate(0,-19px)", True),
+        ("rotate:180deg;transform:translateY(90px)", True),
+        ("scale:9;translate:0 -19px", True),
+        ("zoom:900%;margin-top:-19px", True),
+        ("transform:rotate(0deg) scale(1) translate(0,9px)", False),
+        ("transform:rotate(90deg)", False),
+        ("position:relative;inset-block-end:30px", True),
+        ("position:relative;margin-left:-60px;inset-inline-end:60px", True),
+        ("position:fixed;bottom:999px", True),
+        ("position:absolute;bottom:199%", True),
+        ("position:absolute;bottom:0.5in", False),
         ("margin:-99in 0 0", True),
         ("text-indent:-99em", True),
         ("letter-spacing:-9em", True),
@@ -1056,6 +1072,17 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
             (f"<div><{tag}/></div><div>Draft</div></{tag}><div>Up</div>", ["Up"])
             for tag in ("script", "title")
         ),
+        # In a drawing or a formula it does, except where that holds HTML.
+        *(
+            (f"<{drawing}><title/></{drawing}><p>Up</p>{_ROW}", ["Cash 12", "Up"])
+            for drawing in ("svg", "math", "svg><g", "math><mrow")
+        ),
+        (f"<svg/><p>Up</p>{_ROW}", ["Cash 12", "Up"]),
+        ("<svg><desc><title/></svg><p>Draft</p></title></desc></svg><p>Up</p>", ["Up"]),
+        ("<math><mi><title/></math><p>Draft</p></title></mi></math><p>Up</p>", ["Up"]),
+        # Any of these ends the drawing.
+        ("<svg><p>Up</p><title/><p>Draft</p></title><p>On</p>", ["Up", "On"]),
+        ('<svg style="display:none"><p>Up</p></svg>', ["Up"]),
         # So they open no table and no heading either.
         ("<noscript><table><tr><td>Draft</noscript><div>Up</div>", ["Up"]),
         ("<noscript><h2>Draft</noscript><div>Up</div>", ["Up"]),
@@ -1300,6 +1327,26 @@ def test_a_hidden_element_closed_after_its_form_does_not_open_again() -> None:
     assert _texts(parsed) == ["Revenue grew.", "Later."]
 
 
+@pytest.mark.parametrize(
+    "before", ["", "<html><head><title>10-K</title></head>", "<div></div>", "<script>1</script>\n"]
+)
+def test_a_page_of_frames_shows_no_text(before: str) -> None:
+    html = f"{before}<frameset><h1>Draft</h1><div>Draft</div><p>Draft</p></frameset><p>Draft</p>"
+    parsed = parse_filing(f"{html}{_ROW}".encode())
+    assert _texts(parsed) == []
+    assert [section.heading for section in parsed.sections] == [ROOT_HEADING]
+
+
+@pytest.mark.parametrize(
+    "before", ["<body>", "Up", "<br>", "&nbsp;", "<template>", "<svg>", "<ix:header></ix:header>"]
+)
+def test_a_browser_ignores_frames_after_other_content(before: str) -> None:
+    end = f"</{before[1:-1]}>" if before in ("<template>", "<svg>") else ""
+    frames = f"{before}<frameset>{end}<p>Up</p></frameset>"
+    parsed = parse_filing(f"{frames}<p>On</p>".encode())
+    assert _texts(parsed)[-2:] == ["Up", "On"]
+
+
 @pytest.mark.parametrize("tag", ["math", "select", "svg"])
 def test_no_new_passage_comes_from_a_filing_with_a_formula_drawing_or_list(tag: str) -> None:
     # A browser shows only some of the text in one, and other tags end it.
@@ -1449,6 +1496,13 @@ def test_nested_elements_add_up_their_moves() -> None:
     ]
     indent = '<div style="text-indent:-90px">Up<div style="margin-left:-90px">Draft</div></div>'
     assert _texts(_parse(indent)) == ["Up"]
+
+
+def test_a_move_inside_a_turned_element_may_go_anywhere() -> None:
+    for turn in ("rotate:180deg", "transform:scale(9)"):
+        inside = '<div style="top:9px;position:relative">Draft</div>'
+        html = f'<div style="{turn}">Up<div>Up</div>{inside}</div><div>On</div>'
+        assert _texts(_parse(html)) == ["Up", "Up", "On"]
 
 
 def test_nested_elements_add_up_their_moves_up() -> None:

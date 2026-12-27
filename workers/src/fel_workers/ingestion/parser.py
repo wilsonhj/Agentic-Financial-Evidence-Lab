@@ -124,6 +124,19 @@ _ENDS_TABLE_PART = {
 }
 # The end tag of one of these takes effect even while a block inside it is open.
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
+# Inside a drawing or a formula, these hold HTML again.
+_HTML_IN_DRAWING = ("foreignobject", "desc", "mi", "mn", "mo", "ms", "mtext")
+# Any of these ends the drawing or the formula that it stands in.
+_ENDS_DRAWING = frozenset(
+    "b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li"
+    " listing menu meta nobr ol p pre ruby s small span strike strong sub sup table tt u ul"
+    " var".split()
+)
+# After text or one of these, a browser ignores a <frameset>.
+_BEFORE_NO_FRAMESET = frozenset(
+    "applet area body br button dd dt embed hr iframe image img input keygen li listing marquee"
+    " object pre select table textarea wbr xmp".split()
+)
 # Retrieval embeds no longer text, and one such passage would stop a filing's index.
 _MAX_RUN_BYTES = 8192
 # Filers hide these in thousands of cells. They show nothing even when visible.
@@ -353,11 +366,12 @@ _SIDEWAYS = {
     **dict.fromkeys(("transform", "-webkit-transform"), "transform"),
     **dict.fromkeys(("margin-inline", "margin-inline-start", "-webkit-margin-start"), "start"),
     **dict.fromkeys(("inset-inline", "inset-inline-start"), "inset"),
+    "inset-inline-end": "right",
 }
 # The same for those that move it up.
 _UPWARD = {
     **{name: name for name in ("top", "bottom", "margin", "translate")},
-    **{"margin-top": "margin"},
+    **{"margin-top": "margin", "inset-block-end": "bottom"},
     **dict.fromkeys(("transform", "-webkit-transform"), "transform"),
     **dict.fromkeys(("margin-block", "margin-block-start", "-webkit-margin-before"), "before"),
     **dict.fromkeys(("inset-block", "inset-block-start"), "inset"),
@@ -593,12 +607,16 @@ class _Style:
     """The same for the first line, if it sets an indent."""
     lifted: float = 0.0
     """The same for a move up."""
+    turns: bool = False  # It rotates or enlarges what it holds, and so any move in it.
+    shifts: bool = False  # It moves its text in some direction.
 
     def changes(self) -> bool:
         """Whether it changes the size, the opacity or the place of its text."""
         return (
             self.shrink < 1
             or min(self.moved, self.lifted) < 0
+            or self.turns
+            or self.shifts
             or ((self.size, self.indent, self.ink) != (None, None, None))
         )
 
@@ -827,6 +845,12 @@ def _factor(value: str) -> float:
     return min((1.0, *filter(None, factors)))
 
 
+def _enlarges(value: str) -> bool:
+    """Whether a number or percentage in it is above one."""
+    found = re.findall(r"(?<![a-z0-9.])([0-9]++(?:\.[0-9]*+)?)(%?)(?![a-z0-9.])", value)
+    return "(" not in value and any(float(size) > (100 if per else 1) for size, per in found)
+
+
 def _unsettle(wins: dict[str, tuple[bool, str]], name: str, important: bool) -> None:
     """Note that a declaration which cannot be read may set this property to any value."""
     name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
@@ -934,6 +958,18 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             if rise in ("transform", "translate") and up.endswith("%"):
                 lift /= 50  # Of its own height, which is that of a line or more.
             lifts[rise] = min(lifts.get(rise, 0), lift if rise != "bottom" else -lift)
+        if name in ("right", "bottom", "inset-inline-end", "inset-block-end"):
+            # From the far edge, so that the near one may be off the page.
+            style.doubtful |= _offset(value, unitless) >= (1000 if value.endswith("%") else 500)
+        if name in (*_SIDES, "translate"):
+            style.shifts |= re.search("[1-9]", value) is not None
+        elif name in ("rotate", "scale", "zoom"):
+            style.turns |= name == "rotate" and re.search("[1-9]", value) is not None
+            style.turns |= name != "rotate" and _enlarges(value)
+        elif edge == "transform":
+            style.shifts |= re.search(r"translate[^()]*\([^()]*[1-9]", value) is not None
+            style.turns |= re.search(r"rotate[^()]*\([^()]*[1-9]", value) is not None
+            style.turns |= any(map(_enlarges, re.findall(r"scale[^()]*\(([^()]*)\)", value)))
         # These may replace the left margin or padding, and such a box may have none.
         unsure = unsure or _START.match(name) is not None
         unsure = unsure or (name == "display" and re.match("table-|contents", value) is not None)
@@ -1116,8 +1152,8 @@ class _FilingHTMLParser(HTMLParser):
         self._tiny_at: list[int] = []
         # What is left of the opacity and size, and of the font size, in each open element
         # that changes them, how far the text and its first line are moved, the opacity of
-        # the text color, and how far the text is moved up.
-        self._changed: list[tuple[int, float, float, float, float, float, float]] = []
+        # the text color, how far the text is moved up, and whether anything turns it.
+        self._changed: list[tuple[int, float, float, float, float, float, float, bool]] = []
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
         self._form: int | None = None
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
@@ -1133,6 +1169,7 @@ class _FilingHTMLParser(HTMLParser):
         self._shown: set[str] = set()
         self._doctype = False
         self._doubtful_ranges: list[tuple[int, int]] = []
+        self._may_be_frameset = True  # Nothing before here rules it out.
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -1199,6 +1236,13 @@ class _FilingHTMLParser(HTMLParser):
             or (tag == "form" and self._form is not None and template < 0)
         ):
             return  # A browser ignores it.
+        while tag in _ENDS_DRAWING and self._in_drawing():
+            self._close_from(max(self._innermost("svg"), self._innermost("math")))
+        if tag == "frameset" and template < 0 and not self._in_drawing():
+            # A browser then shows no text of the whole page, or else ignores the tag.
+            self._root.unseen |= self._may_be_frameset
+            self._root.doubtful = True
+        self._may_be_frameset &= tag not in _BEFORE_NO_FRAMESET
         # Other rules tell what these show and what ends them. No filing seen has one.
         self._root.doubtful |= tag in ("math", "select", "svg")
         in_table = self._innermost("table") > max(
@@ -1351,22 +1395,30 @@ class _FilingHTMLParser(HTMLParser):
         """
         if not style.changes():
             return False
-        around = self._changed[-1][1:] if self._changed else (1.0, 1.0, 0.0, 0.0, 1.0, 0.0)
-        left, font, moved, indent, ink, lifted = around
+        usual = (1.0, 1.0, 0.0, 0.0, 1.0, 0.0, False)
+        around = self._changed[-1][1:] if self._changed else usual
+        left, font, moved, indent, ink, lifted, turned = around
         left *= style.shrink
         if style.size is not None:
             font = font * style.font if style.size == "relative" else style.font
         moved += style.moved
         lifted += style.lifted
+        turned = turned or style.turns
         indent = indent if style.indent is None else style.indent
         if style.ink is not None:
             ink = min(ink, style.ink) if None in (style.inks or ()) else style.ink
-        self._changed.append((index, left, font, moved, indent, ink, lifted))
+        self._changed.append((index, left, font, moved, indent, ink, lifted, turned))
         # Filers set tiny sizes of their own around text with another one.
         shrinks = min(style.shrink, ink) < 1 or (style.size == "relative" and style.font < 1)
         faint = shrinks and left * min(font, 1) * ink < 0.1
+        astray = turned and (style.shifts or min(style.moved, style.lifted) < 0)
         # Filers lift page numbers by a few points.
-        return faint or moved + indent <= -100 or lifted <= -20
+        return faint or astray or moved + indent <= -100 or lifted <= -20
+
+    def _in_drawing(self) -> bool:
+        """Whether the rules of a drawing or a formula, not those of HTML, count here."""
+        drawing = max(self._innermost("svg"), self._innermost("math"))
+        return drawing >= 0 and drawing > max(map(self._innermost, _HTML_IN_DRAWING))
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))
@@ -1593,6 +1645,8 @@ class _FilingHTMLParser(HTMLParser):
     def _merge_hidden_ranges(self) -> None:
         # As in a browser, an element without an end tag hides all that follows.
         self._close_from(0)
+        if self._root.unseen:
+            self._hidden_ranges = [(0, self._pos)]
         if self._root.left_out:
             kind = "attribute" if self._root.by_attribute else "style"
             self._styled_ranges[kind] = [(0, self._pos)]
@@ -1676,6 +1730,7 @@ class _FilingHTMLParser(HTMLParser):
             self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
             self._in_ix_header = True
+            self._may_be_frameset = False
             return
         if self._in_ix_header:
             self._start_header_tag(tag, attr_map)
@@ -1747,7 +1802,8 @@ class _FilingHTMLParser(HTMLParser):
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_startendtag(tag, attrs)
         # HTML ignores the slash, so the element stays open.
-        if ":" not in tag and not self._in_ix_header:
+        ends = tag in ("svg", "math") or self._in_drawing()
+        if ":" not in tag and not self._in_ix_header and not ends:
             self._open_element(tag, dict(reversed(attrs)))
 
     def handle_endtag(self, tag: str) -> None:
@@ -1834,6 +1890,8 @@ class _FilingHTMLParser(HTMLParser):
             self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
         if self._open_at["style"]:
             self._shown |= {kind for kind, rule in _MAY_SHOW.items() if rule.search(data)}
+        if data.strip(" \t\r\n\f"):  # A browser takes a non-breaking space for text.
+            self._may_be_frameset &= self._reads_tags_as_text()
         if not data.isspace():
             self._reopen()
         self._append_data(data)
