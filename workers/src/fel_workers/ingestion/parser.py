@@ -348,9 +348,19 @@ _MAY_SHOW = {
     "faded": re.compile(_NO_BOX),
     "gone": re.compile(rf"{_NO_BOX}[^;{{}}!:]*+!\s*+important"),
     "attribute": re.compile(rf"{_SETS.format('display|all')}(?!\s*+none)"),
+    # A rule may also give it a display with which nothing hides it.
+    "until found": re.compile(
+        rf"{_SETS.format('content-visibility|all')}|{_NO_BOX}|{_SETS.format('display')}\s*+"
+        r"(?:(?:flow )?inline(?!-(?:block|flex|grid))|table(?!-cell)|ruby|math|initial|unset)"
+    ),
     # An element inherits its visibility and font size, unless a rule sets them.
     "around": re.compile(_SETS.format("font|font-size|visibility|all")),
 }
+# With one of these, a browser can leave out what the box holds.
+_SKIPS_CONTENT = re.compile(
+    r".*(?:flow-root|flex|grid|inline-block|table-cell|-webkit-box).*"
+    r"|(?!.*(?:inline|math|ruby|table)).*(?:block|flow|list-item).*"
+)
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -426,6 +436,13 @@ _HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
 _VARIABLE = re.compile(rf"(?<![a-z-])(?:var|env|attr){_HELD}")
 _COLOR_FUNCTION = re.compile(
     rf"(?<![a-z-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark){_HELD}"
+)
+# What only a box has. Colors, fonts and the like reach what is inside an element without one.
+_OF_A_BOX = re.compile(
+    r"\s*(?:-webkit-)?(?:(?:margin|padding|border|outline|background|inset|overflow|mask|clip|flex"
+    r"|grid|transform|contain|columns?|perspective)(?:-[a-z-]+)?|(?:min-|max-)?(?:width|height"
+    r"|inline-size|block-size)|top|right|bottom|left|position|float|box-shadow|(?:backdrop-)?filter"
+    r"|translate|rotate|scale|aspect-ratio|content-visibility)\s*:"
 )
 _WORD = re.compile(rf"(?:[^ ()]|{_HELD})+")
 _LINE_HEIGHT = re.compile(r" ?/ ?(?:[a-z]+\([^()]*\)|[^ ()]+)")
@@ -748,6 +765,17 @@ def _may_show(css: str) -> set[str]:
     return shown
 
 
+# With commas or without, the numbers and percentages that a browser takes.
+_PER = f"{_NUMBER}%"
+_CHANNELS = re.compile(
+    rf"rgba?\( ?(?:{_NUMBER} ?, ?{_NUMBER} ?, ?{_NUMBER}|{_PER} ?, ?{_PER} ?, ?{_PER})"
+    rf"(?: ?, ?{_NUMBER}%?)? ?\)"
+    rf"|hsla?\( ?{_NUMBER}(?:deg)? ?, ?{_PER} ?, ?{_PER}(?: ?, ?{_NUMBER}%?)? ?\)"
+    rf"|(?:rgba?\( ?{_NUMBER}%?|hsla?\( ?{_NUMBER}(?:deg)?) {_NUMBER}%? {_NUMBER}%?"
+    rf"(?: ?/ ?{_NUMBER}%?)? ?\)"
+)
+
+
 def _rgb(value: str) -> tuple[_Rgb, float]:
     """Read a CSS color and its opacity."""
     digits = _NAMED_COLORS.get(value) or (value[1:] if value.startswith("#") else "")
@@ -756,18 +784,18 @@ def _rgb(value: str) -> tuple[_Rgb, float]:
             digits = "".join(2 * digit for digit in digits)
         channels = bytes.fromhex(digits.ljust(8, "f"))
         return (channels[0], channels[1], channels[2]), channels[3] / 255
-    if not (found := re.fullmatch(r"(rgb|hsl)a?\(([^()]*)\)", value)):
-        return _UNREADABLE, 1
+    if not _CHANNELS.fullmatch(value):
+        return _UNREADABLE, 1  # A browser ignores a color that is not valid.
     parts = [
         re.fullmatch(rf"({_NUMBER})(%|deg)?", part)
-        for part in re.split(r"[ ,/]+", found[2].strip())
+        for part in re.split(r"[ ,/]+", value.partition("(")[2].rstrip(") "))
     ]
     numbers = [min(max(float(part[1]), -1e6), 1e6) for part in parts if part]
     if len(numbers) != len(parts) or len(parts) not in (3, 4):
         return _UNREADABLE, 1
     percent = [part is not None and part[2] == "%" for part in parts]
     opacity = numbers[3] / (100 if percent[3] else 1) if parts[3:] else 1
-    if found[1] == "hsl":
+    if value.startswith("hsl"):
         saturation, lightness = (min(max(number / 100, 0), 1) for number in numbers[1:3])
         red, green, blue = colorsys.hls_to_rgb(numbers[0] % 360 / 360, lightness, saturation)
         return (red * 255, green * 255, blue * 255), opacity
@@ -971,31 +999,37 @@ def _spills(name: str, value: str) -> bool:
     return bare or _farthest(outset, False) >= 20
 
 
+_LINE = re.compile("[+]?0*[1-9][0-9]{0,2}")  # Of a grid. A browser may limit larger ones.
+_FREE_LINE = re.compile("|auto|initial|unset|span .*|.* span")
+
+
 def _cell(places: Mapping[str, set[str]]) -> str:
     """The cell of a grid that it puts itself in, or "?" if that takes more to tell.
 
     Without a row and a column of its own it gets a free place, and this is empty.
     """
-    if any(len(values) > 1 for values in places.values()):
-        return "?"
-    lines: dict[str, list[str]] = {"row": [], "column": []}
-    for name, (value,) in places.items():
-        parts = re.split(" ?/ ?", value)
+    lines: dict[str, str] = {}
+    for name, values in places.items():
+        parts = re.split(" ?/ ?", " / ".join(values))
         if name == "grid-area":
-            named = len(parts) == 1 and not re.match(r"[-+.0-9]|span |auto|initial", value)
-            lines["row"] += parts[::2]
-            lines["column"] += parts if named else parts[1::2]
+            names = ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"]
+            if len(parts) == 1 and not (_LINE.match(parts[0]) or _FREE_LINE.fullmatch(parts[0])):
+                return "?"  # One name stands for all four lines.
         else:
-            lines["row" if name.startswith("grid-row") else "column"] += parts
-    lines = {
-        way: [part for part in parts if not re.match("auto$|initial$|unset$|span ", part)]
-        for way, parts in lines.items()
-    }
-    if not all(lines.values()):
-        return ""
-    simple = all(len(parts) == 1 and parts[0].isdecimal() for parts in lines.values())
-    spans = any("span" in value for values in places.values() for value in values)
-    return "/".join(parts[0] for parts in lines.values()) if simple and not spans else "?"
+            names = (
+                [name] if name.endswith(("-start", "-end")) else [f"{name}-start", f"{name}-end"]
+            )
+        if len(values) > 1 or "(" in "".join(values) or not lines.keys().isdisjoint(names):
+            return "?"
+        lines.update(zip(names, parts, strict=False))
+    cell = []
+    for way in ("grid-row", "grid-column"):
+        start, end = lines.get(f"{way}-start", ""), lines.get(f"{way}-end", "")
+        if _FREE_LINE.fullmatch(start) and _FREE_LINE.fullmatch(end):
+            return ""
+        simple = _LINE.fullmatch(start) and end in ("", "auto")
+        cell.append(str(int(start)) if simple else "?")
+    return "?" if "?" in cell else "/".join(cell)
 
 
 def _pulls(name: str, value: str, unitless: bool) -> bool:
@@ -1057,10 +1091,13 @@ def _unsettle(wins: dict[str, tuple[bool, str]], name: str, important: bool) -> 
             wins[changed] = (important, "own" if changed == "font-size" else "?")
 
 
-def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
+def _style(
+    tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False, boxless: bool = False
+) -> _Style:
     """Judge an element by its tag, its attributes and its own CSS.
 
-    Without a doctype, a browser takes a size without a unit for pixels.
+    Without a doctype, a browser takes a size without a unit for pixels. An element
+    without a box ignores what its style says about one.
     """
     style = _Style(unseen=tag in _UNSEEN_TAGS | _REPLACED_TAGS)
     # A style may show these all the same.
@@ -1068,6 +1105,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     style.doubtful = tag in _SELDOM_SEEN_TAGS or hidden or "popover" in attrs
     css = _plain_css(attrs.get("style") or "")
     declarations, left_open, odd = _declarations(css)
+    if boxless:
+        declarations = [text for text in declarations if not _OF_A_BOX.match(text)]
     # An escape, an open string or a bracket around a ";" cannot be read here.
     style.doubtful |= odd or "\\" in css
     # The last valid declaration of a property counts, but an important one goes first.
@@ -1099,7 +1138,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     lifts: dict[str, float] = {}
     positions: set[str] = set()
     unsure = False  # Whether they may not count.
-    floated = widened = casts = flat = False
+    floated = widened = casts = flat = reveals = False
     clipped = (False, False)  # Whether that is important, and paint may be in the letters only.
     places: dict[str, set[str]] = {}  # In a grid.
     # Filers place logos and charts this way, so an image does not count.
@@ -1197,7 +1236,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             widened = widened or _farthest(value, unitless) >= 20
         elif name.endswith("background-clip"):  # The paint may be inside the letters only.
             clip = re.search(r"text|border-area|\(", value) is not None
-            if clip or re.fullmatch("(?:border|padding|content)-box|initial", value):
+            known = name in ("background-clip", "-webkit-background-clip")
+            if clip or (known and re.fullmatch("(?:border|padding|content)-box|initial", value)):
                 clipped = (bool(mark), clip) if mark or not clipped[0] else clipped
         elif name.startswith(("grid-area", "grid-row", "grid-column")):
             if not name.endswith("gap"):
@@ -1284,7 +1324,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
-        elif name in ("contain", "content-visibility"):
+        reveals = reveals or name in ("all", "content-visibility")
+        if name in ("contain", "content-visibility"):
             clips = clips or re.search("paint|content|auto", value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
@@ -1319,6 +1360,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
     display = won.get("display", "")
     by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
+    # Browsers hide what such a box holds, unless it is part of a line.
+    until_found = (attrs.get("hidden") or "").lower() == "until-found" and not reveals
+    until_found &= by_attribute or _SKIPS_CONTENT.fullmatch(display) is not None
     seen = 1.0
     if opacity := re.match(_NUMBER, won.get("opacity", "")):
         seen = float(opacity[0]) / (100 if won["opacity"].endswith("%") else 1)
@@ -1338,6 +1382,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         style.hidden_by = "gone"
     elif seen <= 0 and not dropped and display != "contents":
         style.hidden_by = "faded" if "opacity" in final else "faint"
+    elif until_found and not style.left_out:
+        style.left_out, style.hidden_by = True, "until found"
     elif style.left_out or by_attribute:
         style.hidden_by = "style" if style.left_out else "attribute"
     style.final_text = (style.visibility == "hidden" and "visibility" in final) or (
@@ -1349,6 +1395,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     # A box that floats or has a place of its own is a block after all.
     apart = floated or not positions.isdisjoint(("absolute", "fixed"))
     style.contents = display == "contents"
+    if style.contents and not boxless:
+        return _style(tag, attrs, unitless=unitless, boxless=True)
     style.breaks = not style.contents and (
         apart
         or (_BLOCK_DISPLAY.search(display) is not None and not in_line)
@@ -1487,6 +1535,7 @@ class _FilingHTMLParser(HTMLParser):
             kind: [] for kind in ("final", *_MAY_SHOW)
         }
         self._sheets: list[list[str]] = []
+        self._sheet: list[str] = []  # The latest, which may be in a <template>.
         self._shown: set[str] = set()
         self._doctype = False
         self._doubtful_ranges: list[tuple[int, int]] = []
@@ -1591,6 +1640,10 @@ class _FilingHTMLParser(HTMLParser):
         self._note_frames(tag, attrs)
         # Other rules tell what these show and what ends them. No filing seen has one.
         self._root.doubtful |= tag in ("math", "select", "svg")
+        if tag == "template" and template < 0:
+            # It takes the place of all else that the element around it holds.
+            mode = (attrs.get("shadowrootmode") or "").lower()
+            self._root.doubtful |= mode in ("open", "closed")
         in_table = self._innermost("table") > max(
             unseen, *map(self._innermost, ("caption", *_CELLS))
         )
@@ -1753,12 +1806,8 @@ class _FilingHTMLParser(HTMLParser):
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
         self._open[-1].foreign = foreign
-        if (tag == "a" and any(name == "href" for name, _ in attrs)) or (
-            style.papers is not None and self._open_at["a"]
-        ):
-            self._link_papers |= self._colors_here()[2]
-            if len(self._link_papers) > _MAX_COLORS:
-                self._link_papers = frozenset((_UNREADABLE,))
+        if tag == "a" and any(name == "href" for name, _ in attrs):
+            self._note_link(self._colors_here()[2])
         around = self._open[index - 1].lays_at if index and style.contents else -1
         self._open[-1].lays_at = index if style.lays else around
         if style.cell and lays_at >= 0:
@@ -2063,6 +2112,14 @@ class _FilingHTMLParser(HTMLParser):
         if len(inks) + len(papers) + len(style.veils) > _MAX_COLORS:
             style.doubtful, inks, papers = True, *around
         self._colors.append((index, inks, papers, _alike(inks, papers), outside))
+        if self._open_at["a"]:
+            self._note_link(papers)
+
+    def _note_link(self, papers: frozenset[_Rgb]) -> None:
+        """Note the colors that the text of a link may lie on."""
+        self._link_papers |= papers
+        if len(self._link_papers) > _MAX_COLORS:
+            self._link_papers = frozenset((_UNREADABLE,))
 
     def _shows_text(self) -> bool:
         """Whether text here is visible and has a size."""
@@ -2202,12 +2259,19 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
-        if tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower():
+        inert = self._innermost("template") >= 0  # What it holds changes nothing on the page.
+        if tag == "style":
+            self._sheet = []
+        if not inert and (tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower()):
             self._root.doubtful = True  # Its rules may hide any text.
             if tag == "link":
                 self._shown.update(_MAY_SHOW)
-            self._sheets.append([])
-        if tag == "meta" and (attr_map.get("name") or "").strip().lower() == "color-scheme":
+            self._sheets.append(self._sheet)
+        if (
+            not inert
+            and tag == "meta"
+            and (attr_map.get("name") or "").strip().lower() == "color-scheme"
+        ):
             self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
             self._note_frames(tag, attr_map)
@@ -2409,7 +2473,7 @@ class _FilingHTMLParser(HTMLParser):
                 )
             self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
         if self._open_at["style"]:
-            self._sheets[-1].append(data)
+            self._sheet.append(data)
         if not data.isspace():
             self._reopen()
         self._append_data(data)

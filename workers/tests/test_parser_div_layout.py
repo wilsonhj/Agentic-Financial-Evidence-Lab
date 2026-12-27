@@ -537,6 +537,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("background-clip:text;background:navy;color:white", False),
         ("background:navy;background-clip:border-box;background-clip:text;color:white", True),
         ("background-clip:text!important;background:navy;color:white", True),
+        ("background:navy;background-clip:text;-moz-background-clip:border-box;color:white", True),
+        ("background:navy;background-clip:text;--background-clip:border-box;color:white", True),
         ("background-clip:text;background:navy;background:bogus;color:navy", True),
         ("background:navy;background-clip:text;background-clip:bogus;color:white", True),
         ("background:navy;background-clip:var(--c);color:white", True),
@@ -1067,6 +1069,18 @@ def test_an_element_without_a_box_fades_nothing_inside_it() -> None:
     for style in ("opacity:0", "opacity:0.01"):
         assert _texts(_parse(html.format(style))) == ["Up"]
     assert _texts(_parse(html.format("zoom:0.01"))) == []
+    for style in (
+        *("margin-left:-100px", "height:0;overflow:hidden", "position:absolute;left:-999px"),
+        *("clip-path:inset(100%)", "transform:scale(0)", "width:0;overflow:hidden", "filter:none"),
+        "-webkit-mask-image:none;mask:none;background-clip:text",
+    ):
+        assert _texts(_parse(html.format(style))) == ["Up"]
+    # What is inside it inherits these.
+    for style in (
+        *("text-indent:-1000px", "text-indent:-1000px;margin-left:1000px", "font-size:0"),
+        *("visibility:hidden", "color:white", "-webkit-text-fill-color:white"),
+    ):
+        assert _texts(_parse(html.format(style))) == []
 
 
 @pytest.mark.parametrize(
@@ -1081,6 +1095,21 @@ def test_an_element_without_a_box_fades_nothing_inside_it() -> None:
 def test_the_order_of_display_keywords_does_not_matter(display: str, splits: bool) -> None:
     parsed = _parse(f'<div>Intro <span style="display:{display}">Up</span> on</div>')
     assert _texts(parsed) == (["Intro", "Up", "on"] if splits else ["Intro Up on"])
+
+
+def test_a_color_that_a_browser_ignores_tells_no_text_from_its_background() -> None:
+    html = '<div style="color:white"><div style="color:{}">Up</div></div>'
+    for color in (
+        *("rgb(0 0 0)", "rgb(0,0,0)", "rgb(0%, 0%, 0%)", "rgb(0% 0 0)", "rgba(0,0,0,.9)"),
+        *("rgb(0 0 0 / 90%)", "hsl(0 0% 0%)", "hsl(0deg,0%,0%)", "hsl(0 0 0)", "rgb(+0 1e1 0)"),
+    ):
+        assert _texts(_parse(html.format(color))) == ["Up"]
+    for color in (
+        *("rgb(0deg,0deg,0deg)", "rgb(0%,0,0)", "rgb(0,0,0/90%)", "rgb(0 0 0 .9)", "rgb(0,0)"),
+        *("rgb(0px 0 0)", "hsl(0,0,0)", "hsl(0%,0%,0%)", "hsl(0 0deg 0)", "rgb(0 0, 0)"),
+        *("rgb(0,0,0,)", "rgb(0 0 0 /)", "rgb(0.5.5 0 0)"),
+    ):
+        assert _texts(_parse(html.format(color))) == []
 
 
 def test_many_nested_backgrounds_leave_the_one_behind_a_box_unknown() -> None:
@@ -1370,6 +1399,8 @@ def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
     gray = '<div style="background:#ddd">{}</div><body link="#0000ee"><div>On</div>'
     assert _texts(_parse(gray.format("Up"))) == ["Up", "On"]
     assert _texts(_parse(gray.format('<a href="x">Up</a>'))) == ["Up", "On"]
+    block = '<a href="x"><i style="background:navy"><div>Draft</div></i></a><body link="white">'
+    assert _texts(_parse(f"<div>{block}</div><p>Up</p>")) == ["Up"]
     inside = '<div><a href="x"><b style="background:navy">Draft</b></a><body link="navy"></div>'
     assert _texts(_parse(f"{inside}<p>Up</p>")) == ["Up"]
     navy = '<div style="background:navy"><a href="x">Draft</a><body link="navy"></div>'
@@ -1720,7 +1751,11 @@ def test_a_plain_rule_shows_only_what_an_attribute_hides() -> None:
     sheet = "<style>.b{display:inline-block}</style>"
     for hiding in ("hidden", 'hidden style="color:red"', 'hidden style="display:revert"'):
         assert _texts(_parse(f"{sheet}<p {hiding}>Up</p><div {hiding}>Draft</div>")) == ["Up"]
-    for hiding in ('style="display:none"', 'hidden style="opacity:0"', 'style="opacity:0"'):
+    for hiding in (
+        *('style="display:none"', 'hidden style="opacity:0"', 'style="opacity:0"'),
+        'hidden="until-found"',
+        'hidden="Until-Found" style="display:block"',
+    ):
         assert _texts(_parse(f"{sheet}<p {hiding}>Draft</p><p>Up</p>")) == ["Up"]
     root = f"{sheet}<html hidden><body"
     assert _texts(parse_filing(f"{root}><p>Up</p>".encode())) == ["Up"]
@@ -1728,6 +1763,47 @@ def test_a_plain_rule_shows_only_what_an_attribute_hides() -> None:
     for other in ("@media all{p{margin:0}}", ".display{margin:0}", "p{-x-display:block}"):
         html = f"<style>{other}</style><p hidden>Draft</p><p>Up</p>"
         assert _texts(_parse(html)) == ["Up"]
+
+
+def test_a_display_does_not_show_what_a_browser_hides_until_it_is_found() -> None:
+    html = '<p hidden="until-found" style="{}">Draft</p><div>On</div>'
+    for style in (
+        "display:block",
+        "display:flex",
+        "display:flow-root!important",
+        "display:inline-block",
+    ):
+        assert _texts(_parse(html.format(style))) == ["On"]
+    for style in (
+        *("display:inline", "display:contents", "display:block;content-visibility:visible"),
+        *("display:table", "display:unset"),
+    ):
+        assert _texts(_parse(html.format(style))) == ["Draft", "On"]
+    for rule in ("content-visibility:visible", "display:contents", "display:inline"):
+        sheet = f"<style>p{{{rule}}}</style>"
+        assert _texts(_parse(sheet + html.format(""))) == ["Draft"]
+    other = html.replace("until-found", " until-found")
+    assert _texts(_parse(other.format("display:block"))) == ["Draft", "On"]
+
+
+def test_a_shadow_root_may_hide_the_text_beside_it() -> None:
+    html = '<div><template shadowrootmode="{}"></template>Draft</div><p>Up</p>'
+    for mode in ("open", "closed", "OPEN"):
+        assert _texts(_parse(html.format(mode))) == ["Up"]
+    assert _texts(_parse(html.format("none"))) == ["Draft", "Up"]
+    assert _texts(_parse(f"<template>{html.format('open')}</template><div>On</div>")) == ["On"]
+
+
+def test_a_style_sheet_in_a_template_changes_nothing_outside_it() -> None:
+    for inner in (
+        *("<style>div{color:red}</style>", '<link rel="stylesheet" href="a.css">'),
+        '<meta name="color-scheme" content="dark">',
+        "<style>p{display:block!important}</style>",
+    ):
+        page = f'<template>{inner}</template><p style="display:none">Draft</p><div>Up</div>'
+        assert _texts(_parse(page)) == ["Up"]
+    late = "<template><style>div{color:red}</style></template><style>p{margin:0}</style>"
+    assert _texts(_parse(f"{late}<div>Draft</div><p>Up</p>")) == ["Up"]
 
 
 def test_a_style_sheet_may_show_what_an_element_inherits() -> None:
@@ -2051,6 +2127,14 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         *(("grid-area:1/1", "grid-area:1/1"), ("grid-area:1/1", "grid-row:1;grid-column:1")),
         *(("grid-area:x", "grid-area:y"), ("grid-area:1/1", "grid-area:1/1/2/3")),
         *(("grid-area:1/1", "grid-area:var(--a)"), ("grid-area:2/2", "grid-area:-1/-1")),
+        *(("grid-area:1/1", "grid-area:01/+1"), ("grid-area:1/1", "grid-area:1 var(--x)")),
+        ("grid-area:9999999/1", "grid-area:9999998/1"),
+        *(
+            ("grid-area:1/1", "grid-row:auto/2;grid-column:auto/2"),
+            ("grid-area:autox", "grid-area:y"),
+        ),
+        ("grid-area:1/1", "grid-row-end:2;grid-column-end:2"),
+        ("grid-area:1/1", "grid-row:1;grid-column:2;grid-column-start:1"),
         ("grid-area:1/1;grid-area:1/2", "grid-area:1/2"),
         ("grid-row:1/3;grid-column:1", "grid-row:2;grid-column:1"),
     ):
