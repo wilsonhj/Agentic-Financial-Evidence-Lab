@@ -440,6 +440,11 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:#00000000", True),
         ("color:rgba(0, 0, 0, 0)", True),
         ("color:rgb(0 0 0 / 0%)", True),
+        ("color:#ffffff", True),
+        ("color:White;background-color:#FFF", True),
+        ("color:rgb(255, 255, 255)", True),
+        ("color:white;background-color:#002060", False),
+        ("color:white;color:black", False),
         ("position:absolute;left:-9999px", True),
         ("text-indent:100%;overflow:hidden", True),
         ("position:absolute;left:-72pt", True),
@@ -700,6 +705,20 @@ def test_a_size_that_only_starts_from_the_one_around_it_is_its_own(size: str) ->
 def test_an_old_doctype_is_none(doctype: str, texts: list[str]) -> None:
     html = '<div style="font-size:0"><table><tr><td>Cash</td></tr></table></div>'
     assert _texts(parse_filing(f"<!DOCTYPE {doctype}>{html}".encode())) == texts
+
+
+def test_white_text_shows_on_the_background_around_it() -> None:
+    white = '<div style="color:white">Results</div>'
+    for around in ('div style="background:navy"', 'div bgcolor="#002060"'):
+        assert _texts(_parse(f"<{around}>{white}</div>{white}")) == ["Results"]
+    ended = f'<div><b style="background:navy"><i>x</i></b>{white}</div>'
+    assert "Results" not in _texts(_parse(ended))
+
+
+def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
+    html = '<p style="display:none"><table><tr><td><p>Draft 12</p></td></tr></table></p><p>Up.</p>'
+    assert _texts(parse_filing(html.encode())) == ["Up."]
+    assert "Draft 12" in _texts(parse_filing(f"<!DOCTYPE html>{html}".encode()))
 
 
 def test_a_visible_row_group_shows_in_a_collapsed_table() -> None:

@@ -229,6 +229,10 @@ _MAY_BE_ZERO = re.compile(r"var|-|min|clamp|(?<![.0-9])[.0]++(?![0-9])")
 _QUIRKS = re.compile(
     r"-//(?:ietf//|w3c//dtd (?:html (?:3|experimental|4\.0 (?:transitional|frameset))|w3 html))"
 )
+_WHITE = re.compile(
+    r"white|#f{3,4}|#f{6}|#f{8}|rgba?\( ?(?:255|100%)(?:[ ,]+(?:255|100%)){2} ?(?:[,/].*)?\)"
+)
+_NO_PAINT = re.compile(rf"{_WHITE.pattern}|none|transparent|initial|inherit|unset")
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
@@ -374,6 +378,10 @@ class _Style:
     """A reader may not see it: it may be clipped, moved away or transparent."""
     visibility: str | None = None
     """The CSS visibility that it sets: visible, hidden or collapse."""
+    white: bool = False
+    """Its text is white, which a reader sees only on a background."""
+    painted: bool = False
+    """It has a background that is not white."""
     size: str | None = None
     """Its font size, if it sets one: zero, own, or relative to that around it."""
 
@@ -458,6 +466,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     # An escape, an open string or a bracket around a ";" cannot be read here.
     style.doubtful |= not readable or "\\" in css
     # The last valid declaration of a property counts, but an important one goes first.
+    style.painted = _NO_PAINT.fullmatch((attrs.get("bgcolor") or "none").strip().lower()) is None
     wins: dict[str, tuple[bool, str]] = {}
     if "hidden" in attrs:
         wins["display"] = (False, "none")
@@ -474,6 +483,10 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             continue  # A browser ignores it.
         if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
+        if name == "color":
+            style.white = _WHITE.fullmatch(value) is not None
+        elif name in ("background", "background-color", "background-image"):
+            style.painted |= _NO_PAINT.fullmatch(value) is None
         if name in ("font", "font-size"):
             value, doubtful = _font_size(name, value, unitless)
             name, style.doubtful = "font-size", style.doubtful or doubtful
@@ -556,6 +569,7 @@ class _FilingHTMLParser(HTMLParser):
         self._bounds_at: list[int] = []  # The same without <address>, <div> and <p>.
         self._visibility_at: list[int] = []  # Those that set a visibility.
         self._sized_at: list[int] = []  # Those that set a font size.
+        self._painted_at: list[int] = []  # Those that have a background.
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
         self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide or show text.
         self._invisible_from: int | None = None
@@ -620,7 +634,9 @@ class _FilingHTMLParser(HTMLParser):
     def _open_element(self, tag: str, attrs: Mapping[str, str | None]) -> None:
         # A tag inside a <template> does not end an element outside it.
         unseen = max(map(self._innermost, _UNSEEN_TAGS))
-        if tag in _ENDS_PARAGRAPH and self._innermost("p") > unseen:
+        # By the older rules, a table stays inside the paragraph.
+        ends_paragraph = tag in _ENDS_PARAGRAPH and (tag != "table" or self._doctype)
+        if ends_paragraph and self._innermost("p") > unseen:
             self._close_element("p")
         # Only an item that no other block separates from the new one ends here. A
         # browser would reopen a formatting element in the new item, so one that
@@ -658,6 +674,9 @@ class _FilingHTMLParser(HTMLParser):
                 if (style.visibility or around) == "collapse" or (implied and around == "collapse"):
                     style.left_out = True
             index = len(self._open)
+            if style.painted:
+                self._painted_at.append(index)
+            style.doubtful |= style.white and not self._on_background()
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
                 self._blocks_at.append(index)
@@ -736,6 +755,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._bounds_at,
                 self._visibility_at,
                 self._sized_at,
+                self._painted_at,
                 self._inline_at,
                 self._styled_at,
             ):
@@ -760,6 +780,13 @@ class _FilingHTMLParser(HTMLParser):
             if self._visibility_at
             else "visible"
         )
+
+    def _on_background(self) -> bool:
+        while self._painted_at and self._painted_at[-1] < len(self._open):
+            if self._open[self._painted_at[-1]].style.painted:
+                break
+            self._painted_at.pop()  # That element ended early.
+        return bool(self._painted_at)
 
     def _shows_text(self) -> bool:
         """Whether text here is visible and has a size."""
