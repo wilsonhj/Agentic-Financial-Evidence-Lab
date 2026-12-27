@@ -1056,6 +1056,11 @@ def test_white_text_shows_on_the_background_around_it() -> None:
             "black 5",
             "black 1.2.3px 0",
             "black .px",
+            "black repeat-x space",
+            "black center / cover center",
+            "black left center top",
+            "black 5px left",
+            "fixed black fixed",
         ),
     ):
         assert _texts(_parse(f'<div style="background:{paper}">{white}</div>')) == []
@@ -1067,6 +1072,9 @@ def test_white_text_shows_on_the_background_around_it() -> None:
         *("black none", "none black", "black 0% 0%", "black none repeat scroll 0% 0% / auto"),
         *("black url(a.png) repeat-x", "url(a.png) black"),
         *("rgb(0, 0, 0) no-repeat center top", "#000 left / cover", "none repeat 0 0 black"),
+        *("#123456 center no-repeat", "center black no-repeat", "black repeat space"),
+        *("black left 5px top 5px / cover fixed", "black -5px 0", "black bottom right"),
+        *("no-repeat center / 5px auto black", "black padding-box", "black .5px 1.5em/contain"),
     ):
         assert _texts(_parse(f'<div style="background:{paper}">{white}</div>')) == ["Results"]
     # Browsers give a <mark> black letters on yellow.
@@ -1384,7 +1392,10 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
                 "<div>Up</div><div>On</div></div>",
                 texts,
             )
-            for size, texts in (("1fr", ["Up", "On"]), ("0fr", []), ("99fr", []))
+            for size, texts in (
+                *(("1fr", ["Up", "On"]), ("0fr", []), ("99fr", []), ("3fr", ["Up", "On"])),
+                *(("100%", []), ("auto", []), ("600px", []), ("[a]", [])),
+            )
         ),
         # A box with a size of its own does not shrink around the one inside.
         (
@@ -1401,6 +1412,15 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
 )
 def test_a_tiny_box_in_one_that_clips_is_doubtful(html: str, texts: list[str]) -> None:
     assert _texts(_parse(html)) == texts
+
+
+def test_a_wide_gap_moves_text_out_of_a_box_that_clips() -> None:
+    html = '<div style="display:grid;grid-template-columns:1fr 1fr;{}"><div>Up</div></div>'
+    for gap in ("gap:900px", "column-gap:100%", "grid-gap:1em 600px", "gap:calc(100%)"):
+        assert _texts(_parse(html.format(f"overflow:hidden;{gap}"))) == []
+        assert _texts(_parse(html.format(gap))) == ["Up"]
+    for gap in ("gap:1em", "gap:12pt 20px", "column-gap:normal"):
+        assert _texts(_parse(html.format(f"overflow:hidden;{gap}"))) == ["Up"]
 
 
 def test_a_visibility_with_a_variable_may_show_a_paragraph_in_a_hidden_block() -> None:
@@ -2670,6 +2690,17 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         assert _texts(_parse(line.format(inline))) == ["Net income was\n$50\nmillion.", "On"]
     for block in ("display:block", "display:inline;display:block", "color:navy"):
         assert _texts(_parse(line.format(block))) == ["Net income was", "million.", "On"]
+    # A tag that ends such a block with its own element ends the line too.
+    span = '<span style="display:block">Revenue grew.'
+    for html in (
+        *(f"<b>{span}</b> Costs fell.", f"<i><b>{span}</i> Costs fell.</b>"),
+        *(f"<i>{span}<i></i></i> Costs fell.", f"<b><i>{span}</b></i> Costs fell."),
+    ):
+        assert _texts(_parse(f"<div>{html}</div>")) == ["Revenue grew.", "Costs fell."]
+    joined = f"<div><b>{span.replace('block', 'inline-block')}</b> Costs fell.</div>"
+    assert _texts(_parse(joined)) == ["Revenue grew. Costs fell."]
+    bullet = '<div><b><span style="display:block">•</b> One.</div>'
+    assert _texts(_parse(bullet)) == ["• One."]
     for apart in ("float:left", "position:absolute", "position:fixed"):
         columns = f'<div style="display:inline;{apart}">One</div>' * 2
         assert _texts(_parse(columns)) == ["One", "One"]

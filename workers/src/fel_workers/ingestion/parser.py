@@ -521,13 +521,18 @@ _NO_COLORS = frozenset(("inherit", "unset", "revert", "revert-layer", "none", "t
 _HEX = re.compile("[0-9a-f]{3}|[0-9a-f]{6}")
 _COLOR_IN = re.compile(r"#[0-9a-f]+|(?:rgb|hsl)a?\([^()]*\)|[a-z-]+\(?")
 _IMAGES = re.compile(r"url\(|(?:-webkit-)?(?:repeating-)?(?:linear|radial|conic)-gradient\(")
-# A background without an image, in the usual order. A browser ignores one with two colors.
-_PLACE = r"(?:0|(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:px|pt|em|%))"
-_USUAL_PAPER = re.compile(
-    r"(?!.*color.*color)(?:color(?: |$))?(?:(?:none|'')(?: |$))?"  # The '' is an image.
-    r"(?:(?:no-repeat|repeat(?:-[xy])?)(?: |$))?(?:(?:scroll|fixed|local)(?: |$))?"
-    rf"(?:(?:left|center|right|{_PLACE})(?: (?:top|center|bottom|{_PLACE}))?"
-    rf"(?: ?/ ?(?:cover|contain|(?:auto|{_PLACE})(?: (?:auto|{_PLACE}))?))?(?: |$))?(?:color)?"
+# The parts of a background, each of which it may have once, in any order. A browser ignores
+# one with two colors. The '' is an image.
+_PLACE = r"(?:0|-?(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:px|pt|em|%))"
+_PAPER_PART = re.compile(
+    r"(?:(?P<color>color)|(?P<image>none|'')|(?P<fixed>scroll|fixed|local)"
+    r"|(?P<repeat>repeat-[xy]|(?:no-repeat|repeat|space|round)"
+    r"(?: (?:no-repeat|repeat|space|round))?)"
+    r"|(?P<box>(?:border|padding|content)-box(?: (?:border|padding|content)-box)?)"
+    rf"|(?P<place>(?:(?:left|right) {_PLACE} (?:top|bottom) {_PLACE}"
+    rf"|(?:left|center|right|{_PLACE}) (?:top|center|bottom|{_PLACE})"
+    rf"|(?:top|center|bottom) (?:left|center|right)|left|center|right|top|bottom|{_PLACE})"
+    rf"(?: ?/ ?(?:cover|contain|(?:auto|(?!-){_PLACE})(?: (?:auto|(?!-){_PLACE}))?))?))(?: |$)"
 )
 _PLAIN_PAPER = re.compile(
     rf"none|initial|#(?:[0-9a-f]{{3,4}}|[0-9a-f]{{6}}|[0-9a-f]{{8}})|{'|'.join(_NAMED_COLORS)}"
@@ -888,9 +893,22 @@ def _paper(value: str, veils: set[tuple[_Rgb, float]]) -> set[_Rgb | None]:
             papers.add(None)
         elif found == "currentcolor" or found[-1] == "(":
             papers.add(_UNREADABLE)
-    if not _USUAL_PAPER.fullmatch(rest):
+    if not _is_usual_paper(rest):
         papers.add(None)  # A browser may ignore it.
     return papers or {None}
+
+
+def _is_usual_paper(value: str) -> bool:
+    """Whether a browser surely accepts this background, in which "color" stands for one."""
+    at = 0
+    seen: set[str | None] = set()
+    while at < len(value):
+        part = _PAPER_PART.match(value, at)
+        if part is None or part.lastgroup in seen:
+            return False
+        at = part.end()
+        seen.add(part.lastgroup)
+    return True
 
 
 def _alike(some: Iterable[_Rgb], others: Collection[_Rgb]) -> bool:
@@ -986,10 +1004,19 @@ def _is_tiny(size: str, *, pixels: bool = False) -> bool:
     known = _SIZE.fullmatch(size)
     if "(" in size or known is None:
         return "(" in size
-    if known[2] == "fr":  # A share of the space that is left, next to others of a usual size.
-        return not 0.5 <= float(known[1]) <= 10
+    if known[2] == "fr":
+        return False  # See below.
     unit = _PIXELS.get(known[2], 0) if known[2] or pixels else 16
     return float(known[1]) * unit < 3
+
+
+def _starves(tracks: str) -> bool:
+    """Whether a track of a grid may get too small a share of the space that others leave."""
+    for sizes in (axis.split() for axis in tracks.split("/")):
+        shares = [float(size[:-2]) for size in sizes if re.fullmatch(rf"{_NUMBER}fr", size)]
+        if shares and (len(shares) < len(sizes) or min(shares) < 0.05 * max(sum(shares), 1)):
+            return True
+    return False
 
 
 def _escaped(found: re.Match[str]) -> str:
@@ -1402,6 +1429,9 @@ def _style(
         if name in _BOX:
             pixels = unitless and name != "line-height"
             tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
+        tiny = tiny or (name.startswith("grid") and name in _BOX and _starves(value))
+        if name.endswith("gap"):  # A wide one moves what comes after it out of the box.
+            tiny = tiny or "(" in value or any(_offset(gap, False) > 50 for gap in value.split())
         flat = flat or (name == "aspect-ratio" and value != "auto")
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
@@ -1591,6 +1621,7 @@ class _FilingHTMLParser(HTMLParser):
         self._heading_start: int | None = None
         self._heading_ends: list[int] = []  # Where the blocks in it with text end.
         self._block_ended = False  # Whether the last tag ended one that is not inline.
+        self._line_ended = False  # Whether it ended an inline tag that a style makes a block.
         self._heading_level = 0
         self._block_start: int | None = None
         # The open run of text outside tables, and whether it holds a letter.
@@ -2168,6 +2199,8 @@ class _FilingHTMLParser(HTMLParser):
             index -= 1
         unclosed: list[_OpenElement] = []
         while len(self._open) > index:
+            if self._open[-1].tag not in _ENDS_PARAGRAPH:
+                self._line_ended |= self._breaks(len(self._open) - 1)
             element = self._open.pop()
             self._open_at[element.tag].pop()
             for indexes in (
@@ -2472,8 +2505,11 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _BLOCK_TAGS:
             self._newline()
         self._block_ended = False
+        self._line_ended = False
         opened = len(self._open_at[tag])
         self._open_element(tag, attr_map)
+        if self._line_ended:
+            self._end_run(before)
         if tag in _TEXT_TAGS and len(self._open_at[tag]) > opened:
             after = self._offset() + len(self.get_starttag_text() or "")
             end = _TEXT_ENDS[tag].search(self._source, after)
@@ -2597,8 +2633,9 @@ class _FilingHTMLParser(HTMLParser):
         index = self._innermost(tag)
         inline = self._continues_line(index, tag)
         breaks = index >= 0 and tag not in _ENDS_PARAGRAPH and self._breaks(index)
-        self._block_ended = False
+        self._block_ended = self._line_ended = False
         self._close_element(tag)
+        breaks = breaks or self._line_ended
         if breaks or (tag in _ENDS_PARAGRAPH and (self._block_ended or not inline)):
             self._end_run(self._pos)
         if tag == "template":  # It ends the table and the heading left open in it.
