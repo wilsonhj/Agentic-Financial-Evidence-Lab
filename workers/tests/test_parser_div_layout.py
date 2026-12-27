@@ -1610,6 +1610,12 @@ def test_an_element_that_ends_at_once_looks_for_no_end_tag(monkeypatch: pytest.M
     assert searches == []
 
 
+def test_a_link_does_not_add_the_style_sheet_before_it_again() -> None:
+    parser = parser_module._FilingHTMLParser()
+    parser.feed("<style>p{color:red}</style>" + '<link rel="stylesheet"><a rel="stylesheet">' * 50)
+    assert parser._sheets == [["p{color:red}"]]
+
+
 def test_many_shadow_roots_do_not_clear_the_same_places_again() -> None:
     # Going through all places for each root would take minutes.
     places = "".join(f'<slot name="{place}"></slot>' for place in range(40_000))

@@ -2684,7 +2684,8 @@ class _FilingHTMLParser(HTMLParser):
             self._root.doubtful = True  # Its rules may hide any text.
             if tag == "link":
                 self._shown.update(_MAY_SHOW)
-            self._sheets.append(self._sheet)
+            elif tag == "style":
+                self._sheets.append(self._sheet)
         if (
             not inert
             and tag == "meta"
