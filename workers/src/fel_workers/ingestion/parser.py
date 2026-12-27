@@ -458,6 +458,16 @@ _SIDEWAYS = {
     **dict.fromkeys(("inset-inline", "inset-inline-start"), "inset"),
     "inset-inline-end": "right",
 }
+_SURE_LENGTH = rf"(?:0|{_NUMBER}(?:p[txc]|in|cm|mm|q|r?em|ex|ch|%))"
+# The values that a browser surely takes, so that they replace an earlier one.
+_SURE_MOVES = {
+    "transform": re.compile(
+        r"none|initial|unset|revert"
+        rf"|translate(?:[xy]\( ?{_SURE_LENGTH}|\( ?{_SURE_LENGTH}(?: ?, ?{_SURE_LENGTH})?) ?\)"
+    ),
+    "translate": re.compile(rf"none|initial|unset|revert|{_SURE_LENGTH}(?: {_SURE_LENGTH})?"),
+    "text-indent": re.compile(rf"initial|{_SURE_LENGTH}"),
+}
 _BESIDE = re.compile(
     r"left|right|inset(?:-inline(?:-start|-end)?)?"
     r"|margin(?:-left|-right|-inline(?:-start|-end)?)?|-webkit-margin-(?:start|end)"
@@ -1186,32 +1196,41 @@ def _thickest(name: str, value: str) -> float:
     return _farthest(value, False)
 
 
-def _aside(name: str, value: str, unitless: bool) -> dict[str, float]:
+def _aside(name: str, value: str, unitless: bool) -> dict[str, float | None]:
     """About how many pixels a declaration moves an element over what is beside it.
 
-    It holds each side that the declaration sets, and nothing if a browser ignores it.
+    It holds each side that the declaration sets, None for one that it sets to auto, and
+    nothing if a browser ignores it.
     """
     margin = "margin" in name
     sides = _WORD.findall(value) or [value]
-    if name in ("margin", "inset"):
+    most = 4 if name in ("margin", "inset") else 2 if name.endswith("inline") else 1
+    for part in sides:
+        size = _SIZE.fullmatch(part)
+        if len(sides) > most or not (
+            "(" in part
+            or part == "auto"
+            or (len(sides) == 1 and part in ("initial", *_INHERITS))
+            or (size and (size[2] in _PIXELS and (size[2] or unitless or not float(size[1]))))
+        ):
+            return {}
+    if most == 4:
         right = sides[1] if len(sides) > 1 else sides[0]
         parts = {"left": sides[3] if len(sides) > 3 else right, "right": right}
-    elif name.endswith("inline"):
+    elif most == 2:
         parts = {"left": sides[0], "right": sides[-1]}
     else:
         parts = {"left" if name.endswith(("left", "start")) else "right": value}
-    moves = {}
+    moves: dict[str, float | None] = {}
     for side, part in parts.items():
-        size = _SIZE.fullmatch(part)
-        if "(" in part:
-            move = 1e6 if not margin or "-" in part or _UNTOLD.search(part) else 0
-        elif size and (size[2] in _PIXELS and (size[2] or unitless) or not float(size[1])):
-            move = _offset(part, unitless)
-            move = max(-move, 0) if margin else abs(move)
-        elif part in ("auto", "initial", *_INHERITS):
-            move = 0
-        else:
-            return {}
+        if not margin and part in ("auto", "initial", "unset", "revert", "revert-layer"):
+            moves[side] = None
+            continue
+        move = _offset(part, unitless)
+        move = max(-move, 0) if margin else abs(move)
+        told = "(" not in part or (margin and "-" not in part and not _UNTOLD.search(part))
+        if not told or part == "inherit":
+            move = 1e6
         moves[f"margin-{side}" if margin else side] = move
     return moves
 
@@ -1426,7 +1445,8 @@ def _style(
     painted_over = tag in _MEDIA_TAGS
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
     strays: dict[str, float] = {}
-    beside: dict[str, tuple[bool, float]] = {}  # The same to one side, by what sets it.
+    # The same to one side, by what sets it.
+    beside: dict[str, tuple[bool, float | None]] = {}
     for declaration in declarations:
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
@@ -1461,8 +1481,11 @@ def _style(
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, both))
         if _BESIDE.fullmatch(name):
             for side, far in _aside(name, value, unitless).items():
-                if mark or not beside.get(side, (False, 0))[0]:
-                    beside[side] = bool(mark), far
+                kept, earlier = beside.get(side, (False, None))
+                if mark or not kept:
+                    # A browser may ignore a function after all.
+                    more = far is not None and "(" in value
+                    beside[side] = bool(mark), max(far or 0, earlier or 0) if more else far
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1475,8 +1498,12 @@ def _style(
             style.doubtful |= left == "inherit" and edge != "text-indent"  # As above.
             offset = _offset(left, unitless and edge not in ("transform", "translate"))
             offsets[edge] = min(offsets.get(edge, math.inf), offset if edge != "right" else -offset)
-            if edge in ("transform", "translate") or (edge == "text-indent" and offset < 0):
-                beside[edge] = False, max(beside.get(edge, (False, 0))[1], abs(offset))
+            if edge in _SURE_MOVES:
+                kept, earlier = beside.get(edge, (False, None))
+                far = max(-offset, 0) if edge == "text-indent" else abs(offset)
+                if mark or not kept:
+                    valid = _SURE_MOVES[edge].fullmatch(value) is not None
+                    beside[edge] = bool(mark), far if valid else max(far, earlier or 0)
         if rise := _UPWARD.get(name, ""):
             up = value.split(" ")[0]
             style.doubtful |= up == "inherit"
@@ -1832,19 +1859,21 @@ def _style(
     # The background of a word lies behind that word only.
     filled = (style.papers or {None}) != {None} and (box or widened or style.floats)
     style.paints = not style.contents and (filled or painted_over or casts)
-    # As above, a position from a variable does not count.
-    if positions.isdisjoint(("relative", "inherit", "sticky", "-webkit-sticky")):
-        beside.pop("left", None)
-        beside.pop("right", None)
+    # As above, a position from a variable does not count, unless another may.
+    from_left, from_right = (beside.pop(side, (False, None))[1] for side in ("left", "right"))
+    if place == "relative":  # Then the left one goes first.
+        shifted = from_left if from_left is not None else from_right or 0
+    elif place.endswith(("inherit", "sticky")) or (
+        place == "?" and not positions.isdisjoint(("relative", "sticky", "-webkit-sticky"))
+    ):
+        shifted = max(from_left or 0, from_right or 0)
+    else:
+        shifted = 0
     # A part of a line that is no box of its own ignores the others.
-    style.beside_as_box = max((move for _, move in beside.values()), default=0)
+    moves = {"left": shifted, **{name: move or 0 for name, (_, move) in beside.items()}}
+    style.beside_as_box = max(moves.values())
     style.beside = max(
-        (
-            move
-            for name, (_, move) in beside.items()
-            if style.box or name.endswith(("left", "right"))
-        ),
-        default=0,
+        move for name, move in moves.items() if style.box or name.endswith(("left", "right"))
     )
     style.floats |= widened and not box  # Its background lies over the lines around it.
     if style.contents:  # Only a zoom reaches what is inside an element without a box.
@@ -2239,9 +2268,7 @@ class _FilingHTMLParser(HTMLParser):
         boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
         # The style may be used again elsewhere, so that what holds only here stays out of it.
         outside = self._open[around] if around >= 0 else None
-        unboxed = style.unboxed or (
-            outside is not None and (outside.unboxed or outside.tag in _MUTE_TAGS)
-        )
+        unboxed = self._is_unboxed(style, outside)
         crowded = False
         if style.inks is not None or style.papers is not None or boxed_in:
             crowded = self._set_colors(index, style)
@@ -2348,6 +2375,12 @@ class _FilingHTMLParser(HTMLParser):
         if tag == "annotation-xml":
             encoding = dict(attrs).get("encoding") or ""
             self._open[-1].holds_html = encoding.lower() in ("text/html", "application/xhtml+xml")
+
+    def _is_unboxed(self, style: _Style, outside: _OpenElement | None) -> bool:
+        """Whether an element with this style has no box inside this other one."""
+        return style.unboxed or (
+            outside is not None and (outside.unboxed or outside.tag in _MUTE_TAGS)
+        )
 
     def _set_change(self, index: int, style: _Style) -> bool:
         """Note how small, faint and far off an element makes its text.
@@ -2522,8 +2555,9 @@ class _FilingHTMLParser(HTMLParser):
             ended.append(self._inline_at.pop())
         for i in ended:  # While what is around each of them can still be told.
             self._note_placed(i, self._open[i])
-        colored = changed = False
+        colored = changed = shown = False
         for i in ended:
+            shown = shown or self._open[i].style.unboxed
             changed = changed or self._open[i].style.changes()
             colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
             self._record_hidden(self._open[i])
@@ -2550,6 +2584,13 @@ class _FilingHTMLParser(HTMLParser):
             if element.tag and self._set_change(i, element.style) != element.changed:
                 self._record_hidden(element)
                 element.start, element.changed = self._pos, not element.changed
+        if shown and len(self._open) - index > _MAX_UNCLOSED:
+            self._root.doubtful = True
+        elif shown:  # The blocks that stay open are no longer inside what had no box.
+            for i in range(index + 1, len(self._open)):
+                around, element = self._around(i), self._open[i]
+                outside = self._open[around] if around >= 0 else None
+                element.unboxed = self._is_unboxed(element.style, outside)
         self._track_visibility()
 
     def _close_from(self, index: int, *, implied: bool = False) -> None:

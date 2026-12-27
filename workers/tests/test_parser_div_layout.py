@@ -442,6 +442,20 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         *((f"display:inline-block;{near}:40px", ""), ("display:inline-block;translate:40px", "")),
         ("display:inline-block;transform:translateX(40px)", ""),
         ("", "display:inline-block;text-indent:-60px"),
+        # What a browser ignores changes nothing.
+        *((f"{near}:40px;inset:{bad}", "") for bad in ("0 0 0 0 0", "0 0 x 0", "0 initial")),
+        *((f"{near}:40px;left:0x", ""), ("margin:0 -60px;margin-inline:0 0 0", "")),
+        ("margin-right:-60px;margin-right:calc(x)", ""),
+        *(
+            (f"display:inline-block;{moved}", "")
+            for moved in (
+                "transform:translateX(40px);transform:translate(0,0,0)",
+                *("translate:40px;translate:0 0 0 0", "translate:40px;translate:x"),
+                *("translate:40px!important;translate:0", "text-indent:-60px;text-indent:x"),
+            )
+        ),
+        *((f"{near}:auto;right:40px", ""), (f"{near}:initial;right:40px", "")),
+        *((f"{near}:40px;position:bogus", ""), (f"{near}:40px;position:var(--p)", "")),
     ):
         texts = " ".join(_texts(_parse(line.format(first, second))))
         assert "10 20" not in texts and "Costs were" in texts, (first, second)
@@ -449,10 +463,35 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         *("left:40px", "position:static;left:40px", "transform:translateX(40px)"),
         *("margin-left:40px", "margin:0 40px", f"{near}:3px", f"{near}:40px;left:0"),
         *("position:relative;top:-6px", "position:relative;left:bogus", "margin-left:-9x"),
-        *("display:inline-block;text-indent:40px", "margin:-1px"),
+        *("display:inline-block;text-indent:40px", "margin:-1px", f"{near}:3px;right:3px"),
+        *(
+            "margin:0 -60px;margin:auto",
+            f"{near}:40px;inset:auto",
+            "margin-right:-9px;margin:0 0 0",
+        ),
+        # The last valid one counts, unless one before it is important.
+        *(
+            f"display:inline-block;{moved}"
+            for moved in (
+                *("transform:translateX(40px);transform:none", "translate:40px;translate:0 0"),
+                "transform:translateX(40px);-webkit-transform:translate(0, 2px)",
+                "transform:none!important;transform:translateX(40px)",
+                *("translate:40px;translate:none", "text-indent:-60px;text-indent:0"),
+                "text-indent:0!important;text-indent:-60px",
+            )
+        ),
+        *(f"{near}:40px;position:static", f"position:static!important;{near}:40px"),
+        *(f"{near}:0;right:40px", f"{near}:40px;left:unset"),
         "position:var(--position);left:40px",  # Some filings lay out every page this way.
     ):
         assert _texts(_parse(line.format(style, ""))) == ["Costs were 10 20 in all."], style
+    inherited = (
+        '<div style="margin-right:-80px">Costs were <i style="margin-right:inherit">10</i> 20'
+    )
+    assert "10 20" not in " ".join(_texts(_parse(inherited)))
+    # The inner block stays open, and is no longer inside the hidden element.
+    ended = "<div><b hidden>Draft<div></b>Costs were &#x200f;10 20 in all.</div></div>"
+    assert _texts(_parse(ended)) == []
     # A sign in the text reaches to the end of its block, and one that is not shown nowhere.
     signs = ("&#x202e;", "&#x202b;", "&#x2067;", "&#x200f;", "&#x61c;", "&#x5d0;", "&#x661;")
     for sign in signs:
@@ -3164,6 +3203,8 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         *(f"<i>{span}<i></i></i> Costs fell.", f"<b><i>{span}</b></i> Costs fell."),
     ):
         assert _texts(_parse(f"<div>{html}</div>")) == ["Revenue grew.", "Costs fell."]
+    blocks = '<span style="display:block">Up</span><span style="display:block">On</span>'
+    assert _texts(_parse(f"<div><b hidden>Draft<div></b>{blocks}</div></div>")) == ["Up", "On"]
     dashes = '<div>Tax <b>—</b> <b>—</b><span style="display:block">Costs fell.</span></div>'
     assert _texts(_parse(dashes)) == ["Tax — —", "Costs fell."]
     joined = f"<div><b>{span.replace('block', 'inline-block')}</b> Costs fell.</div>"
