@@ -76,6 +76,11 @@ def test_a_paragraph_keeps_its_single_span_whatever_it_contains() -> None:
     assert _texts(parsed) == ["a", "b\nc\nd", "e"]
 
 
+@pytest.mark.parametrize("block", ["<div>Up</div>", "<ul><li>Up</ul>"])
+def test_a_paragraph_that_ends_with_a_block_stays_when_another_follows(block: str) -> None:
+    assert _texts(_parse(f"<p>Sales{block}</p><p>Costs</p>")) == ["Sales\nUp", "Costs"]
+
+
 def test_an_unclosed_paragraph_does_not_hide_the_text_after_it() -> None:
     parsed = _parse("<p>one<div>two</div><div>three</div>")
     assert _texts(parsed) == ["one", "two", "three"]
@@ -496,6 +501,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("font-size:0;font-size:12pts!important", True),
         ("font:oblique 0deg 12pt Arial", False),
         ("display:none;display:-ms-flexbox", True),
+        ("display:none;display:table-bogus", True),
+        ("display:none;display:ruby-bogus", True),
         ("display:none;display:inline list-item", False),
         ("display:none;display:block\u00a0", True),
         ("display:none\u00a0", False),
