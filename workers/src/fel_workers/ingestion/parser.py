@@ -820,6 +820,7 @@ class _OpenElement:
         False  # It is an item of a flex or a grid box here, and hidden until it is found.
     )
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
+    around: int = -1  # If it ended early, where to look for the element around it.
     cells: set[str] | None = None  # The places in it that are taken.
 
 
@@ -1862,7 +1863,8 @@ class _FilingHTMLParser(HTMLParser):
         self._changed: list[
             tuple[int, float, float, float, float, float, float, bool, float, bool, float]
         ] = []
-        self._covers: list[tuple[int, int]] = []
+        # Where the last of the boxes that may cover text starts, and where the first ends.
+        self._covers: tuple[int, int] | None = None
         self._pulled = False  # Whether what follows may lie over what is above it.
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
         self._form: int | None = None
@@ -1879,9 +1881,6 @@ class _FilingHTMLParser(HTMLParser):
             kind: [] for kind in ("final", *_MAY_SHOW)
         }
         self._sheets: list[list[str]] = []
-        self._known_attrs: dict[
-            frozenset[tuple[str, str | None]], frozenset[tuple[str, str | None]]
-        ] = {}
         self._source = ""
         self._lines: list[int] = []  # Where each line of it starts.
         self._text_end = -1  # Where a browser ends the tag that makes tags mere text.
@@ -1946,10 +1945,21 @@ class _FilingHTMLParser(HTMLParser):
             return False
         return not self._breaks(index)
 
+    def _around(self, index: int) -> int:
+        """Where the element around this one is, past those that ended early, or -1."""
+        passed, at = [], index - 1
+        while at >= 0 and not self._open[at].tag:
+            passed.append(at)
+            at = self._open[at].around
+        for each in passed:  # They never open again, so that the next search is short.
+            self._open[each].around = at
+        return at
+
     def _breaks(self, index: int) -> bool:
         """Whether a style makes this open element a block that ends the passage."""
         style = self._open[index].style
-        spread = index > 0 and self._open[index - 1].style.spreads and not style.contents
+        around = self._around(index)
+        spread = around >= 0 and self._open[around].style.spreads and not style.contents
         if self._open[index].unboxed or not (style.breaks or spread):
             return False
         # Filers set the marker of a list item next to its text this way.
@@ -2138,7 +2148,10 @@ class _FilingHTMLParser(HTMLParser):
         marker = max(map(self._innermost, _MARKERS))
         kept: list[_OpenElement] = []
         alike: defaultdict[object, int] = defaultdict(int)
+        known: dict[object, frozenset[tuple[str, str | None]]] = {}
         for element in elements:
+            # Equal ones become the same, so that to compare them next time takes no time.
+            element.attrs = known.setdefault(element.attrs, element.attrs)
             alike[element.tag, element.attrs] += 1
             if alike[element.tag, element.attrs] <= 3:
                 kept.append(element)
@@ -2161,14 +2174,12 @@ class _FilingHTMLParser(HTMLParser):
         before: _OpenElement | None = None,
     ) -> None:
         """Open an element, or open it again as it was before."""
-        if before is None and tag in _FORMATTING_TAGS:
-            # Equal ones become the same, so that to compare them takes no time.
-            attrs = self._known_attrs.setdefault(attrs, attrs)
         index, foreign = len(self._open), self._in_drawing()
-        lays_at = self._open[index - 1].lays_at if index and not style.contents else -1
+        around = self._around(index)
+        lays_at = self._open[around].lays_at if around >= 0 and not style.contents else -1
         boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
         # The style may be used again elsewhere, so that what holds only here stays out of it.
-        outside = self._open[index - 1] if index else None
+        outside = self._open[around] if around >= 0 else None
         unboxed = style.unboxed or (
             outside is not None and (outside.unboxed or outside.tag in _MUTE_TAGS)
         )
@@ -2216,7 +2227,7 @@ class _FilingHTMLParser(HTMLParser):
         elif attrs:
             self._open[-1].slot = dict(attrs).get("slot") or ""
             self._open[-1].links = tag == "a" and any(name == "href" for name, _ in attrs)
-        parent = self._open[index - 1]  # Or itself, if there is none.
+        parent = self._open[around]  # Or itself, if there is none.
         self._open[-1].unshown = (parent.unshown and not parent.shadow) or (
             style.left_out
             or style.unseen
@@ -2232,7 +2243,7 @@ class _FilingHTMLParser(HTMLParser):
         )
         if self._open[-1].links:
             self._note_link(self._colors_here()[2])
-        outer = self._open[index - 1].lays_at if index and style.contents else -1
+        outer = self._open[around].lays_at if around >= 0 and style.contents else -1
         self._open[-1].lays_at = index if style.lays else outer
         in_grid = lays_at >= 0 and self._open[lays_at].style.grid
         # The track that a grid adds for one element may be where another ends up.
@@ -2246,7 +2257,7 @@ class _FilingHTMLParser(HTMLParser):
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
         # In a line, one with a place of its own may stand before what comes first.
-        self._open[-1].boxed |= in_grid and style.placed and not self._open[index - 1].style.spreads
+        self._open[-1].boxed |= in_grid and style.placed and not parent.style.spreads
         # How a box that copies the one around it orders what it holds is not looked into.
         self._open[-1].boxed |= (lays_at >= 0 and style.ordered) or (
             style.copies and parent.style.lays
@@ -2345,7 +2356,8 @@ class _FilingHTMLParser(HTMLParser):
         """Note whether the <template> just opened shows in place of what is beside it."""
         if (attrs.get("shadowrootmode") or "").lower() not in ("open", "closed"):
             return
-        host = self._open[-2] if len(self._open) > 1 else None
+        host_at = self._around(len(self._open) - 1)
+        host = self._open[host_at] if host_at >= 0 else None
         if host is None or host.tag == "html":
             self._root.doubtful = True  # A <body> without a tag may be around it.
             return
@@ -2451,7 +2463,7 @@ class _FilingHTMLParser(HTMLParser):
             self._note_placed(i, self._open[i])
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
-            self._open[i] = _OpenElement("", self._pos, _Style())
+            self._open[i] = _OpenElement("", self._pos, _Style(), around=i - 1)
         inside = []
         while colored and self._colors and self._colors[-1][0] >= index:
             inside.append(self._colors.pop()[0])
@@ -2520,13 +2532,15 @@ class _FilingHTMLParser(HTMLParser):
 
     def _note_placed(self, index: int, element: _OpenElement) -> None:
         """Note what ends here for the shadow root of the element around it."""
-        if element.slot and index:
-            self._open[index - 1].placed.append((element.start, self._pos, element.slot))
+        around = self._around(index) if element.slot else -1
+        if around >= 0:
+            self._open[around].placed.append((element.start, self._pos, element.slot))
 
     def _record_hidden(self, element: _OpenElement) -> None:
         style = element.style
         if element.covers:
-            self._covers.append((element.start, self._pos))
+            start, end = self._covers or (0, self._pos)
+            self._covers = max(start, element.start), min(end, self._pos)
         if element.rooted is not None:
             # What has no place in the <template> does not show.
             at = element.start
@@ -2573,7 +2587,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def _set_colors(self, index: int, style: _Style) -> None:
         _, ink_around, paper_around, _, outside = self._colors_here()
-        laid_out = index > 0 and not style.contents and self._open[index - 1].lays_at >= 0
+        at = self._around(index)
+        laid_out = at >= 0 and not style.contents and self._open[at].lays_at >= 0
         if style.box or laid_out:
             paper_around, outside = paper_around | outside, frozenset()
         elif style.papers is not None:
@@ -2655,7 +2670,7 @@ class _FilingHTMLParser(HTMLParser):
             # What a box covers cannot be told without a layout, but it is outside the box.
             # Some filings hold all their text in one.
             text = self.canonical_text
-            start, end = max(a for a, _ in self._covers), min(b for _, b in self._covers)
+            start, end = self._covers
             self._root.doubtful |= bool(text[:start].strip() or text[end:].strip())
         if self._root.doubtful:
             self._doubtful_ranges = [(0, self._pos)]
@@ -2998,7 +3013,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def _note_turn(self) -> None:
         """Doubt the block here, as a sign in its text turns around what follows in it."""
-        if self._open and (self._open[-1].unboxed or self._open[-1].tag in _MUTE_TAGS):
+        here = self._around(len(self._open))
+        if here >= 0 and (self._open[here].unboxed or self._open[here].tag in _MUTE_TAGS):
             return
         block = self._open[self._blocks_at[-1]] if self._blocks_at else None
         if block is None or not block.style.alone:

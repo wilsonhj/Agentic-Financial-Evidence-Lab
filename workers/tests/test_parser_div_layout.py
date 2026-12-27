@@ -413,6 +413,17 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         '<b style="grid-row:1;grid-column:2">10</b><b style="grid-row:1;grid-column:1">20 x</b>'
     )
     assert _texts(_parse(wrapped.format(f"Costs {placed}"))) == ["Costs"]
+    # An element that ends early inside a box does not come between it and its items.
+    item, place = '<i style="{}">10 net</i><i style="{}">20 tax</i></div>', "grid-row:1;grid-column"
+    for box, first, second, texts in (
+        ("inline-flex", "order:1", "", ["20 tax"]),
+        ("inline-grid", f"{place}:2", f"{place}:1", []),
+        ("flex", "", "", ["10 net", "20 tax"]),
+        ("inline-flex", "", "", ["10 net 20 tax"]),
+    ):
+        for ended in ("<span></b>", "<span><u><span><span></b></u>"):
+            html = f'<b><div style="display:{box}">{ended}{item.format(first, second)}'
+            assert _texts(_parse(html)) == texts, (box, ended)
     for style in ("order:1", "flex-direction:row-reverse", "flex-flow:wrap-reverse"):
         assert _texts(_parse(f'<div style="{style}">Up</div>')) == ["Up"], style
     copied = '<b style="display:inherit"><i style="order:1">10</i><i>20</i></b>'
@@ -1920,6 +1931,38 @@ def test_elements_that_open_again_together_add_one_range() -> None:
     parser.feed(f"<div>{left_open}</div>" + "<div>x</div>" * 50)
     parser.close()
     assert 0 < len(parser._styled_ranges["attribute"]) <= 51
+
+
+def test_boxes_over_text_that_open_again_take_no_memory() -> None:
+    box = "position:absolute;background:red"
+    left_open = "".join(f'<b class=c{number} style="{box}">' for number in range(100))
+    parser = parser_module._FilingHTMLParser()
+    parser.feed(f"<div>{left_open}</div>")
+    tracemalloc.start()
+    try:
+        parser.feed("<div>x</div>" * 200)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 500_000  # A range for each of them takes more than a million.
+    # What lies outside any one of the boxes may be covered by it.
+    blocks = "<div>One</div><div>Two</div>"
+    cover = f'<div style="{box}">{{}}</div>'
+    assert _texts(_parse(cover.format(blocks))) == ["One", "Two"]
+    assert _texts(_parse(cover.format("One") + cover.format("Two"))) == []
+
+
+def test_links_that_ended_take_no_memory() -> None:
+    links = "".join(f"<a id=l{number}>x</a>" for number in range(20_000))
+    parser = parser_module._FilingHTMLParser()
+    parser.feed("<div>")
+    tracemalloc.start()
+    try:
+        parser.feed(links)
+        kept = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+    assert kept < 1_000_000
 
 
 def test_a_body_in_a_template_does_not_hide_the_filing() -> None:
