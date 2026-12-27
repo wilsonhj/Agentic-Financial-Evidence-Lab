@@ -347,9 +347,6 @@ def test_a_visible_row_in_a_collapsed_table_stays_hidden() -> None:
     for table in (row, f"<tbody>{row}</tbody>"):
         html = f'<table style="visibility:collapse">{table}</table><p>Seen.</p>'
         assert _texts(_parse(html)) == ["Seen."]
-    shown = f'<tbody style="visibility:visible">{row}</tbody>'
-    html = f'<table style="visibility:collapse">{shown}</table>'
-    assert _texts(_parse(html)) == ["Draft"]
 
 
 @pytest.mark.parametrize(
@@ -398,6 +395,10 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("border-top:0;margin:0 0 0 24pt;min-width:0", False),
         ("-sec-ix-hidden:F_a--b", False),
         ("mso-hide:all", False),
+        ("width:1000px", False),
+        ("margin-left:108pt;text-indent:-108pt", False),
+        ("margin-left:-0.36%", False),
+        ("position:relative;top:-9pt;overflow:hidden", False),
         ("opacity:0", True),
         ("opacity:.0%", True),
         ("opacity:calc(1 - 1)", True),
@@ -411,6 +412,18 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:rgba(0, 0, 0, 0)", True),
         ("position:absolute;left:-9999px", True),
         ("text-indent:100%;overflow:hidden", True),
+        ("position:absolute;left:-72pt", True),
+        ("position:absolute;right:100%", True),
+        ("position:absolute;top:-99em", True),
+        ("margin:-99in 0 0", True),
+        ("-sec-x:(;visibility:visible;)", True),
+        ("margin-left:-9999px", True),
+        ("height:12pt;line-height:12pt;overflow:hidden", True),
+        ("white-space:nowrap;overflow-x:clip;width:70pt", True),
+        ("visibility:var(--x,hidden)", True),
+        ("visibility:visible !oops", True),
+        ("font-family:'a\nb;display:none", True),
+        ("visibility:collapse", True),
         ("z-index:-1", True),
         # So does a property that the parser does not know.
         ("clip-path:inset(100%)", True),
@@ -474,6 +487,15 @@ def test_a_heading_ends_the_unclosed_heading_before_it() -> None:
     assert _texts(parsed) == ["Seen."]
 
 
+def test_an_element_can_reset_its_visibility_unless_a_parent_is_collapsed() -> None:
+    child = '<i style="visibility:{}">Net</i>'
+    hidden = '<p style="visibility:hidden">x' + child + "</p>"
+    assert _texts(_parse(hidden.format("initial"))) == ["Net"]
+    assert _texts(_parse(hidden.format("inherit"))) == []
+    row = '<div style="display:table-row;visibility:collapse">' + child + "</div>"
+    assert _texts(_parse(row.format("visible"))) == []
+
+
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
     html = '<p hidden style="display:block">Draft.</p><p>Seen.</p>'
     assert _texts(_parse(html)) == ["Seen."]
@@ -492,6 +514,8 @@ def test_a_hidden_figure_that_fills_its_row_is_not_offered_as_prose() -> None:
     anchor = str(uuid.uuid5(uuid.UUID(parsed.tables[0].id), "row|0"))
     assert [(span.id, span.text) for span in parsed.spans] == [(anchor, "777")]
     assert parsed.facts[0].span_id == anchor
+    nil = row.replace("contextRef", 'xsi:nil="true" contextRef')
+    assert _texts(_parse(_IX_HEADER + f"<table>{nil}</table>")) == []
 
 
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("sec_excerpt_*.html")), ids=lambda p: p.stem)

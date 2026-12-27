@@ -107,7 +107,7 @@ _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong 
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 # Neither can hide anything itself, and a "/*" inside a string opens no comment.
-_CSS_STRING_OR_COMMENT = re.compile(r"""'[^']*'|"[^"]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
+_CSS_STRING_OR_COMMENT = re.compile(r"""'[^'\n]*'|"[^"\n]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
 # The style properties that hide no text, unless _MAY_HIDE says so about the value.
 # Any other property hides: a list of all the ways to hide text would never be complete.
 _PLAIN_PROPERTY = re.compile(
@@ -120,6 +120,7 @@ _PLAIN_PROPERTY = re.compile(
     r"|color|display|visibility|white-space|vertical-align|direction|unicode-bidi|hyphens"
     r"|box-sizing|table-layout|caption-side|empty-cells|tab-size|gap|orphans|widows|cursor"
 )
+_SIDES = ("top", "right", "bottom", "left")
 _ZERO = r"(?:^|.* )[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?"
 _SHOWN_COLOR = (  # Four or eight digits include an opacity.
     r"#(?![0-9a-f]{4}$|[0-9a-f]{8}$)[a-z0-9]+|rgb\([0-9]+ ?, ?[0-9]+ ?, ?[0-9]+\)"
@@ -133,10 +134,21 @@ _MAY_HIDE = {
     "opacity": re.compile(rf"{_ZERO}|.*[(-].*"),
     "color": re.compile(rf"(?!(?:{_SHOWN_COLOR})$).*"),
     "display": re.compile(r"(?![a-z -]+$).*|(?:.* )?none(?: .*)?"),
-    "text-indent": re.compile(r".*(?:\(|(?<![.0-9])[0-9]{3}).*"),
+    # Moved off the page. Filers lift page numbers by small negative tops.
+    **dict.fromkeys(
+        ("top", "bottom", "margin", *(f"margin-{side}" for side in _SIDES)),
+        re.compile(
+            r".*(?:\(|-[0-9]{3}|(?<![.0-9])[0-9]{4}|-[0-9.]*[1-9][0-9.]*(?![0-9.]|pt|px|%)).*"
+        ),
+    ),
+    **dict.fromkeys(
+        ("left", "right"), re.compile(r".*(?:\(|-|(?<![.0-9])(?:[0-9]{4}|[0-9]{3}.*%)).*")
+    ),
+    "text-indent": re.compile(r".*(?:\(|(?<![.0-9])(?:[0-9]{4}|[0-9]{3}.*%)).*"),
+    "visibility": re.compile(r"(?!(?:visible|hidden|initial|inherit|unset|revert(?:-layer)?)$).*"),
     "z-index": re.compile(r".*-.*"),
 }
-_FAR_AWAY = re.compile(r"-[0-9]{3}|(?<![#.\w])[0-9]{4}")  # Moved off the page.
+_CLIPS = re.compile(r".*(?:hidden|clip).*")
 ROOT_HEADING = "(document)"
 
 
@@ -278,7 +290,11 @@ class _OpenElement:
     left_out: bool
     """A browser shows nothing of it."""
     visibility: str | None
-    """The CSS visibility that it sets: visible, hidden, collapse or none."""
+    """The CSS visibility that it sets: visible, hidden or none."""
+
+
+def _is_nil(attrs: Mapping[str, str | None]) -> bool:
+    return (attrs.get("nil") or "").strip().lower() in ("true", "1")
 
 
 def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None]:
@@ -300,23 +316,33 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
     if "\\" in css or css.count("'") % 2 or '"' in css:
         return True, None  # An escape or an open string.
     visibility = None
+    seen: dict[str, str] = {}
     for declaration in css.split(";"):
+        if any(declaration.count(a) != declaration.count(b) for a, b in ("()", "[]", "{}")):
+            return True, None  # The brackets hold a ";".
         name, colon, value = declaration.partition(":")
-        name, value = name.strip(), " ".join(value.partition("!")[0].split())
+        value, mark, priority = value.partition("!")
+        name, value = name.strip(), " ".join(value.split())
         if not colon or name.startswith(("-sec-", "mso-")):
             continue  # Browsers ignore it.
         if (
             not _PLAIN_PROPERTY.fullmatch(name)
             or (name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value))
-            or any(value.count(a) != value.count(b) for a, b in ("()", "[]", "{}"))
-            or (not name.startswith(("background", "font")) and _FAR_AWAY.search(value))
+            or (mark and priority.strip() != "important")
         ):
             return True, None
-        if name == "visibility" and visibility not in ("hidden", "collapse"):
-            if value in ("visible", "hidden", "collapse"):
-                visibility = value
-            elif value != "initial":
-                visibility = None
+        seen[name] = value
+        if name == "visibility" and visibility != "hidden":
+            shown = "visible" if value == "initial" else value
+            visibility = shown if shown in ("visible", "hidden") else None
+    # Whether the text fits its box cannot be told without laying out the page.
+    boxed = seen.keys() & {"height", "max-height"} or (
+        seen.keys() & {"width", "max-width"} and seen.get("white-space") in ("nowrap", "pre")
+    )
+    if boxed and any(
+        _CLIPS.fullmatch(seen.get(f"overflow{axis}", "")) for axis in ("", "-x", "-y")
+    ):
+        return True, None
     return False, visibility
 
 
@@ -444,12 +470,6 @@ class _FilingHTMLParser(HTMLParser):
             self._root_hidden |= _hiding(tag, attrs) not in ((False, None), (False, "visible"))
         elif tag not in _VOID_TAGS:
             left_out, own = _hiding(tag, attrs)
-            # A collapsed row or row group takes its cells with it, whatever they
-            # set. A row directly in a collapsed table has an implied row group.
-            if tag == "tr":
-                left_out |= "collapse" in (own, self._visibility())
-            elif tag in _ROW_GROUPS:
-                left_out |= (own or self._visibility()) == "collapse"
             index = len(self._open)
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
@@ -1007,7 +1027,11 @@ def parse_filing(
     # Register rows first so a paragraph or fact with the same range shares
     # the row's anchor. The version-scoped table UUID and original body index
     # are available to retrieval without changing tables_meta.rows.
-    facts_at = {_trim_range(text, fact.start, fact.end) for fact in parser.raw_facts}
+    facts_at = {
+        _trim_range(text, fact.start, fact.end)
+        for fact in parser.raw_facts
+        if not _is_nil(fact.attrs)
+    }
     tables: list[ExtractedTable] = []
     for table in sorted(parser.tables, key=lambda t: t.order):
         table_id = uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}")
@@ -1051,7 +1075,7 @@ def parse_filing(
         section_index = raw_fact.section_index
         start, end = _trim_range(text, raw_fact.start, raw_fact.end)
         concept = attrs.get("name")
-        is_nil = (attrs.get("nil") or "").strip().lower() in ("true", "1")
+        is_nil = _is_nil(attrs)
         if is_nil or end <= start:
             # A nil or content-empty fact (commonly a self-closing element)
             # must not quarantine the filing: skip it and record a per-fact
