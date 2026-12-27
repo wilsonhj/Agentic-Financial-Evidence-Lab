@@ -388,6 +388,9 @@ def test_a_collapsed_column_leaves_out_the_rows_of_its_table(columns: str) -> No
         folds = style.startswith("visibility:collapse")
         assert any("Draft" in text for text in _texts(parsed)) != folds
         assert _texts(parsed)[-1] == "Seen."
+    # Such a column is still one.
+    until = f'<{tag} hidden="until-found" style="visibility:collapse">'
+    assert _texts(_parse(table.format(until) + "<p>Seen.</p>")) == ["Seen."]
     inner = table.format(f'<{tag} style="visibility:collapse">')
     outer = f"<table><tr><td>Debt 9</td><td>{inner}</td></tr></table>"
     assert "Up 1" in _texts(_parse(f"{outer}<table><tr><td>Up 1</td></tr></table>"))
@@ -1122,6 +1125,7 @@ def test_a_color_that_a_browser_ignores_tells_no_text_from_its_background() -> N
     for color in (
         *("rgb(0 0 0)", "rgb(0,0,0)", "rgb(0%, 0%, 0%)", "rgb(0% 0 0)", "rgba(0,0,0,.9)"),
         *("rgb(0 0 0 / 90%)", "hsl(0 0% 0%)", "hsl(0deg,0%,0%)", "hsl(0 0 0)", "rgb(+0 1e1 0)"),
+        *("rgb( 0, 0, 0 )", "rgba( 0 0 0 / 90% )", "hsl( 0 0% 0% )"),
     ):
         assert _texts(_parse(html.format(color))) == ["Up"]
     for color in (
@@ -1646,6 +1650,25 @@ def test_nested_elements_multiply_what_they_shrink() -> None:
         assert _texts(_parse(ended)) == ["Once", "Up"]
 
 
+@pytest.mark.parametrize(
+    "size",
+    [
+        *("calc(12px + 1)", "calc(12px + 1banana)", "calc(12px+1em)", "calc(1em + 1)", "calc(12)"),
+        *("min(12px, 1)", "max(12px 2px)", "clamp(1px, 2em)", "calc(12px,1px)", "calc(1em + 1s)"),
+    ],
+)
+def test_a_size_that_a_browser_ignores_does_not_show_a_text(size: str) -> None:
+    html = '<div style="font-size:0"><div style="font-size:{}">Draft</div></div><div>Up</div>'
+    assert _texts(_parse(html.format(size))) == ["Up"]
+    assert _texts(_parse(f'<div style="font-size:0;font-size:{size}">Draft</div>')) == []
+
+
+@pytest.mark.parametrize("size", ["calc(12px + 1em)", "calc( 9pt - -1px )", "max(12px,2vw, 1em)"])
+def test_a_calculated_size_shows_a_text(size: str) -> None:
+    up = [] if "-" in size else ["Up"]
+    assert _texts(_parse(f'<div style="font-size:{size}">Up</div>')) == up
+
+
 def test_nested_font_sizes_multiply() -> None:
     small = '<div style="font-size:{}">'
     for size in ("0.2em", "20%", "font:0.2em/3 Arial"):
@@ -1658,6 +1681,14 @@ def test_nested_font_sizes_multiply() -> None:
     assert _texts(_parse(own)) == ["Up"]
     tiny = f"{small.format('1pt')}Up{small.format('0.5em')}Draft</div>{small.format('9pt')}On"
     assert _texts(_parse(tiny)) == ["Up", "On"]
+    twice = small.format("0.2em") * 2
+    for size in ("12pt", "medium", "1rem"):
+        assert _texts(_parse(f"{twice}Draft{small.format(size)}Up</div>Draft</div></div>On")) == [
+            *("Up", "On")
+        ]
+    assert _texts(_parse(f"{twice}{small.format('90%')}Draft</div></div></div>")) == []
+    faint = f'<div style="opacity:0.2">{twice}{small.format("12pt")}Up</div></div></div>Up</div>'
+    assert _texts(_parse(faint)) == ["Up", "Up"]
     larger = f"{small.format('200%')}{small.format('0.3em')}{small.format('0.3em')}Up"
     assert _texts(_parse(larger)) == ["Up"]
 
@@ -1829,7 +1860,8 @@ def test_a_shadow_root_may_hide_the_text_beside_it() -> None:
         assert _texts(_parse(html.format(mode))) == ["Up"]
     assert _texts(_parse(html.format("none"))) == ["Draft", "Up"]
     inside = '<div>Income was <span><template shadowrootmode="open"></template>999</span> on.</div>'
-    assert _texts(_parse(f"{inside}<p>Up</p>")) == ["Up"]
+    hidden = _parse("<div>Income was <span hidden>999</span> on.</div><p>Up</p>")
+    assert _texts(_parse(f"{inside}<p>Up</p>")) == _texts(hidden)
     assert _texts(_parse(f"<template>{html.format('open')}</template><div>On</div>")) == ["On"]
     root = '<template shadowrootmode="open">{}</template>'
     for host in ("<p>Draft{}</p>", "<h2>Draft{}</h2>", "<x-y><p>Draft</p>{}</x-y>"):
@@ -1839,8 +1871,53 @@ def test_a_shadow_root_may_hide_the_text_beside_it() -> None:
             assert "Draft" not in [section.heading for section in parsed.sections]
         shows = _parse(host.format(root.format("<b><slot></slot></b>")))
         assert "Draft" in [*_texts(shows), *(section.heading for section in shows.sections)]
+    for slot in (
+        *("<slot hidden></slot>", '<slot style="display:none"></slot>', "<slot name=a></slot>"),
+        *("<p hidden><slot></slot></p>", '<slot style="visibility:hidden"></slot>'),
+        *("<slot hidden></slot><slot></slot>", '<slot style="font-size:0"></slot>'),
+    ):
+        assert _texts(_parse(f"<p>Draft{root.format(slot)}</p><p>Up</p>")) == ["Up"]
+    for slot in ('<slot name=""></slot>', "<slot name=a></slot><slot></slot>"):
+        assert _texts(_parse(f"<p>Up{root.format(slot)}</p>")) == ["Up"]
+    twice = f"<p>Up{root.format('<slot></slot>')}{root.format('')}</p>"
+    assert _texts(_parse(twice)) == ["Up"]
     cell = f"<table><tr><td>Cash 1{root.format('')}</td></tr></table>"
     assert _texts(_parse(cell)) == ["Cash 1"]
+
+
+def test_an_empty_shadow_root_hides_only_the_text_beside_it() -> None:
+    html = '<div>Up</div><div><template shadowrootmode="open">{}</template>Draft</div><div>On</div>'
+    assert _texts(_parse(html.format(""))) == ["Up", "On"]
+    # What else it holds may lie over any text.
+    for held in ("Over", '<i style="position:fixed;inset:0"></i>', "<style>:host{inset:0}</style>"):
+        assert _texts(_parse(html.format(held))) == []
+
+
+def test_a_style_sheet_in_a_shadow_root_may_show_the_element_around_it() -> None:
+    html = (
+        "<div hidden>{}<style>:host{{display:block}}</style><slot></slot></template><p>Up</p></div>"
+    )
+    assert _texts(_parse(html.format('<template shadowrootmode="open">'))) == ["Up"]
+    assert _texts(_parse(html.format("<template>"))) == []
+    outer = html.format('<template><div><template shadowrootmode="open">')
+    assert _texts(_parse(f"{outer}</template></div></template>")) == []
+
+
+def test_what_is_hidden_until_it_is_found_may_inherit_a_display_that_shows_it() -> None:
+    html = '<style>p{{display:{}}}</style><b><p hidden="until-found">Up</p></b>'
+    assert _texts(_parse(html.format("inherit"))) == ["Up"]
+    assert _texts(_parse(html.format("block"))) == []
+    own = '<div hidden="until-found" style="display:inherit">Draft</div>'
+    assert _texts(_parse(own)) == []
+
+
+def test_a_style_sheet_in_mere_text_shows_nothing() -> None:
+    for sheet in (
+        '<link rel="stylesheet" href="x.css">',
+        "<style>p{display:block!important}</style>",
+    ):
+        page = f'<noscript>{sheet}</noscript><p style="display:none">Draft</p><div>Up</div>'
+        assert _texts(_parse(page)) == ["Up"]
 
 
 def test_a_style_sheet_after_a_header_in_a_template_may_count() -> None:

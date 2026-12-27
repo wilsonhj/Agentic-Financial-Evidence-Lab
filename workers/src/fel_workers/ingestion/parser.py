@@ -356,7 +356,8 @@ _MAY_SHOW = {
     # A rule may also give it a display with which nothing hides it.
     "until found": re.compile(
         rf"{_SETS.format('content-visibility|all')}|{_NO_BOX}|{_SETS.format('display')}\s*+"
-        r"(?:(?:flow )?inline(?!-(?:block|flex|grid))|table(?!-cell)|ruby|math|initial|unset)"
+        r"(?:(?:flow )?inline(?!-(?:block|flex|grid))|table(?!-cell)|ruby|math|initial|unset"
+        r"|inherit)"
     ),
     # An element inherits its visibility and font size, unless a rule sets them.
     "around": re.compile(_SETS.format("font|font-size|visibility|all")),
@@ -428,6 +429,14 @@ _START = re.compile(r"(?:-webkit-)?(?:margin|padding)-(?:inline|start)")
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
 _TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
 _RELATIVE_UNIT = r"em|ex|ch|ic|cap|%"
+# Sums of lengths, with the spaces that a browser needs. Others are not checked here.
+_SUM = (
+    rf" ?{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
+    rf"(?: [+-] {_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh))*+ ?"
+)
+_LENGTHS = re.compile(
+    rf"calc\({_SUM}\)|(?:min|max)\({_SUM}(?:,{_SUM})*+\)|clamp\({_SUM},{_SUM},{_SUM}\)"
+)
 _OWN_SIZES = re.compile(r"(?:xx?-)?small|medium|(?:x{1,3}-)?large")
 _FONT_NAMES = frozenset("caption icon menu message-box small-caption status-bar initial".split())
 # What may stand before the size in the font shorthand.
@@ -718,7 +727,9 @@ class _OpenElement:
     holds_html: bool = False
     foreign: bool = False  # It belongs to a drawing or a formula.
     covers: bool = False  # It, or a box in it, may hide the text that it lies over.
-    shadow: bool = False  # It shows instead of all else in the element around it.
+    shadow: bool = False  # It shows in place of all else in the element around it.
+    slotted: bool | None = None  # That still shows in it, or None if it has no place for it.
+    rooted: bool = False  # It has such an element. A second one is an ordinary <template>.
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
     cells: set[str] | None = None  # The places in it that are taken.
 
@@ -796,7 +807,7 @@ def _rgb(value: str) -> tuple[_Rgb, float]:
         return _UNREADABLE, 1  # A browser ignores a color that is not valid.
     parts = [
         re.fullmatch(rf"({_NUMBER})(%|deg)?", part)
-        for part in re.split(r"[ ,/]+", value.partition("(")[2].rstrip(") "))
+        for part in re.split(r"[ ,/]+", value.partition("(")[2].strip(") "))
     ]
     numbers = [min(max(float(part[1]), -1e6), 1e6) for part in parts if part]
     if len(numbers) != len(parts) or len(parts) not in (3, 4):
@@ -865,12 +876,13 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         absolute = re.search(rf"[0-9.](?:{_OWN_UNIT})(?![a-z])|{_UNTOLD.pattern}", value)
         # The line height and the container around it are not tracked.
         line = re.search(r"[0-9.](?:r?lh|cq[a-z]+)(?![a-z])", value)
+        # A browser ignores one that is not valid.
+        unsure = _MAY_BE_ZERO.search(value) is not None or not _LENGTHS.fullmatch(value)
         if known and relative and not absolute and not line:
-            return "relative", _MAY_BE_ZERO.search(value) is not None
+            return "relative", unsure
         lengths = re.findall(rf"({_NUMBER})({_OWN_UNIT})(?![a-z])", value)
         tiny = all(float(number) * _PIXELS[unit] < 1 for number, unit in lengths)
-        unsure = line or tiny or _MAY_BE_ZERO.search(value) or re.search("[*/]", value)
-        return "own", not known or bool(unsure)
+        return "own", not known or unsure or tiny or line is not None
     if name == "font":  # The font family comes last.
         words = value.split(" ")
         look = 0
@@ -1415,6 +1427,7 @@ def _style(
     style.folds = style.visibility == "collapse" and (
         display in ("", "?", "inherit", "revert", "revert-layer", "contents")
         or display.startswith("table-column")
+        or (by_attribute and (attrs.get("hidden") or "").lower() == "until-found")
     )
     style.contents = display == "contents"
     if style.contents and not boxless:
@@ -1538,8 +1551,11 @@ class _FilingHTMLParser(HTMLParser):
         self._inert_at: list[int] = []  # Those that show nothing at all.
         # What is left of the opacity and size, and of the font size, in each open element
         # that changes them, how far the text and its first line are moved, the opacity of
-        # the text color, how far the text is moved up, and whether anything turns it.
-        self._changed: list[tuple[int, float, float, float, float, float, float, bool, float]] = []
+        # the text color, how far the text is moved up, whether anything turns it, and
+        # whether it is too faint or small to read.
+        self._changed: list[
+            tuple[int, float, float, float, float, float, float, bool, bool, float]
+        ] = []
         self._covers: list[tuple[int, int]] = []
         self._pulled = False  # Whether what follows may lie over what is above it.
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
@@ -1662,14 +1678,18 @@ class _FilingHTMLParser(HTMLParser):
         self._note_frames(tag, attrs)
         # Other rules tell what these show and what ends them. No filing seen has one.
         self._root.doubtful |= tag in ("math", "select", "svg")
-        shadow = False
-        if tag == "template" and template < 0:
-            # It takes the place of all else that the element around it holds.
-            mode = (attrs.get("shadowrootmode") or "").lower()
-            shadow = mode in ("open", "closed")
-            self._root.doubtful |= shadow
-        if tag == "slot" and template >= 0:
-            self._open[template].shadow = False  # It shows what the element around holds.
+        if tag == "slot" and template >= 0 and not attrs.get("name"):
+            root = self._open[template]
+            if root.slotted is None:  # Only the first shows what the element around holds.
+                own = _style(tag, attrs, unitless=not self._doctype)
+                styles = [own, *(element.style for element in self._open[template + 1 :])]
+                root.slotted = not any(
+                    style.left_out
+                    or style.unseen
+                    or style.size == "zero"
+                    or style.visibility in ("hidden", "collapse")
+                    for style in styles
+                )
         in_table = self._innermost("table") > max(
             unseen, *map(self._innermost, ("caption", *_CELLS))
         )
@@ -1774,7 +1794,8 @@ class _FilingHTMLParser(HTMLParser):
             if tag == "form" and template < 0:
                 self._form = len(self._open)
             self._push(tag, style, frozenset(attrs.items()))
-            self._open[-1].shadow = shadow
+            if tag == "template":
+                self._start_shadow(attrs)
             self._track_visibility()
 
     def _waiting(self) -> list[_OpenElement]:
@@ -1871,9 +1892,9 @@ class _FilingHTMLParser(HTMLParser):
         """
         if not style.changes():
             return False
-        usual = (1.0, 1.0, 0.0, 0.0, 1.0, 0.0, False, 0.0)
+        usual = (1.0, 1.0, 0.0, 0.0, 1.0, 0.0, False, False, 0.0)
         around = self._changed[-1][1:] if self._changed else usual
-        left, font, moved, indent, ink, lifted, turned, strayed = around
+        left, font, moved, indent, ink, lifted, turned, was_faint, strayed = around
         left *= style.shrink
         if style.size is not None:
             font = font * style.font if style.size == "relative" else style.font
@@ -1885,13 +1906,16 @@ class _FilingHTMLParser(HTMLParser):
         if style.ink is not None:
             ink = min(ink, style.ink) if None in (style.inks or ()) else style.ink
         strayed += style.strays
-        self._changed.append((index, left, font, moved, indent, ink, lifted, turned, strayed))
         # Filers set tiny sizes of their own around text with another one.
         shrinks = min(style.shrink, ink) < 1 or (style.size == "relative" and style.font < 1)
-        faint = shrinks and left * min(font, 1) * ink * self._root_left < 0.1
+        # A size or a color of its own can make a text readable again.
+        faint = left * min(font, 1) * ink * self._root_left < 0.1 and (shrinks or was_faint)
+        self._changed.append(
+            (index, left, font, moved, indent, ink, lifted, turned, faint, strayed)
+        )
         astray = turned and (style.shifts or min(style.moved, style.lifted) < 0)
         # Filers lift page numbers by a few points.
-        return faint or astray or moved + indent <= -100 or lifted <= -20
+        return astray or moved + indent <= -100 or lifted <= -20
 
     def _end_head(self) -> None:
         """Close a head without an end tag, as anything that belongs in the body does."""
@@ -1924,6 +1948,20 @@ class _FilingHTMLParser(HTMLParser):
         if note > drawing and self._open[note].holds_html:
             return False
         return drawing > max(map(self._innermost, _HTML_IN_DRAWING))
+
+    def _start_shadow(self, attrs: Mapping[str, str | None]) -> None:
+        """Note whether the <template> just opened shows in place of what is beside it."""
+        if (attrs.get("shadowrootmode") or "").lower() not in ("open", "closed"):
+            return
+        host = self._open[-2] if len(self._open) > 1 else None
+        if host is None or host.tag == "html":
+            self._root.doubtful = True  # A <body> without a tag may be around it.
+            return
+        # A tag with a hyphen is one that a page may define.
+        may_host = host.tag in _SHADOW_HOSTS or "-" in host.tag
+        around = self._open_at["template"][-2:-1]
+        if may_host and not host.rooted and all(self._open[at].shadow for at in around):
+            self._open[-1].shadow = host.rooted = True
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))
@@ -2061,10 +2099,10 @@ class _FilingHTMLParser(HTMLParser):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
             self._record_hidden(element)
-            if element.shadow and self._open:
-                host = self._open[-1]
-                # A tag with a hyphen is one that a page may define.
-                host.style.unseen |= host.tag in _SHADOW_HOSTS or "-" in host.tag
+            if element.shadow:
+                self._open[-1].style.unseen |= not element.slotted
+                # What it holds may lie over any text.
+                self._root.doubtful |= self._pos > element.start
             self._block_ended |= element.tag in _ENDS_PARAGRAPH and not element.style.inline
             if element.tag in _MARKERS:
                 unclosed.clear()
@@ -2179,7 +2217,7 @@ class _FilingHTMLParser(HTMLParser):
             if self._invisible_by and self._invisible_from < self._pos:
                 self._styled_ranges[self._invisible_by].append((self._invisible_from, self._pos))
             self._invisible_from, self._invisible_by = self._pos, by
-        blended = self._colors_here()[3]
+        blended = self._colors_here()[3] or bool(self._changed and self._changed[-1][-2])
         if blended and self._blended_from is None:
             self._blended_from = self._pos
         elif not blended and self._blended_from is not None:
@@ -2296,7 +2334,11 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
-        inert = self._innermost("template") >= 0  # What it holds changes nothing on the page.
+        template = self._innermost("template")
+        shadow = template >= 0 and self._open[template].shadow
+        self._root.doubtful |= shadow  # As above.
+        # What an ordinary one holds changes nothing on the page, and nor does mere text.
+        inert = (template >= 0 and not shadow) or self._reads_tags_as_text()
         if tag == "style":
             self._sheet = []
         if not inert and (tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower()):
