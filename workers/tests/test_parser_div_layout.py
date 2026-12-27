@@ -517,6 +517,7 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("text-indent:100%;overflow:hidden", True),
         ("background:navy;-webkit-background-clip:text;background-clip:text;color:white", True),
         ("background:navy text;color:white", True),
+        ("background:navy border-area;color:white", True),
         ("background:navy;background-clip:var(--c);color:white", True),
         ("background:navy;background-clip:padding-box;color:white", False),
         ("text-indent:99%;white-space:nowrap;overflow:hidden", True),
@@ -923,7 +924,13 @@ def test_a_body_after_an_unclosed_head_still_hides() -> None:
     assert _texts(parse_filing(html.encode())) == []
 
 
-@pytest.mark.parametrize("html", ["<section>{}</section><section>{}</section>", "{}<hr>{}"])
+@pytest.mark.parametrize(
+    "html",
+    [
+        *("<section>{}</section><section>{}</section>", "{}<hr>{}"),
+        "<fieldset><legend>{}</legend>{}</fieldset>",
+    ],
+)
 def test_every_block_is_its_own_passage(html: str) -> None:
     assert _texts(_parse(f"<div>{html.format('Sales', 'Costs')}</div>")) == ["Sales", "Costs"]
 
@@ -1028,6 +1035,33 @@ def test_a_background_that_ends_early_ends_inside_the_blocks_in_it() -> None:
     assert _texts(_parse(f"<div>{html.replace('red', 'white')}</div>")) == []
 
 
+def test_a_root_without_a_box_has_one_all_the_same() -> None:
+    page = '<!DOCTYPE html><html style="display:contents;{}"><body><div>Draft</div><p>Draft</p>'
+    assert _texts(parse_filing(page.format("background:#000").encode())) == ["Draft"]
+    assert _texts(parse_filing(page.format("opacity:0").encode())) == []
+
+
+def test_an_element_without_a_box_fades_nothing_inside_it() -> None:
+    html = '<div style="display:contents;{}"><div>Up</div></div>'
+    for style in ("opacity:0", "opacity:0.01"):
+        assert _texts(_parse(html.format(style))) == ["Up"]
+    assert _texts(_parse(html.format("zoom:0.01"))) == []
+
+
+@pytest.mark.parametrize(
+    ("display", "splits"),
+    [
+        *(("flow block", True), ("block flow", True), ("flow", True), ("ruby block", True)),
+        *(("-webkit-box", True), ("-webkit-flex", True), ("list-item flow", True)),
+        *(("flow-root inline", False), ("inline flow-root", False), ("ruby", False)),
+        *(("list-item inline", False), ("-webkit-inline-flex", False)),
+    ],
+)
+def test_the_order_of_display_keywords_does_not_matter(display: str, splits: bool) -> None:
+    parsed = _parse(f'<div>Intro <span style="display:{display}">Up</span> on</div>')
+    assert _texts(parsed) == (["Intro", "Up", "on"] if splits else ["Intro Up on"])
+
+
 def test_many_nested_backgrounds_leave_the_one_behind_a_box_unknown() -> None:
     spans = "".join(f'<span style="background:rgb(9,{i},99)">' for i in range(0, 250, 10))
     assert _texts(_parse(f"<div>{spans}<div>Draft</div></div><p>Up</p>")) == ["Up"]
@@ -1043,6 +1077,10 @@ def test_many_nested_backgrounds_leave_the_one_behind_a_box_unknown() -> None:
             ["x"],
         ),
         ('<div style="height:1px;background:navy;color:white">Draft</div>', []),
+        (
+            'Income was <span style="display:contents;background:navy;color:white">Draft</span> on',
+            ["Income was", "on"],
+        ),
         ('<span style="background:navy;color:white">Up</span>', ["Up"]),
         ('<span style="background:navy"><u style="color:white">Up</u></span>', ["Up"]),
         (
@@ -1972,6 +2010,9 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         '<span style="float:left;width:999px;height:999px;background:white"></span>',
         '<div style="background:url(a.png)"></div>',
         '<div style="border-style:solid;border-width:1px var(--w)"></div>',
+        '<div style="border:var(--w) solid rgb(calc((((9)))) 9 9)"></div>',
+        '<div style="backdrop-filter:contrast(0)"></div>',
+        '<div style="-webkit-backdrop-filter:blur(9px)"></div>',
         '<div style="background-image:linear-gradient(white,white)"></div>',
     ],
 )
@@ -2019,6 +2060,15 @@ def test_text_that_blends_into_a_translucent_background_gives_no_new_passage() -
         *(("box-shadow:0 0 0 var(--size) white", True), ("outline:1px solid var(--c)", False)),
         ("outline:var(--w) solid white", True),
         *(("outline:var(--w) solid rgb(255,255,255)", True), ("outline-width:var(--w)", True)),
+        *(("margin-bottom:calc(10% - 100px)", True), ("margin-bottom:calc(9px - 1%)", True)),
+        *(("margin-bottom:calc(9vmin - 99px)", True), ("margin-bottom:calc(9cqmin - 99px)", True)),
+        *(("margin-bottom:calc(9in - 9in)", False), ("margin-bottom:calc(9in - 25cm)", True)),
+        ("margin-bottom:calc(9000px - 9999px)", True),
+        ("outline:var(--w) solid rgb(calc((((9)))) 9 9)", True),
+        ("border:1px solid;border-image:url(a.png) 1/9px/calc(99px)", True),
+        ("border:1px solid;border-image:linear-gradient(red 0%, blue 100%) 30", False),
+        ("border:1px solid;border-image:url(a/b/c99.png) 30/9px/5px", False),
+        ("backdrop-filter:none", False),
         *(("margin-bottom:calc(9em - 40px)", True), ("margin-bottom:calc(9px * cos(9))", True)),
         *(("margin-bottom:calc(2 * 4px)", False), ("margin:0 0 max(((((1px)))), 2px)", True)),
     ],
@@ -2039,6 +2089,15 @@ def test_moves_and_shadows_that_may_cover_text_give_no_new_passage() -> None:
         f'<div style="{white}">over</div></div></div>',
         '<div style="box-shadow:0 0 0 99px white">over</div>',
         '<div style="outline:99px solid white">over</div>',
+        *(
+            f'<div style="position:relative;border:1px solid;{image}">over</div>'
+            for image in (
+                "border-image:linear-gradient(white,white) 1/99px/99px",
+                "border-image:linear-gradient(white 0%,white 100%) 1/9px/9",
+                "border-image:url(a/b.png) 1;border-image-outset:99px",
+                "border-image:var(--image)",
+            )
+        ),
         '<div style="-webkit-box-shadow:0 0 0 99px white">over</div>',
         '<div style="box-shadow:var(--shadow)">over</div>',
         f'<div style="opacity:0;margin-bottom:-99px">A</div><div style="{white}">B</div>',

@@ -110,7 +110,9 @@ _TABLE_PARTS = frozenset(("caption", "colgroup", "tr", *_CELLS, *_ROW_GROUPS))
 # A style that puts a block inside a line, and those that are passages of their own.
 _INSIDE_LINE = ("inline", "inline flow", "flow inline", "contents")
 _OWN_PASSAGES = ("p", "table", "tr", "caption", *_HEADING_LEVELS)
-_BLOCK_DISPLAY = re.compile("block|flow-root|flex|grid|table|list-item")
+_BLOCK_DISPLAY = re.compile(
+    r"(?<![\w-])(?:-webkit-(?:box|flex)|block|flow|flex|grid|table|list-item)"
+)
 _LIST_MARKER = re.compile(
     r"\W+|o\s*|\(?(?:[0-9]{1,3}|[a-z]|(?=[ivxlc])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))[.)]\s*",
     re.IGNORECASE,
@@ -401,7 +403,10 @@ _UPWARD = {
     **dict.fromkeys(("margin-block", "margin-block-start", "-webkit-margin-before"), "before"),
     **dict.fromkeys(("inset-block", "inset-block-start"), "inset"),
 }
-_ABSOLUTE_UNITS = ("px", "pt", "pc", "in", "cm", "mm", "q")
+_ABSOLUTE_UNITS = {
+    **{"px": 1, "pt": 96 / 72, "pc": 16, "in": 96},
+    **{"cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6},
+}
 _DOWNWARD = ("margin", "margin-bottom", "margin-block", "margin-block-end", "-webkit-margin-after")
 _START = re.compile(r"(?:-webkit-)?(?:margin|padding)-(?:inline|start)")
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
@@ -934,12 +939,28 @@ def _thickest(name: str, value: str) -> float:
     """About how thick a border or an outline is."""
     value = _COLOR_FUNCTION.sub(" ", value)
     told = _VARIABLE.sub(" ", value)
+    if "(" in told and _UNTOLD.search(value):
+        return 1e6  # The brackets are too deep to tell what the variable sets.
     # These hold one width only, so that a variable next to one is something else.
     if re.fullmatch("outline|border(?:-(?:[a-z]+|(?:block|inline)-[a-z]+))?", name) and (
-        not name.endswith(("width", "image")) and re.search(r"(?<![\w#])[.0-9]", told)
+        not name.endswith(("width", "image")) and any(map(_SIZE.fullmatch, told.split()))
     ):
         value = told
     return _farthest(value, False)
+
+
+def _spills(name: str, value: str) -> bool:
+    """Whether a border image may reach out of its box by a line or more."""
+    if _UNTOLD.search(value):
+        return True
+    value = re.sub(rf"[-a-z]*(?:url|gradient|image|set|fade){_HELD}", " ", value)
+    if "(" in value:
+        return True
+    parts = value.split("/")
+    outset = value if name.endswith("outset") else parts[2] if len(parts) > 2 else ""
+    # A bare number is a multiple of the width of the border.
+    bare = re.search(r"(?<![\w.])[.0]*[1-9][.0-9]*(?![\w.%])", outset)
+    return bare is not None or _farthest(outset, False) >= 20
 
 
 def _pulls(name: str, value: str, unitless: bool) -> bool:
@@ -952,13 +973,16 @@ def _pulls(name: str, value: str, unitless: bool) -> bool:
     below = sides[2 if name == "margin" and len(sides) > 2 else 0 if name == "margin" else -1]
     if total := re.fullmatch(r"calc\( ?([-+.0-9a-z% ]+)\)", below):
         terms = re.split(r" ([-+]) ", f" + {total[1].strip()}")[1:]
-        if all(map(_SIZE.fullmatch, terms[1::2])):
+        sizes = [_SIZE.fullmatch(term) for term in terms[1::2]]
+        if all(sizes):
             moved = 0.0
-            for sign, term in zip(terms[::2], terms[1::2], strict=True):
-                offset = _offset(term, True) * (-1 if sign == "-" else 1)
+            for sign, size in zip(terms[::2], filter(None, sizes), strict=True):
+                length = float(size[1]) * (-1 if sign == "-" else 1)
                 # How large a relative length is cannot be told, so that it makes up for nothing.
-                moved += offset if offset < 0 or term.endswith(_ABSOLUTE_UNITS) else 0
-            return moved <= -20
+                if length < 0 and size[2] not in _ABSOLUTE_UNITS:
+                    return True
+                moved += length * _ABSOLUTE_UNITS.get(size[2], 0)
+            return not moved > -20  # Which it is not either if it is not a number.
     if "(" in below:  # Without a minus sign, none of these is negative.
         functions = set(re.findall(r"([-a-z0-9]*)\(", below))
         return "-" in below or not functions <= {"calc", "clamp", "max", "min"}
@@ -1117,13 +1141,20 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         ):
             reach = _farthest(value, False) if "shadow" in name else _thickest(name, value)
             casts = casts or reach >= 20
+        elif name.endswith("backdrop-filter"):  # It changes what lies behind the box.
+            painted_over = painted_over or value not in ("none", "initial")
+        elif name.endswith(("border-image", "border-image-outset")):
+            painted_over = painted_over or re.search("''|gradient|image", value) is not None
+            casts = casts or _spills(name, value)
         elif name.startswith("border") and not name.endswith(
             ("collapse", "color", "radius", "spacing", "style")
         ):
             painted_over = painted_over or _thickest(name, value) >= 20
         elif name in ("background", "background-image"):
             painted_over = painted_over or re.search("''|gradient|image", value) is not None
-            style.doubtful |= re.search(r"(?<![\w-])text(?![\w-])", value) is not None
+            style.doubtful |= (
+                re.search(r"(?<![\w-])(?:text|border-area)(?![\w-])", value) is not None
+            )
         elif name.startswith("padding") and not name.endswith(("left", "right")):
             widened = widened or _farthest(value, unitless) >= 20
         elif name.endswith("background-clip"):  # The paint may be inside the letters only.
@@ -1247,6 +1278,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     seen = 1.0
     if opacity := re.match(_NUMBER, won.get("opacity", "")):
         seen = float(opacity[0]) / (100 if won["opacity"].endswith("%") else 1)
+    if tag == "html" and display == "contents":
+        display = "block"  # A browser gives the root a box all the same.
     dropped = display in ("none", "table-column", "table-column-group")
     style.left_out = (
         dropped
@@ -1266,14 +1299,16 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     style.final_text = (style.visibility == "hidden" and "visibility" in final) or (
         style.size == "zero" and "font-size" in final
     )
-    in_line = "inline" in display.split(" ") or display.startswith("inline-")
-    style.lays = "flex" in display or "grid" in display
+    in_line = "inline" in display
+    style.lays = re.search("flex|grid|-box", display) is not None
     style.spreads = style.lays and not in_line
     # A box that floats or has a place of its own is a block after all.
     apart = floated or not positions.isdisjoint(("absolute", "fixed"))
     style.contents = display == "contents"
     style.breaks = not style.contents and (
-        apart or (_BLOCK_DISPLAY.match(display) is not None and not in_line)
+        apart
+        or (_BLOCK_DISPLAY.search(display) is not None and not in_line)
+        or (tag == "legend" and display in ("", "?"))
     )
     style.inline = tag not in _OWN_PASSAGES and (
         style.contents or (display in _INSIDE_LINE and not apart)
@@ -1313,7 +1348,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     # those would leave out all their text, so a box that hides text that way is missed.
     style.floats |= not positions.isdisjoint(("absolute", "fixed", "sticky"))
     box = tag in _BLOCKS if display in ("", "?") else display not in _INSIDE_LINE
-    box = box or apart or tag in _VOID_TAGS
+    box = box or apart or tag in _VOID_TAGS or style.breaks
     style.box = box and not style.contents
     if style.contents:
         style.papers, style.veils = None, frozenset()
@@ -1323,7 +1358,10 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     filled = (style.papers or {None}) != {None} and (box or widened or style.floats)
     style.paints = not style.contents and (filled or painted_over or casts)
     style.floats |= widened and not box  # Its background lies over the lines around it.
-    style.shrink = math.prod(shrinking.values(), start=min(max(seen, 0), 1))
+    if style.contents:  # Only a zoom reaches what is inside an element without a box.
+        style.shrink = shrinking.get("zoom", 1.0)
+    else:
+        style.shrink = math.prod(shrinking.values(), start=min(max(seen, 0), 1))
     return style
 
 
