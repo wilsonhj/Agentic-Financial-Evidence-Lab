@@ -40,8 +40,8 @@ import re
 import uuid
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date
 from html.parser import HTMLParser
 from types import MappingProxyType
@@ -535,6 +535,10 @@ _PAPER_PART = re.compile(
     rf"|(?:top|center|bottom) (?:left|center|right)|left|center|right|top|bottom|{_PLACE})"
     rf"(?: ?/ ?(?:cover|contain|(?:auto|(?!-){_PLACE})(?: (?:auto|(?!-){_PLACE}))?))?))(?: |$)"
 )
+_PLAIN_TRACKS = re.compile(
+    r"(?:(?:auto|0|(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:px|pt|pc|in|cm|mm|r?em|ex|ch|%|fr))"
+    r"(?: |$))+"
+)
 # The last one tells where its color ends: before the padding, if it is the content.
 _BOXES = re.compile(r"(?<![\w-])(border|padding|content)-box(?![\w-])")
 _PLAIN_PAPER = re.compile(
@@ -693,7 +697,7 @@ class _Style:
     inline: bool = False  # It is a block that a style puts inside a line of text.
     box: bool = False  # It is no part of a line, or a box of its own in one.
     breaks: bool = False  # It is a block, whatever its tag is.
-    unboxed: bool = False  # It has no box, and neither has what it holds.
+    unboxed: bool = False  # Neither it nor what it holds has a box.
     cell: str = ""  # Where in a grid it puts itself.
     asks: bool = False  # It may ask for a track that the grid does not have yet.
     seeks: bool = False  # As an item of a flex or a grid box it is hidden until it is found.
@@ -760,6 +764,7 @@ class _OpenElement:
     # What makes the text doubtful together with the elements around this one.
     boxed: bool = False
     changed: bool = False
+    unboxed: bool = False  # It, or an element around it, has no box.
     holds_html: bool = False
     foreign: bool = False  # It belongs to a drawing or a formula.
     covers: bool = False  # It, or a box in it, may hide the text that it lies over.
@@ -887,10 +892,8 @@ def _paper(value: str, veils: set[tuple[_Rgb, float]]) -> set[_Rgb | None]:
     Add those that let it show through to the veils, with their opacity.
     """
     papers: set[_Rgb | None] = set()
-    rest = value
     for found in _COLOR_IN.findall(value):
         if found in _NAMED_COLORS or found[0] == "#" or found[-1] == ")":
-            rest = rest.replace(found, "color", 1)
             color, opacity = _rgb(found)
             if 0 < opacity < 1 and color != _UNREADABLE:
                 veils.add((color, opacity))
@@ -899,13 +902,16 @@ def _paper(value: str, veils: set[tuple[_Rgb, float]]) -> set[_Rgb | None]:
             papers.add(None)
         elif found == "currentcolor" or found[-1] == "(":
             papers.add(_UNREADABLE)
-    if not _is_usual_paper(rest):
+    if not _is_usual_paper(value):
         papers.add(None)  # A browser may ignore it.
     return papers or {None}
 
 
 def _is_usual_paper(value: str) -> bool:
-    """Whether a browser surely accepts this background, in which "color" stands for one."""
+    """Whether a browser surely accepts this background, if it does so with its colors."""
+    for found in _COLOR_IN.findall(value):
+        if found in _NAMED_COLORS or found[0] == "#" or found[-1] == ")":
+            value = value.replace(found, "color", 1)
     at = 0
     seen: set[str | None] = set()
     while at < len(value):
@@ -1030,10 +1036,8 @@ def _starves(tracks: str) -> bool:
     """Whether a track of a grid may get too small a share of the space that others leave."""
     for sizes in (axis.split() for axis in tracks.split("/")):
         shares = [float(size[:-2]) for size in sizes if re.fullmatch(rf"{_NUMBER}fr", size)]
-        if shares and (len(shares) < len(sizes) or min(shares) < 0.05 * sum(shares)):
-            return True
-        # Others may be added to these.
-        if shares and not 0.5 <= min(shares) <= max(shares) <= 10:
+        # Together they take all of it only if they add up to one or more.
+        if shares and (len(shares) < len(sizes) or min(shares) < 0.05 * max(sum(shares), 1)):
             return True
     return False
 
@@ -1045,22 +1049,27 @@ def _squeezes(tracks: str, *, pixels: bool) -> bool:
     )
 
 
-def _adds_small_tracks(tracks: Mapping[str, str], *, pixels: bool) -> tuple[bool, bool]:
+def _adds_small_tracks(tracks: Mapping[str, Sequence[str]], *, pixels: bool) -> tuple[bool, bool]:
     """Whether a grid may add a track that is too small: by itself, and for a cell that asks.
 
     It fills the tracks of its template first, and then adds some in one direction only.
     """
-    flow, plain = tracks.get("auto-flow", ""), "auto-flow" not in "".join(tracks.values())
+    flow = " / ".join(tracks.get("auto-flow", ["row"]))
     itself = asked = False
     for way, across in (("rows", "column"), ("columns", "row")):
-        if added := tracks.get(f"auto-{way}", ""):
-            words = tracks.get(f"template-{way}", "").split()
-            fixed = " ".join(word for word in words if word not in ("none", "initial"))
-            small = _squeezes(f"{fixed} {added}".strip(), pixels=pixels)
-            only = re.fullmatch(rf"(?: |dense|{across})+", flow) and across in flow
-            if plain and (only or (across == "row" and not flow)):
+        if added := tracks.get(f"auto-{way}"):
+            template = tracks.get(f"template-{way}", ["none"])
+            bare = template in (["none"], ["initial"])
+            fixed = [] if bare else template
+            small = _squeezes(" ".join([*fixed, *added]), pixels=pixels)
+            # Only then is it sure which tracks there are.
+            sure = "template-areas" not in tracks and (
+                bare or (len(template) == 1 and _PLAIN_TRACKS.fullmatch(template[0]))
+            )
+            if sure and re.fullmatch(rf"(?:dense )?{across}(?: dense)?", flow):
                 asked |= small
-                itself |= not fixed and _squeezes(added.split()[0], pixels=pixels)
+                firsts = (sizes.split(" ")[0] for sizes in added)
+                itself |= bare and any(_squeezes(size, pixels=pixels) for size in firsts)
             else:
                 itself |= small
     return itself, asked
@@ -1279,9 +1288,10 @@ def _style(
     positions: set[str] = set()
     unsure = False  # Whether they may not count.
     floated = widened = casts = flat = False
+    inside = (False, False)  # Whether that is important, and paint ends before the padding.
     clipped = (False, False)  # Whether that is important, and paint may be in the letters only.
     places: dict[str, set[str]] = {}  # In a grid.
-    tracks: dict[str, str] = {}  # All that are set for one, by the rest of the name.
+    tracks: dict[str, list[str]] = {}  # All that are set for one, by the rest of the name.
     # Filers place logos and charts this way, so an image does not count.
     painted_over = tag in _MEDIA_TAGS
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
@@ -1373,7 +1383,10 @@ def _style(
             painted_over = painted_over or re.search("\"\"|''|gradient|image", value) is not None
             # Only a value that is surely valid resets how the paint is clipped.
             clip = re.search(r"(?<![\w-])(?:text|border-area)(?![\w-])", value) is not None
-            papers |= {None} if _BOXES.findall(value)[-1:] == ["content"] else set()
+            within = _BOXES.findall(value)[-1:] == ["content"]
+            valid = name == "background" and "(" not in value and _is_usual_paper(value)
+            if (within or valid) and (mark or not inside[0]):
+                inside = (bool(mark), within)
             if clip or (name == "background" and _PLAIN_PAPER.fullmatch(value)):
                 clipped = (bool(mark), clip) if mark or not clipped[0] else clipped
         elif name.startswith("padding") and not name.endswith(("left", "right")):
@@ -1381,7 +1394,9 @@ def _style(
         elif name.endswith("background-clip"):  # The paint may be inside the letters only.
             clip = re.search(r"text|border-area|\(", value) is not None
             known = name in ("background-clip", "-webkit-background-clip")
-            papers |= {None} if known and value == "content-box" else set()
+            within = value == "content-box"
+            if known and (within or value in ("border-box", "padding-box", "initial")):
+                inside = (bool(mark), within) if mark or not inside[0] else inside
             if clip or (known and re.fullmatch("(?:border|padding|content)-box|initial", value)):
                 clipped = (bool(mark), clip) if mark or not clipped[0] else clipped
         elif name.startswith(("grid-area", "grid-row", "grid-column")):
@@ -1480,9 +1495,10 @@ def _style(
         # filings lay out every page in such a box, so the text in one is not doubtful.
         if name in ("grid", "grid-template"):
             for way, sizes in zip(("rows", "columns"), value.split("/"), strict=False):
-                tracks[f"template-{way}"] = f"{tracks.get(f'template-{way}', '')} {sizes}"
+                tracks.setdefault(f"template-{way}", []).append(sizes.strip())
+            tracks.setdefault("template-areas", []).append(value)  # It may set them too.
         elif name.startswith(("grid-auto-", "grid-template-")):
-            tracks[name[5:]] = f"{tracks.get(name[5:], '')} {value}".strip()
+            tracks.setdefault(name[5:], []).append(value)
         if name in _BOX and not name.startswith("grid-auto-"):  # For those, see below.
             pixels = unitless and name != "line-height"
             tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
@@ -1496,6 +1512,7 @@ def _style(
     itself, asked = _adds_small_tracks(tracks, pixels=unitless) if tracks else (False, False)
     limits, tiny = limits or itself, tiny or itself
     style.adds = ("clips" if clips else "grows") if asked else ""
+    papers |= {None} if inside[1] else set()
     if tag == "mark" and not boxless:  # Browsers give it these colors.
         inks = inks or {_BLACK}
         papers |= {_rgb("yellow")[0]} if papers <= {None} else set()
@@ -1804,7 +1821,7 @@ class _FilingHTMLParser(HTMLParser):
         """Whether a style makes this open element a block that ends the passage."""
         style = self._open[index].style
         spread = index > 0 and self._open[index - 1].style.spreads and not style.contents
-        if style.unboxed or not (style.breaks or spread):
+        if self._open[index].unboxed or not (style.breaks or spread):
             return False
         # Filers set the marker of a list item next to its text this way.
         start = self._pos if self._run_start is None else self._run_start
@@ -1995,11 +2012,17 @@ class _FilingHTMLParser(HTMLParser):
         index, foreign = len(self._open), self._in_drawing()
         lays_at = self._open[index - 1].lays_at if index and not style.contents else -1
         boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
-        if index:
-            around = self._open[index - 1].style
-            style.unboxed |= around.unboxed or around.unseen
+        # The style may be used again elsewhere, so that what holds only here stays out of it.
+        outside = self._open[index - 1] if index else None
+        unboxed = style.unboxed or (
+            outside is not None and (outside.unboxed or outside.style.unseen)
+        )
+        small = style.tiny or (style.asks and lays_at >= 0 and bool(self._open[lays_at].style.adds))
         if style.inks is not None or style.papers is not None or boxed_in:
-            self._set_colors(index, style)
+            colored = style
+            if small and not style.tiny and style.papers:  # The text goes on beyond the box.
+                colored = replace(style, papers=style.papers | {None})
+            self._set_colors(index, colored)
         self._open_at[tag].append(index)
         if tag in _BLOCKS:
             self._blocks_at.append(index)
@@ -2015,16 +2038,17 @@ class _FilingHTMLParser(HTMLParser):
         for boxes in (self._clips_at, self._tiny_at, self._floats_at, self._inert_at):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
-        boxed = bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
+        clipped = bool(self._clips_at)
+        boxed = (small and clipped) or (style.clips and (bool(self._tiny_at) or small))
         if style.clips:
             self._clips_at.append(index)
-        if style.tiny:
+        if small:
             self._tiny_at.append(index)
         changed = self._set_change(index, style)
         strayed = self._changed[-1][-1] if style.strays and self._changed else 0
         if style.floats or strayed >= 20:  # Filers move notes and rules by less than a line.
             self._floats_at.append(index)
-        self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
+        self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed, unboxed))
         self._open[-1].sought = style.seeks and lays_at >= 0
         self._open[-1].slot = dict(attrs).get("slot") or "" if attrs else ""
         parent = self._open[index - 1]  # Or itself, if there is none.
@@ -2041,7 +2065,7 @@ class _FilingHTMLParser(HTMLParser):
         self._open[-1].lays_at = index if style.lays else outer
         if style.asks and lays_at >= 0:
             grid = self._open[lays_at]
-            if grid.style.adds == "clips" or (grid.style.adds and self._clips_at):
+            if grid.style.adds == "clips" or (grid.style.adds and clipped):
                 grid.style.doubtful = True
         if style.cell and lays_at >= 0:
             grid = self._open[lays_at]

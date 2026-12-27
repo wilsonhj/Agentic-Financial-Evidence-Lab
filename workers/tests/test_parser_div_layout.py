@@ -1060,6 +1060,9 @@ def test_white_text_shows_on_the_background_around_it() -> None:
             "black content-box",
             "black border-box content-box",
             "black;background-clip:content-box",
+            "black;background-clip:content-box!important;background-clip:border-box",
+            "black content-box;background:black bogus",
+            "black;background-clip:content-box;--background-clip:border-box",
             "black center / cover center",
             "black left center top",
             "black 5px left",
@@ -1077,6 +1080,9 @@ def test_white_text_shows_on_the_background_around_it() -> None:
         *("rgb(0, 0, 0) no-repeat center top", "#000 left / cover", "none repeat 0 0 black"),
         *("#123456 center no-repeat", "center black no-repeat", "black repeat space"),
         "black content-box border-box",
+        "black;background-clip:content-box;background-clip:border-box",
+        *("navy content-box;background:black", "navy content-box;background:black no-repeat"),
+        "black;background-clip:border-box!important;background-clip:content-box",
         *("black left 5px top 5px / cover fixed", "black -5px 0", "black bottom right"),
         *("no-repeat center / 5px auto black", "black padding-box", "black .5px 1.5em/contain"),
     ):
@@ -1426,20 +1432,44 @@ def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> 
         "grid-template-columns:100%;grid-auto-columns:1fr;grid-auto-flow:var(--f)",
         "grid-template:9999fr/1fr;grid-auto-rows:1fr",
         "grid-auto-columns:0 1fr",
-        "grid-template-rows:0.1fr",
+        "grid-template-rows:0.01fr",
     ):
         assert _texts(_parse(html.format(style))) == [], style
     unused = "grid-template-columns:1fr 1fr;grid-auto-columns:100% 1fr"
     for style in (
+        *("grid-template-columns:12fr 12fr", "grid-template-columns:.4fr .4fr"),
         *("grid-template-rows:1fr 2fr", "grid-template-columns:1fr 1fr;grid-auto-rows:1fr"),
         *(unused, "grid-template-columns:1fr;grid-auto-columns:0;grid-auto-flow:row dense"),
         "grid-template-rows:1fr;grid-auto-rows:0;grid-auto-flow:column",
     ):
         assert _texts(_parse(html.format(style))) == ["Up"], style
+    # It is not sure that the template counts.
+    for rest in (
+        *("grid-template-columns:none", "grid-template-columns:1fr bogus", "grid-auto-flow:column"),
+        *("grid-template-areas:'a b c'", "grid-template:none", "grid-auto-columns:0"),
+    ):
+        columns = "grid-template-columns:1fr 1fr;grid-auto-columns:0"
+        assert _texts(_parse(html.format(f"{columns};{rest}"))) == (
+            ["Up"] if rest == "grid-auto-columns:0" else []
+        ), rest
+    for style in (
+        "grid-template-columns:1fr bogus;grid-auto-columns:0",
+        "grid-auto-columns:1fr;grid-auto-columns:0",
+        "grid-template-rows:1fr;grid-auto-rows:0;grid-auto-flow:column column",
+    ):
+        assert _texts(_parse(html.format(style))) == [], style
+    # One that clips only what it holds says nothing about the others.
+    beside = '<div style="grid-column:1;overflow:hidden">On</div>'
+    apart = html.replace("overflow:hidden;", "").replace("</div></div>", f"</div>{beside}</div>")
+    assert _texts(_parse(apart.format("grid-template-columns:1fr;grid-auto-columns:0"))) == ["Up"]
     # A cell may ask for a column that the template does not have.
     placed = html.replace("<div>Up", '<div style="grid-column:3">Up')
     assert _texts(_parse(placed.format(unused))) == []
-    assert _texts(_parse(placed.replace("overflow:hidden", "").format(unused))) == ["Up"]
+    unclipped = placed.replace("overflow:hidden", "").format(unused)
+    assert _texts(_parse(unclipped)) == ["Up"]
+    inner = '<div style="overflow:hidden">Up</div>'
+    assert _texts(_parse(unclipped.replace("Up", inner))) == []
+    assert _texts(_parse(unclipped.replace("grid-column:3", "grid-column:3;overflow:hidden"))) == []
     assert _texts(_parse(placed.format("grid-template-columns:1fr 1fr 1fr"))) == ["Up"]
 
 
@@ -2743,6 +2773,8 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         assert _texts(_parse(f"<div>{html}</div>")) == ["Revenue grew.", "Costs fell."]
     joined = f"<div><b>{span.replace('block', 'inline-block')}</b> Costs fell.</div>"
     assert _texts(_parse(joined)) == ["Revenue grew. Costs fell."]
+    hidden = '<div hidden><b style="display:block">Draft</div>Revenue grew.</b>Costs fell.'
+    assert _texts(_parse(f"<div>{hidden}</div>")) == ["Revenue grew.", "Costs fell."]
     # What has no box, or a place of its own beside the text, ends no line.
     for beside in (
         *('<img src="a" style="display:none;position:absolute">', '<img style="float:left">'),
