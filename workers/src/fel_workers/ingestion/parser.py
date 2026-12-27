@@ -36,7 +36,7 @@ import colorsys
 import hashlib
 import re
 import uuid
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -83,6 +83,8 @@ _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_LEVELS})
 # Their text reaches the canonical rendering, but no reader sees it as prose.
 _UNSEEN_TAGS = frozenset("title style script template iframe noembed noframes".split())
+# In these a browser reads every tag but the end tag as text.
+_TEXT_TAGS = ("title", "iframe", "noembed", "noframes", "noscript")
 # A browser shows something else in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter progress rp video".split())
 # A browser shows their text only in some cases.
@@ -98,6 +100,7 @@ _ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(
 )
 _CELLS = ("td", "th")
 _ROW_GROUPS = ("tbody", "thead", "tfoot")
+_TABLE_PARTS = frozenset(("caption", "colgroup", "tr", *_CELLS, *_ROW_GROUPS))
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
 _MAX_UNCLOSED = 100  # Not a rule of browsers: it bounds the work on a hostile filing.
@@ -127,6 +130,20 @@ _SIDES = ("top", "right", "bottom", "left")
 _MAX_VALUE = 1000  # No filer writes a longer one; it bounds the work.
 _LOGICAL_SIDES = tuple(
     f"{axis}{end}" for axis in ("block", "inline") for end in ("", "-start", "-end")
+)
+# About how many pixels a unit is; those of the font, a line or the window are typical.
+_PIXELS = {
+    **{"": 16, "%": 1, "px": 1, "pt": 4 / 3, "pc": 16, "in": 96, "cm": 38, "mm": 3.8, "q": 1},
+    **{f"{root}{unit}": 16 for root in ("", "r") for unit in ("em", "ex", "ch", "ic", "cap", "lh")},
+    **{
+        f"{of}{side}": 10
+        for of in ("v", "sv", "lv", "dv", "cq")
+        for side in ("w", "h", "i", "b", "min", "max")
+    },
+}
+_LENGTH = re.compile(
+    r"(?<![0-9.a-z])([0-9]++(?:\.[0-9]*+)?|\.[0-9]++)"
+    rf"({'|'.join(unit for unit in _PIXELS if unit not in ('', '%', 'px', 'pt'))})(?![a-z])"
 )
 _ZERO = re.compile(r"(?:.* )?[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?")
 _FAR = (
@@ -188,9 +205,13 @@ _MAY_HIDE = {
     "font-size-adjust": re.compile(
         r"(?!(?:none|from-font|(?:[a-z-]+ )?(?:0?\.[1-9][0-9]*|[1-9](?:\.[0-9]*)?))$).*"
     ),
-    "line-height": re.compile(rf".*(?:{_FAR}).*"),
-    # Less than a tenth, or a hundred times.
-    "zoom": re.compile(r"0*\.0.*|0*[0-9](?:\.[0-9]*)?%|[0-9]{3,}(?:\.[0-9]*)?|[0-9]{5}.*"),
+    "line-height": re.compile(rf".*(?:\(|{_FAR}).*|[0-9]{{3,}}(?:\.[0-9]*)?"),
+    # A tenth to a hundred times. Browsers take zero for one, and filers fit a page to the window.
+    "zoom": re.compile(
+        r"(?!(?:normal|reset|0+%?|0*\.[1-9][0-9]*|0*[1-9][0-9]?(?:\.[0-9]*)?"
+        r"|0*[1-9][0-9]{1,3}(?:\.[0-9]*)?%"
+        r"|min\(1, ?calc\(\(100vw - [0-9]{1,2}px\) ?/ ?[0-9]{3}p[tx]\)\))$).*"
+    ),
     # Moved off the page. Filers lift page numbers by small negative tops.
     **dict.fromkeys(
         (
@@ -217,7 +238,7 @@ _MAY_HIDE = {
         re.compile(rf".*(?:\(|-[0-9]{{2}}|[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"),
     ),
     **dict.fromkeys(
-        _SPACING, re.compile(r".*(?:\(|[0-9.]e[-+]?[0-9]|-[0-9]{2}|-0*[1-9][0-9.]*+(?!pt|px|%)).*")
+        _SPACING, re.compile(rf".*(?:\(|-[0-9]{{2}}|-0*[1-9][0-9.]*+(?!pt|px|%)|{_FAR}).*")
     ),
     "text-indent": re.compile(
         rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
@@ -228,9 +249,9 @@ _BOX = (
     *("height", "max-height", "width", "max-width", "line-height"),
     *("block-size", "max-block-size", "inline-size", "max-inline-size"),
     *(f"-webkit-{limit}logical-{side}" for limit in ("", "max-") for side in ("height", "width")),
-    *("grid-auto-rows", "grid-template-rows", "column-height"),
+    *("grid", "grid-template", "column-height"),
+    *(f"grid-{kind}-{track}" for kind in ("auto", "template") for track in ("rows", "columns")),
 )
-_TINY = re.compile(r"[0-2]?(?:\.[0-9]*)?(?:pt|px|%)")
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -253,7 +274,7 @@ _VALID = {
     "font-size": re.compile("zero|own|relative"),
 }
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
-_OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|[sld]?v(?:w|h|i|b|min|max)"
+_OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
 _TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
 _RELATIVE_UNIT = r"em|ex|ch|ic|cap|%"
 _OWN_SIZES = re.compile(r"(?:xx?-)?small|medium|(?:x{1,3}-)?large")
@@ -587,7 +608,9 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
             return "", False
         if number == 0:
             return "zero", False
-        if number >= 1000:  # Too large to be on the page.
+        if (
+            number * (0.16 if unit == "%" else _PIXELS[unit]) >= 1000
+        ):  # Too large to be on the page.
             return "own", True
         # Too small to read: less than a pixel, or a tenth of the size around it. Many
         # filings set 1pt around a spacer or around text with a size of its own.
@@ -601,6 +624,16 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
     if value in ("smaller", "larger") or (value in _INHERITS and name == "font-size"):
         return "relative", False
     return "", False
+
+
+def _in_pixels(length: re.Match[str]) -> str:
+    return f"{min(float(length[1]) * _PIXELS[length[2]], 99999):.0f}px"
+
+
+def _is_tiny(size: str) -> bool:
+    """Whether a box of this size, or one that cannot be told here, may be too small for text."""
+    known = _SIZE.fullmatch(size)
+    return "(" in size or (known is not None and float(known[1]) * _PIXELS.get(known[2], 0) < 3)
 
 
 def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
@@ -644,12 +677,15 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         )
         if value in ("", "?") or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
+        name = "opacity" if name == "-webkit-opacity" else name
         if len(value) > _MAX_VALUE:
             style.doubtful = True
+            style.left_out |= name in (*_VALID, "font", "all")
             continue
-        name = "opacity" if name == "-webkit-opacity" else name
-        if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
-            style.doubtful = True
+        if name in _MAY_HIDE:
+            # A zoom is no length, but may be worked out from some.
+            sizes = value if name == "zoom" else _LENGTH.sub(_in_pixels, value)
+            style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, (value, sizes)))
         if name in ("color", "background-color") and _HEX.fullmatch(value):
             # Only without a doctype does a browser accept a color that lacks the "#".
             (inks if name == "color" else papers).update((_rgb(f"#{value}")[0], None))
@@ -683,7 +719,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
         limits = limits or (
-            (name in _BOX and (_ZERO.fullmatch(value) or _TINY.fullmatch(value)) is not None)
+            (name in _BOX and any(map(_is_tiny, re.split("[ /]+", value))))
             or (name == "text-indent" and "-" in value)
         )
     style.doubtful |= clips and limits
@@ -753,6 +789,7 @@ class _FilingHTMLParser(HTMLParser):
         # Those that set a color, with the text colors and backgrounds that apply in them,
         # and whether a reader could take one for the other.
         self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool]] = []
+        self._in_form = False
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
         # Formatting elements that ended without an end tag, with the innermost of the
         # _MARKERS around them. A browser opens them again at the next text there.
@@ -820,6 +857,14 @@ class _FilingHTMLParser(HTMLParser):
     def _open_element(self, tag: str, attrs: Mapping[str, str | None]) -> None:
         # A tag inside a <template> does not end an element outside it.
         unseen = max(map(self._innermost, _UNSEEN_TAGS))
+        template = self._innermost("template")
+        if (
+            any(map(self._open_at.__getitem__, _TEXT_TAGS))
+            or (tag in _TABLE_PARTS and max(template, self._innermost("table")) < 0)
+            or (tag == "form" and self._in_form and template < 0)
+        ):
+            return  # A browser ignores it.
+        self._in_form |= tag == "form"
         # By the older rules, a table stays inside the paragraph.
         ends_paragraph = tag in _ENDS_PARAGRAPH and (tag != "table" or self._doctype)
         if ends_paragraph and self._innermost("p") > unseen:
@@ -854,7 +899,7 @@ class _FilingHTMLParser(HTMLParser):
                 implied = tag == "tr" and self._open and self._open[-1].tag == "table"
                 if (style.visibility or around) == "collapse" or (implied and around == "collapse"):
                     style.left_out = True
-            if tag in ("a", "nobr"):  # Neither holds another.
+            if tag in ("a", "button", "nobr"):  # None holds another.
                 self._close_element(tag)
             if tag not in _BLOCKS and tag not in _UNSEEN_TAGS:
                 self._reopen()
@@ -917,6 +962,8 @@ class _FilingHTMLParser(HTMLParser):
         """
         if tag in ("html", "body"):
             return  # What follows still belongs to them.
+        if tag not in _TEXT_TAGS and any(map(self._open_at.__getitem__, _TEXT_TAGS)):
+            return
         if tag in _HEADING_LEVELS:  # The end tag of any heading ends the open one.
             tag = max(_HEADING_LEVELS, key=self._innermost)
         index = self._innermost(tag)
@@ -941,10 +988,28 @@ class _FilingHTMLParser(HTMLParser):
             bound = within if table_part else cell
             if tag == "li":
                 bound = max(bound, self._innermost("ul"), self._innermost("ol"))
+            elif tag == "p":
+                bound = max(bound, self._innermost("button"))
+            elif tag == "form" and self._innermost("template") < 0:
+                self._in_form = False
+                if index >= bound:
+                    self._end_form(index)
+                return
         if index >= bound:
             self._close_from(index)
         elif tag in _FORMATTING_TAGS and index > cell:
             self._end_formatting(index)
+
+    def _end_form(self, index: int) -> None:
+        """End a form while the other blocks inside it stay open, as a browser does."""
+        while self._open[-1].tag in ("dd", "dt", "li", "p", "rp", "rt"):
+            self._close_from(len(self._open) - 1)
+        if index == len(self._open) - 1:
+            self._close_from(index)
+            return
+        for indexes in (self._blocks_at, self._bounds_at):
+            del indexes[bisect_left(indexes, index)]
+        self._end_early([index])
 
     def _end_formatting(self, index: int) -> None:
         """End one element while the blocks inside it stay open.
@@ -952,18 +1017,23 @@ class _FilingHTMLParser(HTMLParser):
         As in a browser, the inline elements inside it end too, except other
         formatting elements.
         """
-        ended = []
-        colored = self._open[index].style.inks or self._open[index].style.papers
+        ended = [index]
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())
-        for i in (*ended, index):
+        self._end_early(ended)
+
+    def _end_early(self, ended: list[int]) -> None:
+        """End these elements and no other inside them."""
+        first = min(ended)
+        colored = False
+        for i in ended:
+            colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
             self._record_hidden(self._open[i])
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
-            colored = colored or self._open[i].style.inks or self._open[i].style.papers
             self._open[i] = _OpenElement("", self._pos, _Style())
         inside = []
-        while colored and self._colors and self._colors[-1][0] >= index:
+        while colored and self._colors and self._colors[-1][0] >= first:
             inside.append(self._colors.pop()[0])
         if len(inside) > _MAX_UNCLOSED:
             self._root.doubtful = True

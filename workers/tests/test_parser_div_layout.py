@@ -512,6 +512,22 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("font-size:1pt", False),
         ("line-height:9999px", True),
         ("line-height:120%", False),
+        ("line-height:999", True),
+        ("line-height:1.2", False),
+        ("font-size:999in", True),
+        ("font-size:999em", True),
+        ("font-size:0cqw", True),
+        ("padding-left:999in", True),
+        ("margin-left:99em", True),
+        ("margin-left:0.5in", False),
+        ("zoom:1e-9", True),
+        ("zoom:+0.01", True),
+        ("zoom:.5%", True),
+        ("zoom:calc(0.01)", True),
+        ("overflow:hidden;display:grid;grid-template:0 / 1fr", True),
+        ("overflow:hidden;display:grid;grid-template-columns:1px 1px", True),
+        ("overflow:hidden;height:0.01in", True),
+        ("overflow:hidden;height:1in", False),
         ("position:absolute;top:100dvh", True),
         ("text-indent:100svw;overflow:hidden", True),
         ("margin-left:200vmax", True),
@@ -853,6 +869,41 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
     html = '<p style="display:none"><table><tr><td><p>Draft 12</p></td></tr></table></p><p>Up.</p>'
     assert _texts(parse_filing(html.encode())) == ["Up."]
     assert "Draft 12" in _texts(parse_filing(f"<!DOCTYPE html>{html}".encode()))
+
+
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        # The end of a form leaves the blocks inside it open.
+        ("<form><div hidden>Draft</form> 999</div><div>Up</div>", ["Up"]),
+        ("<form hidden>Draft<div>Draft</form>Up</div>", ["Up"]),
+        ("<form><ul><li hidden>Draft</form> 999</ul>Up", ["Up"]),
+        # A form inside another is ignored, even after a block ended the first.
+        ("<form><form hidden>Up</form>", ["Up"]),
+        # No tag in a button ends a paragraph around it, and no button holds another.
+        ("<p hidden>Draft<button><div>999</div></button></p><div>Up</div>", ["Up"]),
+        ("<div><button hidden>Draft<button>Up</button></div>", ["Up"]),
+        # Outside a table, its parts are ignored.
+        ("<div hidden>Draft<tr></tr> 999</div><div>Up</div>", ["Up"]),
+        ("<td hidden>Up</td><div>On</div>", ["Up", "On"]),
+        # A browser reads these as text.
+        ("<div hidden>Draft<noscript></div></noscript> 999</div><div>Up</div>", ["Up"]),
+    ],
+)
+def test_tags_end_and_open_elements_as_in_a_browser(html: str, texts: list[str]) -> None:
+    assert _texts(_parse(html)) == texts
+
+
+def test_a_long_value_that_surely_hides_hides_paragraphs_too() -> None:
+    long = f"0.{'0' * 2000}"
+    for name in ("opacity", "font-size"):
+        assert _texts(_parse(f'<p style="{name}:{long}">Draft</p><p>Up</p>')) == ["Up"]
+
+
+def test_a_long_value_is_doubtful_and_read_in_linear_time() -> None:
+    long = "1." * 500_000  # Quadratic work on it would take hours.
+    for name in ("margin", "left", "zoom", "font-size", "color"):
+        assert _texts(_parse(f'<div style="{name}:{long}">Draft</div><div>Up</div>')) == ["Up"]
 
 
 def test_a_visible_row_group_shows_in_a_collapsed_table() -> None:
