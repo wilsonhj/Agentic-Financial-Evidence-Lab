@@ -232,13 +232,20 @@ _QUIRKS = re.compile(
     r"-//(?:ietf//|w3c//dtd (?:html (?:3|experimental|4\.0 (?:transitional|frameset))|w3 html))"
 )
 _WHITE = re.compile(
-    r"white|#f{3,4}|#f{6}|#f{8}|rgba?\( ?(?:255|100%)(?:[ ,]+(?:255|100%)){2} ?(?:[,/].*)?\)"
+    r"white|#f{3,4}|#f{6}|#f{8}|rgba?\( ?(?:255|100%)(?:[ ,]+(?:255|100%)){2} ?(?:[,/][^()]*)?\)"
 )
 _WHITE_BACKGROUND = re.compile(rf"(?:^| )(?:{_WHITE.pattern})(?: |$)")
-_NO_PAINT = re.compile(
-    r"(?:(?:none|transparent|initial|inherit|unset|(?:no-)?repeat|scroll|top|left"
-    r"|0(?:%|p[xt])?)(?: |$))+"
+# A background with an image, a gradient or a color that is known and not see-through.
+_PAINT = re.compile(
+    r"(?:.* )?(?:''|[a-z-]*gradient\(.*|#(?:[0-9a-f]{3}f?|[0-9a-f]{6}(?:ff)?)"
+    r"|(?:rgb|hsl)a?\([^,/()]*(?:,[^,/()]*,[^,/()]*)?(?:[,/] ?(?:1|100%|0?\.[5-9])[^()]*)?\)"
+    r"|(?:dark|medium|midnight|royal|steel|dodger|deepsky|cornflower|cadet|slate)?blue"
+    r"|(?:dark|dim|slate|darkslate)?gr[ae]y|(?:dark|forest|sea|darkolive|olivedrab)?green"
+    r"|(?:dark|indian|orange)?red|(?:dark)?orange|(?:saddle)?brown|black|navy|teal|maroon"
+    r"|purple|olive|indigo|firebrick|crimson)(?: .*)?"
 )
+# Browsers read bgcolor on these only.
+_BGCOLOR_TAGS = frozenset(("body", "table", "tr", "marquee", *_CELLS, *_ROW_GROUPS))
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
@@ -487,7 +494,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     # The last valid declaration of a property counts, but an important one goes first.
     # White text counts as white, and a background as none, if any declaration says so.
     colors = [_hex_color(attrs.get("color"))] if tag == "font" else []
-    backgrounds = [_hex_color(attrs.get("bgcolor"))]
+    backgrounds = [_hex_color(attrs.get("bgcolor"))] if tag in _BGCOLOR_TAGS else []
     wins: dict[str, tuple[bool, str]] = {}
     if "hidden" in attrs:
         wins["display"] = (False, "none")
@@ -506,7 +513,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             style.doubtful = True
         if name == "color":
             colors.append(value)
-        elif name in ("background", "background-color", "background-image"):
+        elif name in ("background", "background-color") or (
+            name == "background-image" and value != "none"
+        ):
             backgrounds.append(value)
         if name in ("font", "font-size"):
             value, doubtful = _font_size(name, value, unitless)
@@ -533,9 +542,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     style.doubtful |= clips and (limits or len(tiny) == 2)
     style.white = any(map(_WHITE.fullmatch, colors))
     set_to = list(filter(None, backgrounds))
-    if any(_WHITE_BACKGROUND.search(value) and "''" not in value for value in set_to):
+    if any(map(_WHITE_BACKGROUND.search, set_to)):
         style.painted = False
-    elif set_to and not any(map(_NO_PAINT.fullmatch, set_to)):
+    elif set_to and all(map(_PAINT.fullmatch, set_to)):
         style.painted = True
     won = {name: value for name, (_, value) in wins.items()}
     style.size = won.get("font-size")

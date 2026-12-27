@@ -446,6 +446,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:white;background-color:#002060", False),
         ("color:white!important;color:black", True),
         ("color:white;color:bogus", True),
+        ("color:white;background-color:rgba(0,0,0,0)", True),
+        ("color:white;background-color:#00000000", True),
+        ("color:white;background-color:bogus", True),
+        ("color:white;background-image:none;background-color:rgb(0, 32, 96)", False),
+        ("color:white;background:url(a.png) no-repeat", False),
+        ("color:white;background:white url('a.png')", True),
         ("color:white;background-color:navy;background-color:white", True),
         ("position:absolute;left:-9999px", True),
         ("text-indent:100%;overflow:hidden", True),
@@ -737,7 +743,7 @@ def test_an_old_doctype_is_none(doctype: str, texts: list[str]) -> None:
 
 def test_white_text_shows_on_the_background_around_it() -> None:
     white = '<div style="color:white">Results</div>'
-    for around in ('div style="background:navy"', 'div bgcolor="#002060"'):
+    for around in ('div style="background:navy"', 'div style="background-color:#002060ff"'):
         assert _texts(_parse(f"<{around}>{white}</div>{white}")) == ["Results"]
     for inner in ("background:white", "background:white none", "background:#FFF repeat"):
         nested = f'<div style="background:navy"><div style="{inner};color:white">Draft</div></div>'
@@ -751,9 +757,12 @@ def test_white_text_shows_on_the_background_around_it() -> None:
 def test_color_attributes_may_leave_out_the_number_sign() -> None:
     for white in ("#FFFFFF", "ffffff", "White"):
         assert _texts(_parse(f'<div><font color="{white}">Draft</font></div>')) == []
-        text = f'<div bgcolor="{white}"><div style="color:white">Draft</div></div>'
-        assert _texts(_parse(text)) == []
-    assert _texts(_parse('<div bgcolor="002060"><font color="ffffff">Up</font></div>')) == ["Up"]
+        page = f'<body bgcolor="{white}"><div style="color:white">Draft</div>'
+        assert _texts(parse_filing(f"{page}<p>Seen.</p>".encode())) == ["Seen."]
+    up = '<div><font color="ffffff">Up</font></div>'
+    assert _texts(parse_filing(f'<body bgcolor="002060">{up}'.encode())) == ["Up"]
+    # Browsers do not read bgcolor on a <div>.
+    assert _texts(_parse(f'<div bgcolor="002060">{up}</div>')) == []
 
 
 def test_visible_formatting_left_open_does_not_keep_a_hidden_item_open() -> None:
