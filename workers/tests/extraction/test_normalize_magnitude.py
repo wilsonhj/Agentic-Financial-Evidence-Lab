@@ -335,6 +335,9 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("$100 million", "100 billion", 6),
         ("approximately $4.2bn", "4.2", 6),
         ("$100 million in FY2026", "100", 9),
+        ("$500 million in FY2026", "500", 0),
+        ("$500 million in 2026", "500", 0),
+        ("$3 million in Q3", "3", 0),
     ],
 )
 def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:

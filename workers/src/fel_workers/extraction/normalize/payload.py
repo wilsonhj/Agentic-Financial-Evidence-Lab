@@ -215,11 +215,12 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
 
 
 def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: int) -> list[str]:
-    """Report fields whose scaled amount is 10x or more away from every stated one.
+    """Report fields whose scaled amount is 10x or more away from every sized one.
 
     An order-of-magnitude test rather than equality, so bounds derived from the
-    issuer's wording ("$120 million, plus or minus $2 million") still pass. Zero
-    is the same amount at every scale.
+    issuer's wording ("$120 million, plus or minus $2 million") still pass. A
+    number without a magnitude word (a year, a count) only supports a field that
+    equals it. Zero is the same amount at every scale.
     """
     stated = stated_magnitudes(raw_value)
     if not stated:
@@ -227,7 +228,10 @@ def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: in
     errors: list[str] = []
     for key, mantissa in mantissas.items():
         amount = mantissa.copy_abs().scaleb(scale)
-        if amount and not any(other / 10 < amount < other * 10 for other in stated):
+        if amount and not any(
+            other / 10 < amount < other * 10 if sized else amount == other
+            for other, sized in stated
+        ):
             errors.append(
                 f"scale contradicts raw_value: {key} {format_decimal(mantissa)} "
                 f"at scale {scale} vs {raw_value!r}"

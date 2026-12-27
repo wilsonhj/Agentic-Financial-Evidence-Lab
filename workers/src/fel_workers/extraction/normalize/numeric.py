@@ -263,8 +263,10 @@ _RANGE_JOINER_RE = re.compile(rf"\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)?\s*\(?
 _AND_JOINER_RE = re.compile(r"\s*and\s*", re.IGNORECASE)
 
 
-def stated_magnitudes(raw_value: str) -> list[Decimal]:
-    """Unsigned full amounts of the numbers in ``raw_value``.
+def stated_magnitudes(raw_value: str) -> list[tuple[Decimal, bool]]:
+    """Unsigned full amounts in ``raw_value``, each with whether a magnitude word sizes it.
+
+    Numbers glued to a letter ('FY2026', 'Q3') are period labels, not amounts.
 
     Empty when no number carries a magnitude word, because the text then says
     nothing about the exponent (it may sit in a table header, "in thousands").
@@ -274,7 +276,7 @@ def stated_magnitudes(raw_value: str) -> list[Decimal]:
     if not any(match.group("suffix") for match in matches):
         return []
     between = "between" in cleaned.lower()
-    magnitudes: list[Decimal] = []
+    magnitudes: list[tuple[Decimal, bool]] = []
     scale = 0
     following: re.Match[str] | None = None
     for match in reversed(matches):
@@ -287,7 +289,10 @@ def stated_magnitudes(raw_value: str) -> list[Decimal]:
                 scale = 0
         else:
             scale = 0
-        magnitudes.append(Decimal(match.group("body").replace(",", "")).scaleb(scale))
+        start = match.start("body")
+        if scale or not cleaned[start - 1 : start].isalpha():
+            amount = Decimal(match.group("body").replace(",", "")).scaleb(scale)
+            magnitudes.append((amount, bool(scale)))
         following = match
     return magnitudes
 
