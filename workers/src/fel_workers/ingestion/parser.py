@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import colorsys
 import hashlib
+import itertools
 import math
 import re
 import uuid
@@ -258,7 +259,9 @@ _MAY_HIDE = {
                 for side in ("before", "after", "start", "end")
             ),
         ),
-        re.compile(rf".*(?:\(|-[0-9]{{3}}|(?<![.0-9])[2-9][0-9]{{2}}(?:\.[0-9]*)?%|{_FAR}).*"),
+        re.compile(
+            rf".*(?:\(|-[0-9]{{3}}|-[0-9]{{2}}(?:\.[0-9]*)?%|(?<![.0-9])[2-9][0-9]{{2}}(?:\.[0-9]*)?%|{_FAR}).*"
+        ),
     ),
     **dict.fromkeys(
         (
@@ -270,6 +273,7 @@ _MAY_HIDE = {
     **dict.fromkeys(
         _SPACING, re.compile(rf".*(?:\(|-[0-9]{{2}}|-0*[1-9][0-9.]*+(?!pt|px|%)|{_FAR}).*")
     ),
+    # A smaller one is judged by the margin and padding beside it.
     "text-indent": re.compile(
         rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
     ),
@@ -301,10 +305,22 @@ _VISIBILITY = {
     "?": "visible",  # Perhaps, so that the element is doubtful but not left out.
 }
 _NUMBER = r"[-+]?(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:e[-+]?[0-9]++)?"
+# Two or three of these words may stand in any order.
+_DISPLAY_WORDS = [
+    *itertools.product(
+        ("", "block", "inline"),
+        ("flow", "flow-root", "flex", "grid", "table", "ruby", "math"),
+    ),
+    *itertools.product(("", "block", "inline"), ("", "flow", "flow-root"), ("list-item",)),
+]
+_DISPLAYS = {
+    " ".join(filter(None, order))
+    for words in _DISPLAY_WORDS
+    for order in itertools.permutations(words)
+}
 _VALID = {
     "display": re.compile(
-        r"none|contents|(?:(?:block|inline) )?(?:flow|flow-root|flex|grid|table|ruby)"
-        r"|(?:(?:block|inline) )?(?:(?:flow|flow-root) )?list-item|block|math"
+        rf"none|contents|block|{'|'.join(sorted(_DISPLAYS))}"
         r"|inline(?:-block|-flex|-grid|-table)?|-webkit-(?:inline-)?(?:box|flex)|ruby-text"
         r"|table-(?:row|cell|caption|column|(?:row|header|footer|column)-group)"
         r"|initial|inherit|unset|revert(?:-layer)?|\?"
@@ -725,6 +741,14 @@ def _flex(value: str) -> tuple[float, str]:
     return numbers[0] if numbers else 1, basis
 
 
+def _offset(value: str, unitless: bool) -> float:
+    """About how many pixels it is, on a page that is a thousand wide."""
+    size = _SIZE.fullmatch(value)
+    if size is None or not (size[2] or unitless):
+        return 0
+    return float(size[1]) * (10 if size[2] == "%" else _PIXELS.get(size[2], 0))
+
+
 def _factor(value: str) -> float:
     """The smallest number or percentage in it, or one if that is smaller."""
     found = re.findall(r"(?<![a-z0-9.])([0-9]++(?:\.[0-9]*+)?|\.[0-9]++)(%?)(?![a-z0-9.])", value)
@@ -777,12 +801,16 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     starts_tiny = False
     own_sizes: dict[str, bool] = {}
     shrinking: dict[str, float] = {}
+    offsets: dict[str, float] = {}  # The least that each may be.
     for declaration in _DECLARATION.findall(css) if readable else ():
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
             name, plain = (_unescaped(before, "[A-Za-z-]") or "").strip(), _unescaped(after)
             if plain is None:
-                _unsettle(wins, name, "!" in after)
+                _, mark, priority = after.partition("!")
+                important = (_unescaped(priority) or "").strip() == "important"
+                if important or not mark:
+                    _unsettle(wins, name, important)
                 continue
             declaration = f"{name}:{plain}"
         name, _, value = declaration.partition(":")
@@ -804,6 +832,14 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             # A zoom is no length, but may be worked out from some.
             sizes = value if name == "zoom" else _LENGTH.sub(_in_pixels, value)
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, (value, sizes)))
+        if name in ("margin", "padding"):
+            sides = value.split(" ")
+            left = sides[3] if len(sides) == 4 else sides[1] if len(sides) > 1 else value
+        else:
+            left = value if name in ("text-indent", "margin-left", "padding-left") else ""
+        if left:
+            edge = name.removesuffix("-left")
+            offsets[edge] = min(offsets.get(edge, math.inf), _offset(left, unitless))
         if name in ("scale", "zoom"):
             shrinking[name] = min(shrinking.get(name, 1), _factor(value))
         elif name in ("transform", "-webkit-transform"):
@@ -893,6 +929,10 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     )
     # A table inside may inherit a collapse.
     style.doubtful |= style.visibility == "collapse"
+    if tag in _CELLS:  # They have no margin.
+        offsets.pop("margin", None)
+    # The first line may start off the page.
+    style.doubtful |= offsets.get("text-indent", 0) < 0 and sum(offsets.values()) <= -100
     style.shrink = math.prod(shrinking.values(), start=min(max(seen, 0), 1))
     return style
 
@@ -1082,7 +1122,7 @@ class _FilingHTMLParser(HTMLParser):
                 if repeated or late:
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
-                    self._root.doubtful |= style.clips or style.tiny
+                    self._root.doubtful |= style.clips or style.tiny or style.shrink < 1
                     # Filers often set the colors that a browser starts with. They change
                     # nothing unless an earlier tag set others.
                     self._root.doubtful |= any(map(attrs.get, self._links)) or (

@@ -625,6 +625,17 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("transform:scale(0.2);opacity:0.2", True),
         ("transform:scale(0.5);-webkit-transform:scale(0.5);zoom:50%", False),
         ("aspect-ratio:1000/1;overflow:hidden", True),
+        ("text-indent:-299px", True),
+        ("text-indent:-99%", True),
+        ("margin-left:-99%", True),
+        ("margin:0 0 0 -99%", True),
+        ("text-indent:-252pt;margin-left:252pt", False),
+        ("text-indent:-252pt;padding:0 0 0 200pt", False),
+        ("text-indent:-252pt;padding:0 1pt", True),
+        ("text-indent:-252pt;margin-left:252pt;margin-left:0", True),
+        ("text-indent:-90px;margin-left:-90px", True),
+        ("text-indent:-15.385%;padding-left:13.333%", False),
+        ("text-indent:-0.5in", False),
         ("aspect-ratio:1000/1", False),
         ("aspect-ratio:auto;overflow:hidden", False),
         ("transform:scale(0.1) scale(0.1) scale(0.1)", True),
@@ -1159,6 +1170,7 @@ def test_an_escaped_override_may_show_a_hidden_paragraph(override: str) -> None:
     "style",
     [
         *("display:none;\\*:x", "display:none;colo\\72:red", "display:none!important;display:\\2a"),
+        "display:none;display:\\2a!unimportant",
         *("display:none;x:\\;display:block", "x:\\;;display:none", "x:\\\\;display:none"),
         "display:none;display:bloc\\212a",
     ],
@@ -1244,6 +1256,15 @@ def test_a_long_value_that_surely_hides_hides_paragraphs_too() -> None:
         assert _texts(_parse(f'<p style="{name}:{long}">Draft</p><p>Up</p>')) == ["Up"]
 
 
+@pytest.mark.parametrize(
+    "display", ["flow block", "table inline", "list-item flow-root block", "flow list-item"]
+)
+def test_the_words_of_a_display_may_stand_in_any_order(display: str) -> None:
+    assert _texts(_parse(f'<p style="display:none;display:{display}">Up</p>')) == ["Up"]
+    twice = f'<p style="display:none;display:{display} {display}">Draft</p><p>Up</p>'
+    assert _texts(_parse(twice)) == ["Up"]
+
+
 def test_a_later_value_settles_one_that_is_too_long() -> None:
     long = f"font-size:calc({'1px + ' * 300}1px)"
     assert _texts(_parse(f'<p style="{long};font-size:12px">Up</p>')) == ["Up"]
@@ -1257,6 +1278,13 @@ def test_nested_elements_multiply_what_they_shrink() -> None:
         assert _texts(_parse(around.format("Draft"))) == ["Once", "Again"]
         ended = f'<div style="{style}">Once</div><div style="opacity:0.3">Up</div>'
         assert _texts(_parse(ended)) == ["Once", "Up"]
+
+
+def test_a_body_that_fades_or_shrinks_the_page_hides_what_it_holds() -> None:
+    for style in ("opacity:0.05", "zoom:20%;opacity:0.3"):
+        for before in ("", "<body>", "<div>"):
+            html = f'{before}<body style="{style}"><div>Draft</div><p>Up</p>'
+            assert "Draft" not in _texts(parse_filing(html.encode()))
 
 
 def test_a_dark_color_scheme_gives_no_new_passage() -> None:
