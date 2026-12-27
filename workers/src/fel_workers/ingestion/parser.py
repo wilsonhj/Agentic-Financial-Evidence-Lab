@@ -94,7 +94,7 @@ _CELLS = ("td", "th")
 _ROW_GROUPS = ("tbody", "thead", "tfoot")
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
-_BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template"}
+_BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template", "html", "body"}
 # Start tag -> the open elements of the same list or table that it ends.
 _ENDS_ITEM = {"li": ("li",), **dict.fromkeys(("dd", "dt"), ("dd", "dt"))}
 _ENDS_TABLE_PART = {
@@ -106,21 +106,32 @@ _ENDS_TABLE_PART = {
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
-# Neither can hide anything itself, and a "/*" inside a string opens no comment.
+# None can hide anything itself, and a "/*" inside a string opens no comment.
 _CSS_STRING_OR_COMMENT = re.compile(
-    r"""(['"])(?:(?!\1)[^\\\r\n\f]|\\.)*+(\1)?|/\*.*?(?:\*/|$)""", re.DOTALL
+    r"""(['"])(?:(?!\1)[^\\\r\n\f]|\\.)*+(\1)?|/\*.*?(?:\*/|$)|(?<![\w-])url\([^()'"\\]*\)""",
+    re.DOTALL | re.IGNORECASE,
 )
 _SPACING = ("letter-spacing", "word-spacing")
 _SIDES = ("top", "right", "bottom", "left")
 _ZERO = re.compile(r"(?:.* )?[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?")
+_FAR = r"(?<![.0-9])[0-9]{4}|-0*[1-9][0-9.]*+(?:in|cm)|-0*[1-9][0-9][0-9.]*+(?!pt|px|%)"
 # The CSS properties that can hide text, with the values that may do so. A value that
 # cannot be judged counts. Browsers ignore properties that CSS does not define.
 _MAY_HIDE = {
     **dict.fromkeys(
         (
             *("all", "clip", "clip-path", "filter", "mask", "mask-image", "animation"),
-            *("inset", "offset", "-webkit-mask", "-webkit-mask-image", "-webkit-filter"),
-            *("-webkit-text-fill-color", "-webkit-clip-path", "-webkit-line-clamp"),
+            *(
+                "inset",
+                "inset-block",
+                "inset-inline",
+                "rotate",
+                "offset",
+                "-webkit-mask",
+                "-webkit-mask-image",
+                "-webkit-filter",
+            ),
+            *("-webkit-text-security", "-webkit-clip-path", "-webkit-line-clamp"),
         ),
         re.compile(r"(?!(?:auto|none|normal)$).*"),
     ),
@@ -128,35 +139,51 @@ _MAY_HIDE = {
     **dict.fromkeys(
         ("transform", "-webkit-transform", "scale", "translate"),
         re.compile(
-            r"[ 0.]*%?|.*(?:(?:scale\w*\(|,) ?[ 0.]*[,)]|[0-9]{3}|matrix|rotate|skew|var|calc).*"
+            r"0*(?:\.0*)?%?(?: .*)?|.*(?:matrix|rotate|skew|var|calc|(?<![.0-9])[0-9]{3}).*"
+            r"|.*scale\w*\((?:[^(),]{0,40},)? ?0*(?:\.0*)?%? ?[,)].*"
         ),
     ),
     "opacity": re.compile(rf"{_ZERO.pattern}|.*[(-].*"),
-    "color": re.compile(  # Four or eight digits, or a fourth number, are an opacity.
-        r"transparent|#[0-9a-f]{3}0|#[0-9a-f]{6}0[0-9a-f]|.*var.*"
-        r"|[a-z]+\((?:[^,/)]*,[^,/)]*,[^,/)]*,|[^/)]*/) ?0*(?:\.0*)?%? ?\)"
+    # Four or eight digits, or a fourth number, are an opacity.
+    **dict.fromkeys(
+        ("color", "-webkit-text-fill-color"),
+        re.compile(
+            r"transparent|#[0-9a-f]{3}0|#[0-9a-f]{6}0[0-9a-f]"
+            r"|(?!(?:rgb|hsl)a?\([^,/()]*(?:,[^,/()]*,[^,/()]*)?"
+            r"(?:[,/] ?(?:[1-9]|0?\.[1-9])[^()]*)?\)$).*\(.*"
+        ),
     ),
+    "font-size-adjust": _ZERO,
     "display": re.compile(r"(?![a-z -]+$).*|(?:.* )?none(?: .*)?"),
     # Moved off the page. Filers lift page numbers by small negative tops.
     **dict.fromkeys(
-        ("top", "bottom", "margin", *(f"margin-{side}" for side in _SIDES), *_SPACING),
-        re.compile(r".*(?:\(|-[0-9]{3}|(?<![.0-9])[0-9]{4}|-0*[1-9][0-9.]*+(?!pt|px|%)).*"),
+        ("top", "bottom", "margin", *(f"margin-{side}" for side in _SIDES)),
+        re.compile(rf".*(?:\(|-[0-9]{{3}}|{_FAR}).*"),
     ),
     **dict.fromkeys(
-        ("left", "right"), re.compile(r".*(?:\(|-|(?<![.0-9])(?:[0-9]{4}|[0-9]{3}.*%)).*")
+        (
+            "left",
+            "right",
+            *(f"inset-{a}-{b}" for a in ("block", "inline") for b in ("start", "end")),
+        ),
+        re.compile(rf".*(?:\(|-[0-9]{{2}}|[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"),
     ),
+    **dict.fromkeys(_SPACING, re.compile(r".*(?:\(|-[0-9]{2}|-0*[1-9][0-9.]*+(?!pt|px|%)).*")),
     "text-indent": re.compile(
-        r".*(?:\(|(?<![.0-9])(?:[0-9]{4}|[0-9]{3}.*%|[0-9]{2}[0-9.]*+(?!pt|px|%))).*"
+        rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
     ),
     "visibility": re.compile(r"(?!(?:visible|hidden|initial|inherit|unset|revert(?:-layer)?)$).*"),
     "z-index": re.compile(r".*-.*"),
 }
-_BOX = ("height", "max-height", "width", "max-width")
+_BOX = ("height", "max-height", "width", "max-width", "block-size", "inline-size", "line-height")
+_TINY = re.compile(r"[0-2]?(?:\.[0-9]*)?(?:pt|px)")
 _CLIPS = re.compile(r".*(?:hidden|clip).*")
 # A size that does not depend on the size around it.
-_OWN_SIZE = re.compile(
-    r"(?:.* )?[0-9.]++(?:pt|px|pc|in|cm|mm|rem)(?:[ /].*)?|[a-z-]*(?:small|medium|large)"
-)
+_LENGTH = r"[0-9.]++(?:pt|px|pc|in|cm|mm)|(?:xx?-|xxx-)?(?:small|large)|medium"
+_OWN_SIZE = {
+    "font-size": re.compile(rf"{_LENGTH}|initial"),
+    "font": re.compile(rf"(?:.* )?(?:{_LENGTH}) .+"),
+}
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
@@ -336,7 +363,7 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
         return left_out
     css = _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
-        lambda found: " '' " if found[2] else "\\" if found[1] else " ",
+        lambda found: "\\" if found[1] and not found[2] else " " if found[0][0] == "/" else " '' ",
         attrs.get("style") or "",
     ).lower()
     if "\\" in css or _unpaired(css):
@@ -344,30 +371,36 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
     visibility: set[str] = set()
     sized: set[bool | None] = set()
     limits = clips = False
+    tiny: set[str] = set()
     for declaration in css.split(";"):
         name, colon, value = declaration.partition(":")
         value, mark, priority = value.partition("!")
         name, value = name.strip(), " ".join(value.split())
         if not colon:
             continue
-        if name in _MAY_HIDE and (
-            _MAY_HIDE[name].fullmatch(value) or priority.strip() != ("important" if mark else "")
-        ):
+        valid = priority.strip() == ("important" if mark else "")
+        if name in _MAY_HIDE and (_MAY_HIDE[name].fullmatch(value) or not valid):
             return left_out
         if name == "visibility":
             visibility.add("visible" if value == "initial" else value)
         elif name in ("font", "font-size"):
-            unknown = "(" in value and ("var" in value or not re.search("[1-9]", value))
+            if name == "font":
+                value = re.sub(" ?/ ?[^ ]+", "", value)  # The height of its lines.
+            unknown = "(" in value and re.search(r"var|-|(?<![.0-9])0*\.?0+(?![.0-9])", value)
             zero = unknown or _ZERO.fullmatch(value)
-            sized.add(False if zero else True if _OWN_SIZE.fullmatch(value) else None)
+            sized.add(
+                False if zero else True if _OWN_SIZE[name].fullmatch(value) and valid else None
+            )
         elif name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
+        if name in ("height", "width") and _TINY.fullmatch(value):
+            tiny.add(name)
         # Whether text fits a larger box cannot be told without laying out the page.
         limits = limits or (
             (name in _BOX and _ZERO.fullmatch(value) is not None)
             or (name == "text-indent" and "-" in value)
         )
-    if limits and clips:
+    if clips and (limits or len(tiny) == 2):
         return left_out
     return (
         False,
@@ -421,7 +454,7 @@ class _FilingHTMLParser(HTMLParser):
         self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide or show text.
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
-        self._root_sized = True  # Unless <html> or <body> set a font size of zero.
+        self._doctype = False
         self._root_hidden = False  # By <html> or <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -498,12 +531,12 @@ class _FilingHTMLParser(HTMLParser):
             if self._innermost(name) > table:
                 self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
-        if tag in ("html", "body"):
+        if tag not in _VOID_TAGS:
             left_out, own, sized = _hiding(tag, attrs)
-            self._root_hidden |= left_out or own == "hidden"
-            self._root_sized = self._root_sized and sized is not False
-        elif tag not in _VOID_TAGS:
-            left_out, own, sized = _hiding(tag, attrs)
+            if tag in ("html", "body"):
+                self._root_hidden |= left_out
+            elif tag == "table" and sized is None and not self._doctype:
+                sized = True  # Without a doctype, a table does not inherit the font size.
             index = len(self._open)
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
@@ -530,6 +563,8 @@ class _FilingHTMLParser(HTMLParser):
         A browser ignores the end tag of most inline elements that hold an open
         block, and one that would end a table cell or table around it.
         """
+        if tag in ("html", "body"):
+            return  # What follows still belongs to them.
         if tag in _HEADING_LEVELS:  # The end tag of any heading ends the open one.
             tag = max(_HEADING_LEVELS, key=self._innermost)
         index = self._innermost(tag)
@@ -602,7 +637,7 @@ class _FilingHTMLParser(HTMLParser):
             self._sized_at.pop()
         return (
             not self._visibility_at or self._open[self._visibility_at[-1]].visibility == "visible"
-        ) and bool(self._open[self._sized_at[-1]].sized if self._sized_at else self._root_sized)
+        ) and (not self._sized_at or self._open[self._sized_at[-1]].sized is True)
 
     def _track_visibility(self) -> None:
         """Start or end a hidden range where the text turns invisible or visible."""
@@ -728,6 +763,9 @@ class _FilingHTMLParser(HTMLParser):
                     self._pos,
                 )
             )
+
+    def handle_decl(self, decl: str) -> None:
+        self._doctype = self._doctype or decl.lower().startswith("doctype")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_startendtag(tag, attrs)

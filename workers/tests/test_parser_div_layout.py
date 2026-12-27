@@ -406,9 +406,18 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("text-underline-color:#000000;layout-grid-mode:char", False),
         ("transform:scale(0.67);transform-origin:top left", False),
         ("transform:translate(0,-50%)", False),
+        ("transform:scale(0.667)", False),
+        ("transform:translate(0,0) scale(1.000)", False),
+        ("position:relative;left:-1pt;margin-top:-1em", False),
+        ("-webkit-text-fill-color:#000", False),
+        ("font:normal 10pt / 0 Arial", False),
+        ("background-image:url(data:image/png;base64,AA==)", False),
         ("zoom:min(1, calc((100vw - 32px) / 612pt))", False),
         ("font-size:calc(1em + 2pt);color:rgba(0, 0, 0, 1)", False),
         ("color:hsl(0 0% 0%)", False),
+        ("color:rgb(0 0 0 / 50%)", False),
+        ("color:000000", False),
+        ("text-indent:-252pt;margin-left:252pt", False),
         ("height:0;line-height:0", False),
         ("position:relative;top:-9pt;overflow:hidden", False),
         ("opacity:0", True),
@@ -445,6 +454,22 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("clip-path:inset(100%)", True),
         ("transform:scale(0)", True),
         ("transform:scale(1, 0)", True),
+        ("transform:scale(0%)", True),
+        ("position:absolute;width:1px;height:1px;overflow:hidden", True),
+        ("line-height:0;overflow:hidden", True),
+        ("inset-inline-start:-9999px", True),
+        ("color:rgba(0,0,0,-1)", True),
+        ("color:rgba(0,0,0,0.01)", True),
+        ("font-size:calc(10pt * .0)", True),
+        ("scale:0 1", True),
+        ("text-indent:-999px", True),
+        ("margin-top:-9in", True),
+        ("block-size:0;overflow:hidden", True),
+        ("color:rgb(0 0 0 / calc(1 - 1))", True),
+        ("-webkit-text-fill-color:transparent", True),
+        ("font-size:calc(10pt - 10pt)", True),
+        ("font-size:min(0pt, 10pt)", True),
+        ("font-size-adjust:0", True),
         ("transform:translateX(-9999px)", True),
         ("all:initial", True),
         ("filter:opacity(0)", True),
@@ -530,8 +555,23 @@ def test_text_with_its_own_size_shows_inside_a_size_of_zero(zero: str) -> None:
     for unset in ("font-size:100%", "font-size:2em", "font-weight:bold", "visibility:visible"):
         assert _texts(_parse(inside.format(unset))) == []
     assert _texts(_parse(inside.format("font-size:10pt;visibility:hidden"))) == []
-    root = f'<body style="{zero}"><p>Draft</p><p style="font-size:10pt">Cash</p></body>'
-    assert _texts(parse_filing(root.encode())) == ["Cash"]
+    after = inside.format("font:100% / 12pt Arial")
+    assert _texts(_parse(after)) == []
+    root = (
+        f'<!DOCTYPE html><body style="{zero}">Draft<p style="font-size:10pt">Cash</p><p>Draft</p>'
+    )
+    assert _texts(parse_filing(f"{root}<h1>Draft</h1></body>".encode())) == ["Cash"]
+
+
+def test_a_table_does_not_inherit_a_font_size_of_zero_without_a_doctype() -> None:
+    html = '<div style="font-size:0"><table><tr><td>Cash</td></tr></table></div>'
+    assert _texts(parse_filing(html.encode())) == ["Cash"]
+    assert _texts(parse_filing(f"<!DOCTYPE html>{html}".encode())) == []
+
+
+def test_text_can_be_visible_in_an_invisible_body() -> None:
+    html = '<body style="visibility:hidden">x<p style="visibility:visible">Cash</p>Draft</body>'
+    assert _texts(parse_filing(html.encode())) == ["Cash"]
 
 
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
