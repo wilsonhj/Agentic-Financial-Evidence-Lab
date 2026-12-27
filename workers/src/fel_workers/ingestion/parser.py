@@ -124,14 +124,21 @@ _CSS_STRING_OR_COMMENT = re.compile(
 )
 _SPACING = ("letter-spacing", "word-spacing")
 _SIDES = ("top", "right", "bottom", "left")
+_MAX_VALUE = 1000  # No filer writes a longer one; it bounds the work.
+_LOGICAL_SIDES = tuple(
+    f"{axis}{end}" for axis in ("block", "inline") for end in ("", "-start", "-end")
+)
 _ZERO = re.compile(r"(?:.* )?[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?")
 _FAR = (
     r"[0-9.]e[-+]?[0-9]|(?<![.0-9])[0-9]{4}|-0*[1-9][0-9.]*+(?:in|cm)"
     r"|-0*[1-9][0-9][0-9.]*+(?!pt|px|%)"
-    r"|[1-9][0-9.]*+(?:[sld]?v|cq)(?:w|h|i|b|min|max)"  # Of the window or a box.
+    r"|(?<![.0-9])[0.]*+[1-9][0-9.]*+(?:[sld]?v|cq)(?:w|h|i|b|min|max)"  # Of the window or a box.
 )
 # A scale of a tenth or more and a move that stays near.
-_FACTOR = r" ?(?:0*+[1-9][0-9]*+(?:\.[0-9]*+)?|0*+\.[1-9][0-9]*+)%? ?"
+_FACTOR = (
+    r" ?(?:0*+[1-9][0-9]{1,3}+(?:\.[0-9]*+)?%"
+    r"|0*+[1-9][0-9]?+(?:\.[0-9]*+)?(?![0-9%])|0*+\.[1-9][0-9]*+(?!%)) ?"
+)
 _SHIFT = r" ?-?[0-9]{1,2}(?:\.[0-9]*+)?(?:pt|px|%)? ?"
 # The CSS properties that can hide text, with the values that may do so. A value that
 # cannot be judged counts. Browsers ignore properties that CSS does not define.
@@ -149,6 +156,8 @@ _MAY_HIDE = {
                 "-webkit-filter",
             ),
             *("-webkit-text-security", "-webkit-clip-path", "-webkit-line-clamp"),
+            *("content", "mask-border", "mask-border-source", "border-shape"),
+            *("-webkit-mask-box-image", "-webkit-mask-box-image-source"),
         ),
         re.compile(r"(?!(?:auto|none|normal)$).*"),
     ),
@@ -175,17 +184,35 @@ _MAY_HIDE = {
             r"(?:[,/] ?(?:[1-9][0-9.]*|0?\.[1-9][0-9]*|[1-9][0-9][0-9.]*%) ?)?\)$).*\(.*"
         ),
     ),
-    "font-size-adjust": _ZERO,
+    **dict.fromkeys(("contain", "container-type"), re.compile(r".*(?:strict|size).*")),
+    "font-size-adjust": re.compile(
+        r"(?!(?:none|from-font|(?:[a-z-]+ )?(?:0?\.[1-9][0-9]*|[1-9](?:\.[0-9]*)?))$).*"
+    ),
+    "line-height": re.compile(rf".*(?:{_FAR}).*"),
+    # Less than a tenth, or a hundred times.
+    "zoom": re.compile(r"0*\.0.*|0*[0-9](?:\.[0-9]*)?%|[0-9]{3,}(?:\.[0-9]*)?|[0-9]{5}.*"),
     # Moved off the page. Filers lift page numbers by small negative tops.
     **dict.fromkeys(
-        ("top", "bottom", "margin", *(f"margin-{side}" for side in _SIDES)),
-        re.compile(rf".*(?:\(|-[0-9]{{3}}|{_FAR}).*"),
+        (
+            *("top", "bottom"),
+            *(
+                f"{edge}{side}"
+                for edge in ("margin", "padding")
+                for side in ("", *(f"-{side}" for side in (*_SIDES, *_LOGICAL_SIDES)))
+            ),
+            *(
+                f"-webkit-{edge}-{side}"
+                for edge in ("margin", "padding")
+                for side in ("before", "after", "start", "end")
+            ),
+        ),
+        re.compile(rf".*(?:\(|-[0-9]{{3}}|(?<![.0-9])[2-9][0-9]{{2}}(?:\.[0-9]*)?%|{_FAR}).*"),
     ),
     **dict.fromkeys(
         (
             "left",
             "right",
-            *(f"inset-{a}-{b}" for a in ("block", "inline") for b in ("start", "end")),
+            *(f"inset-{side}" for side in _LOGICAL_SIDES if side.count("-")),
         ),
         re.compile(rf".*(?:\(|-[0-9]{{2}}|[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"),
     ),
@@ -200,8 +227,10 @@ _MAY_HIDE = {
 _BOX = (
     *("height", "max-height", "width", "max-width", "line-height"),
     *("block-size", "max-block-size", "inline-size", "max-inline-size"),
+    *(f"-webkit-{limit}logical-{side}" for limit in ("", "max-") for side in ("height", "width")),
+    *("grid-auto-rows", "grid-template-rows", "column-height"),
 )
-_TINY = re.compile(r"[0-2]?(?:\.[0-9]*)?(?:pt|px)")
+_TINY = re.compile(r"[0-2]?(?:\.[0-9]*)?(?:pt|px|%)")
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -558,7 +587,10 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
             return "", False
         if number == 0:
             return "zero", False
-        # Too small to read: about a pixel, or a tenth of the size around it.
+        if number >= 1000:  # Too large to be on the page.
+            return "own", True
+        # Too small to read: less than a pixel, or a tenth of the size around it. Many
+        # filings set 1pt around a spacer or around text with a size of its own.
         if re.fullmatch(_RELATIVE_UNIT, unit):
             return "relative", number < (10 if unit == "%" else 0.1)
         if unit == "lh":  # Of the line height around it, which is not tracked.
@@ -612,6 +644,10 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         )
         if value in ("", "?") or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
+        if len(value) > _MAX_VALUE:
+            style.doubtful = True
+            continue
+        name = "opacity" if name == "-webkit-opacity" else name
         if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
         if name in ("color", "background-color") and _HEX.fullmatch(value):
@@ -644,7 +680,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
                     wins[changed] = (bool(mark), new)
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
-        # Whether text fits a larger box cannot be told without laying out the page.
+        # Whether text fits a larger box cannot be told without laying out the page. Some
+        # filings lay out every page in such a box, so the text in one is not doubtful.
         limits = limits or (
             (name in _BOX and (_ZERO.fullmatch(value) or _TINY.fullmatch(value)) is not None)
             or (name == "text-indent" and "-" in value)
