@@ -283,6 +283,7 @@ _PLAIN_LINE = re.compile(
     r"(?:(?:none|underline|overline|line-through|blink|solid|double|dotted|dashed|wavy|auto|all"
     r"|from-font|currentcolor|initial|inherit|unset|revert|revert-layer)(?: |$))+"
 )
+_ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^0-9a-f\r\n\f]))")
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -673,15 +674,30 @@ def _is_tiny(size: str) -> bool:
     return "(" in size or (known is not None and float(known[1]) * _PIXELS.get(known[2], 0) < 3)
 
 
+def _escaped(found: re.Match[str]) -> str:
+    return chr(min(int(found[1], 16), 0x10FFFF)).lower() if found[1] else found[2]
+
+
+def _unescaped(css: str) -> str | None:
+    """The CSS without its escapes, or None if they stand for more than parts of a word."""
+    if not all(re.fullmatch(r"[a-z0-9_-]", _escaped(found)) for found in _ESCAPE.finditer(css)):
+        return None
+    plain = _ESCAPE.sub(_escaped, css)
+    return None if "\\" in plain else plain
+
+
 def _flex(value: str) -> tuple[float, str]:
-    """How a flex shorthand lets a box grow, and the size that it starts from."""
-    words = value.split(" ")
-    numbers = [float(word) for word in words if (size := _SIZE.fullmatch(word)) and not size[2]]
-    sizes = [word for word in words if "(" in word or ((s := _SIZE.fullmatch(word)) and s[2])]
-    if not numbers and not sizes:
-        return 0, "auto"  # Or a keyword, which starts from the size of the text.
+    """How much a flex shorthand surely lets a box grow, and the size that it starts from."""
+    words = [(word, _SIZE.fullmatch(word)) for word in value.split(" ")]
+    numbers = [float(size[1]) for _, size in words if size and not size[2]]
+    sizes = [word for word, size in words if "(" in word or (size and size[2])]
+    known = sum(word in ("auto", "content") for word, _ in words)
+    if "(" in value or len(numbers) + len(sizes) + known < len(words):
+        return 0, sizes[0] if sizes else "auto"
     grow = numbers[0] if numbers else 1
-    return grow, sizes[0] if sizes else str(numbers[2]) if len(numbers) > 2 else "0px"
+    if sizes or known:
+        return grow, sizes[0] if sizes else "auto"
+    return grow, "0px" if len(numbers) < 3 else str(numbers[2])
 
 
 def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
@@ -717,9 +733,18 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         wins["font-size"] = (False, "own")
     limits = tiny = clips = lined = shrinks = False
     struck = tag in ("del", "s", "strike")
-    grow, basis = 0.0, "auto"
+    grows: list[float] = []
+    starts_tiny = False
     own_sizes: dict[str, bool] = {}
     for declaration in css.split(";") if readable else ():
+        if "\\" in declaration:
+            plain = _unescaped(declaration)
+            if plain is None:  # It may set any property to any value.
+                for changed in _VALID:
+                    if "!" in declaration or not wins.get(changed, (False, ""))[0]:
+                        wins[changed] = (False, "relative" if changed == "font-size" else "?")
+                continue
+            declaration = plain
         name, _, value = declaration.partition(":")
         value, mark, priority = value.partition("!")
         name, value, priority = (
@@ -777,10 +802,12 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             shrinks = shrinks or not (told or name in ("height", "width") or value == "none")
         if name in ("flex", "-webkit-flex"):
             grow, basis = _flex(value)
+            grows.append(grow)
+            starts_tiny = starts_tiny or _is_tiny(basis)
         elif name in ("flex-basis", "-webkit-flex-basis"):
-            basis = value
-        elif name in ("flex-grow", "-webkit-flex-grow") and re.fullmatch(_NUMBER, value):
-            grow = float(value)
+            starts_tiny = starts_tiny or _is_tiny(value)
+        elif name in ("flex-grow", "-webkit-flex-grow"):
+            grows.append(float(value) if re.fullmatch(_NUMBER, value) else 0)
         if name.removeprefix("-webkit-").startswith("text-decoration"):
             struck = struck or re.search(r"line-through|\(|inherit|revert", value) is not None
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
@@ -790,7 +817,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         # filings lay out every page in such a box, so the text in one is not doubtful.
         tiny = tiny or (name in _BOX and any(map(_is_tiny, re.split("[ /]+", value))))
         limits = limits or tiny or (name == "text-indent" and "-" in value)
-    if grow < 0.1 and _is_tiny(basis):
+    if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
         limits = tiny = True
     style.doubtful |= (clips and limits) or (struck and lined)
     # A box of its own height and width does not shrink around what it holds.
@@ -863,6 +890,7 @@ class _FilingHTMLParser(HTMLParser):
         # Those that set a color, with the text colors and backgrounds that apply in them,
         # and whether a reader could take one for the other.
         self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool]] = []
+        self._root_attrs: dict[str, set[str]] = {"html": set(), "body": set()}
         self._root_colored = False  # Whether <html> or <body> set an unusual color.
         # The colors of links, which <body> may change.
         self._links: dict[str, _Rgb] = {"link": _LINK, "vlink": _VISITED}
@@ -940,6 +968,7 @@ class _FilingHTMLParser(HTMLParser):
         template = self._innermost("template")
         if (
             self._reads_tags_as_text()
+            or (tag in ("html", "body") and template >= 0)
             or (tag in _TABLE_PARTS and max(template, self._innermost("table")) < 0)
             or (tag == "form" and self._form is not None and template < 0)
         ):
@@ -975,13 +1004,18 @@ class _FilingHTMLParser(HTMLParser):
                 self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS:
+            repeated = tag in self._root_attrs and bool(self._open_at[tag])
+            if tag in self._root_attrs:
+                # Such a tag adds only the attributes that no earlier one has set.
+                attrs = {k: v for k, v in attrs.items() if k not in self._root_attrs[tag]}
+                self._root_attrs[tag].update(attrs)
             style = _style(tag, attrs, unitless=not self._doctype)
             if tag == "body":
                 self._links |= {
                     name: _html_color(color) for name in self._links if (color := attrs.get(name))
                 }
-            elif tag == "a" and "href" in attrs and style.inks is None:
-                style.inks = frozenset(self._links.values())
+            elif tag == "a" and "href" in attrs and (style.inks is None or None in style.inks):
+                style.inks = (style.inks or frozenset()) | set(self._links.values())
             if tag in ("html", "body"):
                 self._root.left_out |= style.left_out
                 self._root.doubtful |= style.doubtful
@@ -990,7 +1024,8 @@ class _FilingHTMLParser(HTMLParser):
                 )
                 # Sizes in units of the root are then zero too.
                 self._root.doubtful |= tag == "html" and style.size == "zero"
-                if len(self._open) > len(self._open_at["html"]) + len(self._open_at["body"]):
+                roots = len(self._open_at["html"]) + len(self._open_at["body"])
+                if repeated or len(self._open) > roots:
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
                     self._root.doubtful |= style.clips or style.tiny
@@ -1200,10 +1235,13 @@ class _FilingHTMLParser(HTMLParser):
         self._track_visibility()
 
     def _record_hidden(self, element: _OpenElement) -> None:
-        if element.style.left_out:
-            self._hidden_ranges.append((element.start, self._pos))
-        elif element.style.doubtful:
-            self._doubtful_ranges.append((element.start, self._pos))
+        if not (element.style.left_out or element.style.doubtful):
+            return
+        ranges = self._hidden_ranges if element.style.left_out else self._doubtful_ranges
+        found = (element.start, self._pos)
+        # Many elements may open again and end together. One range does for all.
+        if found[0] < found[1] and ranges[-1:] != [found]:
+            ranges.append(found)
 
     def _visibility(self) -> str | None:
         """The visibility here, by the innermost element that sets one."""

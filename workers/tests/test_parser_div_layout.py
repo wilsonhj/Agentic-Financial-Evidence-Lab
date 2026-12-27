@@ -8,6 +8,7 @@ import uuid
 
 import pytest
 
+from fel_workers.ingestion import parser as parser_module
 from fel_workers.ingestion.parser import ROOT_HEADING, ParsedDocument, parse_filing
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
@@ -1002,6 +1003,9 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
         ('<div style="flex:1 1 0px;overflow:hidden">Up</div>', ["Up"]),
         ('<div style="flex-basis:0;flex-grow:1;overflow:hidden">Up</div>', ["Up"]),
         ('<div style="flex:none;overflow:hidden">Up</div>', ["Up"]),
+        ('<div style="flex:0 0 0px;flex:1 bad;overflow:hidden">Draft</div>', []),
+        ('<div style="flex:0 0 0px!important;flex:1;overflow:hidden">Draft</div>', []),
+        ('<div style="flex-basis:0;flex-grow:var(--x);overflow:hidden">Draft</div>', []),
         # A box with a size of its own does not shrink around the one inside.
         (
             '<div style="overflow:hidden;height:11in;width:8in"><span style="width:1pt">Up</span>'
@@ -1039,6 +1043,12 @@ def test_a_reset_with_a_variable_keeps_a_size_of_zero_from_around_it() -> None:
         ('<body link="white"><div><a href="x">Draft</a> <a name="x">Up</a></div>', ["Up"]),
         ('<body link="white"><div><a href="x" style="color:black">Up</a></div>', ["Up"]),
         ('<div style="color:white"><a href="x">Up</a></div>', ["Up"]),
+        # An invalid color leaves the link its own, and an earlier <body> counts.
+        ('<body link="white"><div><a href="x" style="color:revert">Draft</a></div>', []),
+        (
+            '<body link="white"><body link="black" text="black"><div><a href="x">Draft</a></div>',
+            [],
+        ),
         (
             '<div style="background-color:#0000ee;color:white"><a href="x">Draft</a> Up</div>',
             ["Up"],
@@ -1046,7 +1056,14 @@ def test_a_reset_with_a_variable_keeps_a_size_of_zero_from_around_it() -> None:
     ],
 )
 def test_a_link_has_a_color_of_its_own(html: str, texts: list[str]) -> None:
-    assert _texts(_parse(html)) == texts
+    assert _texts(parse_filing(html.encode())) == texts
+
+
+def test_a_repeated_body_adds_only_attributes_that_no_earlier_one_set() -> None:
+    draft = '<body text="white"><body text="black"><div>Draft</div><p>Up</p>'
+    assert "Draft" not in _texts(parse_filing(draft.encode()))
+    shown = '<body style="color:black"><body style="display:none"><p>Up</p>'
+    assert _texts(parse_filing(shown.encode())) == ["Up"]
 
 
 def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
@@ -1061,6 +1078,33 @@ def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
     assert _texts(_parse('<div><body text="white">Draft</div><p>Up</p>')) == ["Up"]
     draft = '<div style="overflow:hidden;height:100%">Draft</div>'
     assert _texts(_parse(f'<div><body style="height:0">{draft}</div><p>Up</p>')) == ["Up"]
+
+
+@pytest.mark.parametrize(
+    "override",
+    ["display:\\62 lock", "d\\69splay:block", "display:b\\lock", "\\*:x", "x:\\;display:block"],
+)
+def test_an_escaped_override_may_show_a_hidden_paragraph(override: str) -> None:
+    style = f'style="display:none;{override}"'
+    assert _texts(_parse(f"<p {style}>Up</p><div {style}>Draft</div>")) == ["Up"]
+
+
+def test_an_escaped_declaration_may_hide() -> None:
+    assert _texts(_parse('<p style="display:n\\6fne">Draft</p><p>Up</p>')) == ["Up"]
+
+
+def test_elements_that_open_again_together_add_one_range() -> None:
+    left_open = "".join(f"<b hidden class=c{n}>" for n in range(100))
+    parser = parser_module._FilingHTMLParser()
+    parser.feed(f"<div>{left_open}</div>" + "<div>x</div>" * 50)
+    parser.close()
+    assert len(parser._hidden_ranges) <= 51
+
+
+def test_a_body_in_a_template_does_not_hide_the_filing() -> None:
+    for tag in ("body", "html"):
+        draft = f'<template><{tag} style="opacity:0"></template>'
+        assert _texts(_parse(f"{draft}<p>Revenue grew.</p>")) == ["Revenue grew."]
 
 
 def test_a_reset_with_a_variable_may_show_a_hidden_paragraph() -> None:
