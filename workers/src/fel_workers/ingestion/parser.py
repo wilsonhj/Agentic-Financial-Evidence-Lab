@@ -85,10 +85,10 @@ _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_L
 _UNSEEN_TAGS = frozenset("title style script template iframe noembed noframes".split())
 # In these a browser reads every tag but the end tag as text.
 _TEXT_TAGS = ("title", "iframe", "noembed", "noframes", "noscript")
-# A browser shows something else in place of what these hold.
-_REPLACED_TAGS = frozenset("audio canvas meter progress rp video".split())
+# A browser shows something else, or nothing, in place of what these hold.
+_REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
-_SELDOM_SEEN_TAGS = frozenset("datalist details noscript object svg".split())
+_SELDOM_SEEN_TAGS = frozenset("datalist details marquee object".split())
 _VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
@@ -106,6 +106,9 @@ _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
 _MAX_UNCLOSED = 100  # Not a rule of browsers: it bounds the work on a hostile filing.
 _MARKERS = (*_SCOPES, "template")  # An unclosed formatting element ends with these.
 _BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template", "html", "body"}
+# The other blocks go inside no formatting element that a browser would have to reopen.
+_REOPENS = ("applet", "button", "marquee", "object", "xmp")
+_ENDED_FORM = "ended form"  # Stands for one that still holds open blocks.
 # Start tag -> the open elements of the same list or table that it ends.
 _ENDS_ITEM = {"li": ("li",), **dict.fromkeys(("dd", "dt"), ("dd", "dt"))}
 _ENDS_TABLE_PART = {
@@ -168,6 +171,7 @@ _MAY_HIDE = {
                 "inset-block",
                 "inset-inline",
                 "offset",
+                "offset-path",
                 "-webkit-mask",
                 "-webkit-mask-image",
                 "-webkit-filter",
@@ -204,6 +208,19 @@ _MAY_HIDE = {
     **dict.fromkeys(("contain", "container-type"), re.compile(r".*(?:strict|size).*")),
     "font-size-adjust": re.compile(
         r"(?!(?:none|from-font|(?:[a-z-]+ )?(?:0?\.[1-9][0-9]*|[1-9](?:\.[0-9]*)?))$).*"
+    ),
+    # A wide border pushes the text away. A color may hold many digits too.
+    **dict.fromkeys(
+        (
+            f"{border}{part}"
+            for border in (
+                "border",
+                *(f"border-{side}" for side in (*_SIDES, *_LOGICAL_SIDES)),
+                *(f"-webkit-border-{side}" for side in ("before", "after", "start", "end")),
+            )
+            for part in ("", "-width")
+        ),
+        re.compile(r"(?:.* )?\+?(?:0*[1-9][0-9]{3}|[0-9.]++e[-+0-9]).*"),
     ),
     "line-height": re.compile(rf".*(?:\(|{_FAR}).*|[0-9]{{3,}}(?:\.[0-9]*)?"),
     # A tenth to a hundred times. Browsers take zero for one, and filers fit a page to the window.
@@ -864,7 +881,9 @@ class _FilingHTMLParser(HTMLParser):
             or (tag == "form" and self._in_form and template < 0)
         ):
             return  # A browser ignores it.
-        self._in_form |= tag == "form"
+        self._in_form |= tag == "form" and template < 0
+        # Other rules tell what these show and what ends them. No filing seen has one.
+        self._root.doubtful |= tag in ("math", "svg")
         # By the older rules, a table stays inside the paragraph.
         ends_paragraph = tag in _ENDS_PARAGRAPH and (tag != "table" or self._doctype)
         if ends_paragraph and self._innermost("p") > unseen:
@@ -901,7 +920,7 @@ class _FilingHTMLParser(HTMLParser):
                     style.left_out = True
             if tag in ("a", "button", "nobr"):  # None holds another.
                 self._close_element(tag)
-            if tag not in _BLOCKS and tag not in _UNSEEN_TAGS:
+            if tag in _REOPENS or (tag not in _BLOCKS and tag not in _UNSEEN_TAGS):
                 self._reopen()
             self._push(tag, style, frozenset(attrs.items()))
             self._track_visibility()
@@ -975,6 +994,8 @@ class _FilingHTMLParser(HTMLParser):
             self._wait(waiting)
             if ended is not None:
                 return
+        if tag == "form" and self._innermost("template") < 0:
+            self._in_form = False
         if index < 0:
             return
         within = max(self._innermost("template"), self._innermost("table"))
@@ -991,7 +1012,6 @@ class _FilingHTMLParser(HTMLParser):
             elif tag == "p":
                 bound = max(bound, self._innermost("button"))
             elif tag == "form" and self._innermost("template") < 0:
-                self._in_form = False
                 if index >= bound:
                     self._end_form(index)
                 return
@@ -1001,7 +1021,10 @@ class _FilingHTMLParser(HTMLParser):
             self._end_formatting(index)
 
     def _end_form(self, index: int) -> None:
-        """End a form while the other blocks inside it stay open, as a browser does."""
+        """End a form while the other blocks inside it stay open, as a browser does.
+
+        They are still inside it, so what hides the form hides them until they end.
+        """
         while self._open[-1].tag in ("dd", "dt", "li", "p", "rp", "rt"):
             self._close_from(len(self._open) - 1)
         if index == len(self._open) - 1:
@@ -1009,7 +1032,9 @@ class _FilingHTMLParser(HTMLParser):
             return
         for indexes in (self._blocks_at, self._bounds_at):
             del indexes[bisect_left(indexes, index)]
-        self._end_early([index])
+        self._open_at["form"].pop()
+        self._open_at[_ENDED_FORM].append(index)
+        self._open[index].tag = _ENDED_FORM
 
     def _end_formatting(self, index: int) -> None:
         """End one element while the blocks inside it stay open.
@@ -1020,11 +1045,6 @@ class _FilingHTMLParser(HTMLParser):
         ended = [index]
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())
-        self._end_early(ended)
-
-    def _end_early(self, ended: list[int]) -> None:
-        """End these elements and no other inside them."""
-        first = min(ended)
         colored = False
         for i in ended:
             colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
@@ -1033,7 +1053,7 @@ class _FilingHTMLParser(HTMLParser):
             self._open_at[""].append(i)
             self._open[i] = _OpenElement("", self._pos, _Style())
         inside = []
-        while colored and self._colors and self._colors[-1][0] >= first:
+        while colored and self._colors and self._colors[-1][0] >= index:
             inside.append(self._colors.pop()[0])
         if len(inside) > _MAX_UNCLOSED:
             self._root.doubtful = True
@@ -1045,6 +1065,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def _close_from(self, index: int) -> None:
         """Close this element and all inside it."""
+        while index and self._open[index - 1].tag == _ENDED_FORM:
+            index -= 1
         unclosed: list[_OpenElement] = []
         while len(self._open) > index:
             element = self._open.pop()

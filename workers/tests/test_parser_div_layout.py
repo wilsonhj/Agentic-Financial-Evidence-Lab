@@ -506,6 +506,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("transform:scale(1%)", True),
         ("contain:strict", True),
         ("content:url(a.png)", True),
+        ("border-top:9999px solid white", True),
+        ("border-left:99in solid white", True),
+        ("border:1px solid #000000", False),
+        ("offset-path:path('M-9999 0L0 0')", True),
+        ("offset-path:none", False),
+        ("zoom:1E-2", True),
         ("font-size-adjust:0.01", True),
         ("font-size-adjust:0.5", False),
         ("font-size:9999px", True),
@@ -876,10 +882,15 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
     [
         # The end of a form leaves the blocks inside it open.
         ("<form><div hidden>Draft</form> 999</div><div>Up</div>", ["Up"]),
-        ("<form hidden>Draft<div>Draft</form>Up</div>", ["Up"]),
+        # They are still inside it.
+        ("<form hidden>Draft<div>Draft</form> 999</div>Up", ["Up"]),
+        ("<form hidden>Draft<b>Draft</form> 999</b><div>Up</div>", ["Up"]),
         ("<form><ul><li hidden>Draft</form> 999</ul>Up", ["Up"]),
         # A form inside another is ignored, even after a block ended the first.
         ("<form><form hidden>Up</form>", ["Up"]),
+        ("<div><form></div></form><form hidden>Draft</form><div>Up</div>", ["Up"]),
+        ("<template><form></template><form hidden>Draft</form><div>Up</div>", ["Up"]),
+        ("<noscript><p hidden>Draft</p></noscript><p>Up</p>", ["Up"]),
         # No tag in a button ends a paragraph around it, and no button holds another.
         ("<p hidden>Draft<button><div>999</div></button></p><div>Up</div>", ["Up"]),
         ("<div><button hidden>Draft<button>Up</button></div>", ["Up"]),
@@ -892,6 +903,13 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
 )
 def test_tags_end_and_open_elements_as_in_a_browser(html: str, texts: list[str]) -> None:
     assert _texts(_parse(html)) == texts
+
+
+@pytest.mark.parametrize("tag", ["math", "svg"])
+def test_no_new_passage_comes_from_a_filing_with_a_formula_or_drawing(tag: str) -> None:
+    # A browser shows only some of the text in one, and other tags end it.
+    parsed = _parse(f"<div>Revenue was <{tag}>999</{tag}> 10.</div><p>Up</p>")
+    assert _texts(parsed) == ["Up"]
 
 
 def test_a_long_value_that_surely_hides_hides_paragraphs_too() -> None:
@@ -941,6 +959,8 @@ def test_a_table_left_open_in_a_template_does_not_end_the_one_around_it() -> Non
             " 999</div>",
             ["Up"],
         ),
+        ("<div><div><b {}>Draft</div><marquee>999</marquee></b> Up</div>", ["Up"]),
+        ("<div><div><b {}>Draft</div><button>999</button></b> Up</div>", ["Up"]),
         # Only three that are alike open again, so none pushes out the hidden one.
         ("<div><div><b {}><b><b><b>Draft</div> 999</div>", []),
         ("<div><div><b {}><b><b><b>Draft</div></b></b></b> 999</b> Up</div>", ["Up"]),
