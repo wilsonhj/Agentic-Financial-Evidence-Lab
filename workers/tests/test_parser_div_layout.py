@@ -356,6 +356,26 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
     ):
         texts = _texts(_parse(f"<div>Income was {start}21{end} million.</div><p>Seen.</p>"))
         assert not any("21" in text for text in texts) and texts[-1] == "Seen."
+    # So is text whose parts a browser shows in another order.
+    pair = '<div>Costs were <span style="{}"><b style="{}">10</b><b>20</b></span> in all.</div>'
+    for box, first in (
+        *(
+            ("inline-flex;flex-direction:row-reverse", ""),
+            ("inline-flex;flex-flow:row-reverse", ""),
+        ),
+        *(("inline-flex;flex-direction:var(--d)", ""), ("inline-flex", "order:1")),
+        *(("inline-flex", "order:-1"), ("inline-flex", "order:var(--o)")),
+        *(("inline-flex", "-webkit-order:1"), ("inline-flex;-webkit-flex-flow:row-reverse", "")),
+        *(("inline-grid", "grid-row:1;grid-column:2"), ("inline-grid", "grid-column:2")),
+    ):
+        texts = " ".join(_texts(_parse(pair.format(f"display:{box}", first))))
+        assert "10" not in texts and texts.startswith("Costs were"), (box, first)
+    for box, first in (
+        *(("inline-flex", ""), ("inline-flex;flex-direction:row", "order:0"), ("inline-grid", "")),
+        ("inline-flex;flex-flow:row wrap", "order:initial"),
+    ):
+        texts = _texts(_parse(pair.format(f"display:{box}", first)))
+        assert len(texts) == 1 and "10" in texts[0] and "20" in texts[0], (box, first)
     # A sign in the text reaches to the end of its block, and one that is not shown nowhere.
     signs = ("&#x202e;", "&#x202b;", "&#x2067;", "&#x200f;", "&#x61c;", "&#x5d0;", "&#x661;")
     for sign in signs:

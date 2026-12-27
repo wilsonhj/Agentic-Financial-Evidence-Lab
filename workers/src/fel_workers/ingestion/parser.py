@@ -243,6 +243,12 @@ _MAY_HIDE = {
     "content-visibility": re.compile(r"(?!(?:auto|visible)$).*"),
     "unicode-bidi": re.compile(r".*(?:override|\().*"),  # It turns the text around.
     "direction": re.compile(r".*(?:rtl|\().*"),
+    # These show what an element holds in another order.
+    **dict.fromkeys(
+        ("flex-direction", "flex-flow", "-webkit-flex-direction", "-webkit-flex-flow"),
+        re.compile(r".*(?:reverse|\().*"),
+    ),
+    **dict.fromkeys(("order", "-webkit-order"), re.compile(r"(?!(?:[-+]?0+|initial|unset)$).*")),
     # More than one shadow may fill the gaps between the letters.
     "text-shadow": re.compile(r"(?!(?:(?:rgb|hsl)a?\([^()]*\)|[^(),])*+$).*"),
     **dict.fromkeys(
@@ -2168,6 +2174,10 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
+        # In a line, one with a place of its own may stand before what comes first.
+        self._open[-1].boxed |= (
+            lays_at >= 0 and style.needs != (0, 0) and not self._open[lays_at].style.spreads
+        )
         if style.cell and lays_at >= 0 and tag != self._reopened:
             grid = self._open[lays_at]
             grid.cells = grid.cells or set()
