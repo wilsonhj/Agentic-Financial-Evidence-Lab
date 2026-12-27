@@ -541,6 +541,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("font-size:999in", True),
         ("font-size:999em", True),
         ("font-size:0cqw", True),
+        ("font-size:1cqw", True),
+        ("font-size:1rlh", True),
         ("padding-left:999in", True),
         ("margin-left:99em", True),
         ("margin-left:0.5in", False),
@@ -908,6 +910,11 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
         ("<form><form hidden>Up</form>", ["Up"]),
         ("<div><form></div></form><form hidden>Draft</form><div>Up</div>", ["Up"]),
         ("<template><form></template><form hidden>Draft</form><div>Up</div>", ["Up"]),
+        (
+            "<template><table><form></form></table></template><form hidden>Draft</form>"
+            "<div>Up</div>",
+            ["Up"],
+        ),
         ("<noscript><p hidden>Draft</p></noscript><p>Up</p>", ["Up"]),
         (
             '<div style="font-size:0"><form><b style="font-size:9pt">Up</form></b>999</div>',
@@ -946,6 +953,47 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
     )
     assert _texts(parsed) == ["A", "Cash 12", "Revenue grew."]
     assert [table.rows for table in parsed.tables] == [(("A",),), (("Cash 12",),)]
+
+
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ('<div style="overflow:hidden"><div style="height:0">Draft</div></div>', []),
+        ('<div style="height:0"><div style="overflow:hidden;height:100%">Draft</div></div>', []),
+        ('<div style="overflow:hidden">Up</div><div style="height:0">On</div>', ["Up", "On"]),
+        (
+            '<div style="overflow:hidden"><div style="padding-left:7pt;text-indent:-7pt">Up</div>'
+            "</div>",
+            ["Up"],
+        ),
+        # A box with a size of its own does not shrink around the one inside.
+        (
+            '<div style="overflow:hidden;height:11in;width:8in"><span style="width:1pt">Up</span>'
+            "</div>",
+            ["Up"],
+        ),
+        (
+            '<div style="overflow:hidden"><table><tr><td style="width:1%">Cash</td></tr></table>'
+            "Up</div>",
+            ["Cash", "Up"],
+        ),
+    ],
+)
+def test_a_tiny_box_in_one_that_clips_is_doubtful(html: str, texts: list[str]) -> None:
+    assert _texts(_parse(html)) == texts
+
+
+def test_a_reset_with_a_variable_may_show_a_hidden_paragraph() -> None:
+    for hiding in ("display:none", "visibility:hidden", "opacity:0", "font-size:0"):
+        style = f'style="{hiding};all:var(--reset, initial)"'
+        assert _texts(_parse(f"<p {style}>Up</p><div {style}>Draft</div>")) == ["Up"]
+
+
+def test_a_size_in_units_of_a_root_without_size_shows_no_new_passage() -> None:
+    draft = '<div style="font-size:1rem">Draft</div>'
+    root = '<!doctype html><html style="font-size:0"><body>'
+    assert _texts(_parse(f"{root}{draft}</body></html>")) == []
+    assert _texts(_parse(draft)) == ["Draft"]
 
 
 def test_a_size_worked_out_from_the_line_height_may_show_a_paragraph() -> None:

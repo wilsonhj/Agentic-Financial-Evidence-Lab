@@ -502,6 +502,8 @@ class _Style:
     """What an element does to the text in it."""
 
     left_out: bool = False
+    clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
+    tiny: bool = False  # The box may be too small for text.
     """A browser shows nothing of it."""
     doubtful: bool = False
     """A reader may not see it: it may be clipped, moved away or transparent."""
@@ -614,7 +616,8 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         known = name == "font-size" and re.match(r"(?:calc|min|max|clamp)\(", value)
         relative = re.search(rf"[0-9.](?:{_RELATIVE_UNIT})(?![a-z])", value)
         absolute = re.search(rf"[0-9.](?:{_OWN_UNIT})(?![a-z])|{_UNTOLD.pattern}", value)
-        line = re.search(r"[0-9.]lh(?![a-z])", value)
+        # The line height and the container around it are not tracked.
+        line = re.search(r"[0-9.](?:r?lh|cq[a-z]+)(?![a-z])", value)
         if known and relative and not absolute and not line:
             return "relative", _MAY_BE_ZERO.search(value) is not None
         return "own", not known or bool(line or _MAY_BE_ZERO.search(value))
@@ -643,7 +646,7 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         # filings set 1pt around a spacer or around text with a size of its own.
         if re.fullmatch(_RELATIVE_UNIT, unit):
             return "relative", number < (10 if unit == "%" else 0.1)
-        if unit == "lh":  # Of the line height around it, which is not tracked.
+        if unit in ("lh", "rlh") or unit[:2] == "cq":  # As above.
             return "own", True
         return "own", number < (0.1 if unit[:1] == "r" else _TINY_SIZE.get(unit, 1))
     if _OWN_SIZES.fullmatch(value) or (value == "initial" and name == "font-size"):
@@ -694,7 +697,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         wins["display"] = (False, "none")
     if tag == "font" and re.match(r"\s*[-+]?[0-9]", attrs.get("size") or ""):
         wins["font-size"] = (False, "own")
-    limits = clips = False
+    limits = tiny = clips = False
+    own_sizes: dict[str, bool] = {}
     for declaration in css.split(";") if readable else ():
         name, _, value = declaration.partition(":")
         value, mark, priority = value.partition("!")
@@ -734,22 +738,31 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         elif name in _VALID and "(" in value:
             math = name == "opacity" and re.match(r"(?:calc|min|max|clamp)\(", value)
             value = "?" if math or _UNTOLD.search(value) else ""
-        for changed in _VALID if name == "all" and value in ("initial", *_INHERITS) else (name,):
-            new = value
-            if name == "all" and changed == "font-size":
-                new = "own" if value == "initial" else "relative"
+        # A variable may stand for any of these values.
+        untold = name == "all" and _UNTOLD.search(value) is not None
+        resets = untold or (name == "all" and value in ("initial", *_INHERITS))
+        for changed in _VALID if resets else (name,):
+            new = "?" if untold else value
+            if resets and changed == "font-size":
+                new = "own" if untold or value == "initial" else "relative"
             if changed in _VALID and _VALID[changed].fullmatch(new):
                 if mark or not wins.get(changed, (False, ""))[0]:
                     wins[changed] = (bool(mark), new)
+        if name in ("height", "width"):
+            length = _SIZE.fullmatch(value)
+            told = length is not None and length[2] in _PIXELS and length[2] not in ("", "%")
+            own_sizes[name] = told and own_sizes.get(name, True)
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
-        limits = limits or (
-            (name in _BOX and any(map(_is_tiny, re.split("[ /]+", value))))
-            or (name == "text-indent" and "-" in value)
-        )
+        tiny = tiny or (name in _BOX and any(map(_is_tiny, re.split("[ /]+", value))))
+        limits = limits or tiny or (name == "text-indent" and "-" in value)
     style.doubtful |= clips and limits
+    # A box of its own height and width does not shrink around what it holds.
+    style.clips = clips and not (own_sizes.get("height") and own_sizes.get("width"))
+    # The parts of a table grow with what they hold.
+    style.tiny = tiny and tag not in ("table", "tr", *_CELLS)
     style.inks = frozenset(inks) if inks else None
     style.papers = frozenset(papers) if painted else None
     won = {name: value for name, (_, value) in wins.items()}
@@ -816,6 +829,8 @@ class _FilingHTMLParser(HTMLParser):
         # Those that set a color, with the text colors and backgrounds that apply in them,
         # and whether a reader could take one for the other.
         self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool]] = []
+        self._clips_at: list[int] = []
+        self._tiny_at: list[int] = []
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
         self._form: int | None = None
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
@@ -898,7 +913,8 @@ class _FilingHTMLParser(HTMLParser):
             unseen, *map(self._innermost, ("caption", *_CELLS))
         )
         if tag == "form" and in_table:
-            self._form = -1
+            if template < 0:
+                self._form = -1
             return  # It ends at once, and nothing else does.
         # By the older rules, a table stays inside the paragraph.
         ends_paragraph = tag in _ENDS_PARAGRAPH and (tag != "table" or self._doctype)
@@ -926,6 +942,8 @@ class _FilingHTMLParser(HTMLParser):
             if tag in ("html", "body"):
                 self._root.left_out |= style.left_out
                 self._root.doubtful |= style.doubtful
+                # Sizes in units of the root are then zero too.
+                self._root.doubtful |= tag == "html" and style.size == "zero"
                 if len(self._open) > len(self._open_at["html"]) + len(self._open_at["body"]):
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
@@ -990,6 +1008,12 @@ class _FilingHTMLParser(HTMLParser):
             self._visibility_at.append(index)
         if style.size in ("zero", "own"):
             self._sized_at.append(index)
+        # A box takes its size from the one inside it, or from the one around it.
+        style.doubtful |= bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
+        if style.clips:
+            self._clips_at.append(index)
+        if style.tiny:
+            self._tiny_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs))
 
     def _innermost(self, tag: str) -> int:
@@ -1101,6 +1125,8 @@ class _FilingHTMLParser(HTMLParser):
                 self._bounds_at,
                 self._visibility_at,
                 self._sized_at,
+                self._clips_at,
+                self._tiny_at,
                 self._inline_at,
             ):
                 if indexes and indexes[-1] == len(self._open):
