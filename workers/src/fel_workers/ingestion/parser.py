@@ -391,6 +391,8 @@ _DISPLAYS = {
     for words in _DISPLAY_WORDS
     for order in itertools.permutations(words)
 }
+_OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
+_RELATIVE_UNIT = r"em|ex|ch|ic|cap|%"
 _VALID = {
     "display": re.compile(
         rf"none|contents|block|{'|'.join(sorted(_DISPLAYS))}"
@@ -401,6 +403,10 @@ _VALID = {
     "opacity": re.compile(rf"{_NUMBER}%?|initial|inherit|unset|revert(?:-layer)?|\?"),
     "visibility": re.compile(r"visible|hidden|collapse|initial|inherit|unset|revert(?:-layer)?|\?"),
     "font-size": re.compile("zero|own|relative"),
+    "letter-spacing": re.compile(
+        rf"normal|0|{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
+        r"|initial|inherit|unset|revert(?:-layer)?|\?"
+    ),
     "content-visibility": re.compile(
         r"visible|auto|hidden|initial|inherit|unset|revert(?:-layer)?|\?"
     ),
@@ -437,9 +443,7 @@ _ABSOLUTE_UNITS = {
 }
 _DOWNWARD = ("margin", "margin-bottom", "margin-block", "margin-block-end", "-webkit-margin-after")
 _START = re.compile(r"(?:-webkit-)?(?:margin|padding)-(?:inline|start)")
-_OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
 _TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
-_RELATIVE_UNIT = r"em|ex|ch|ic|cap|%"
 # Sums of lengths, with the spaces that a browser needs. Others are not checked here.
 _SUM = (
     rf" ?{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
@@ -518,7 +522,7 @@ _HEX = re.compile("[0-9a-f]{3}|[0-9a-f]{6}")
 _COLOR_IN = re.compile(r"#[0-9a-f]+|(?:rgb|hsl)a?\([^()]*\)|[a-z-]+\(?")
 _IMAGES = re.compile(r"url\(|(?:-webkit-)?(?:repeating-)?(?:linear|radial|conic)-gradient\(")
 # A background without an image, in the usual order. A browser ignores one with two colors.
-_PLACE = r"(?:0|[0-9.]+(?:px|pt|em|%))"
+_PLACE = r"(?:0|(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:px|pt|em|%))"
 _USUAL_PAPER = re.compile(
     r"(?!.*color.*color)(?:color(?: |$))?(?:(?:none|'')(?: |$))?"  # The '' is an image.
     r"(?:(?:no-repeat|repeat(?:-[xy])?)(?: |$))?(?:(?:scroll|fixed|local)(?: |$))?"
@@ -969,6 +973,11 @@ def _in_pixels(length: re.Match[str]) -> str:
     return f"{min(float(length[1]) * _PIXELS[length[2]], 99999):.0f}px"
 
 
+def _in_two_units(value: str) -> tuple[str, str]:
+    """A CSS value as it is, and with its lengths in pixels."""
+    return value, _LENGTH.sub(_in_pixels, value)
+
+
 def _is_tiny(size: str, *, pixels: bool = False) -> bool:
     """Whether a box of this size, or one that cannot be told here, may be too small for text.
 
@@ -1228,20 +1237,10 @@ def _style(
             style.doubtful = True
             _unsettle(wins, name, bool(mark))
             continue
-        if name in _MAY_HIDE:
+        if name in _MAY_HIDE and name != "letter-spacing":  # Only the last one of these counts.
             # A zoom is no length, but may be worked out from some.
-            sizes = value if name == "zoom" else _LENGTH.sub(_in_pixels, value)
-            style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, (value, sizes)))
-        if name == "letter-spacing" and value not in _INHERITS:
-            space = _SIZE.fullmatch(value)
-            less = max(-float(space[1]), 0) if space else 0
-            of_font = space is not None and re.fullmatch(_RELATIVE_UNIT, space[2]) is not None
-            pixels, ems = style.squeeze or (0, 0)
-            if of_font:
-                ems = max(ems, less * (0.01 if space and space[2] == "%" else 1))
-            else:
-                pixels = max(pixels, less * _PIXELS.get(space[2] if space else "", 1))
-            style.squeeze = pixels, ems
+            both = (value,) if name == "zoom" else _in_two_units(value)
+            style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, both))
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1348,6 +1347,7 @@ def _style(
             name == "background-image" and value != "none"
         ):
             papers |= _paper(value, veils)
+            papers |= {None} if name == "background-image" else set()  # It takes no color.
             painted = True
         if name in ("font", "font-size"):
             size, doubtful = _font_size(name, value, unitless)
@@ -1358,7 +1358,10 @@ def _style(
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
             sums = name == "opacity" and re.match(r"(?:calc|min|max|clamp)\(", value)
-            value = "?" if sums or _UNTOLD.search(value) else ""
+            told = not sums and name != "letter-spacing" and not _UNTOLD.search(value)
+            value = "" if told else "?"
+        elif name == "letter-spacing" and unitless and re.fullmatch(_NUMBER, value):
+            value += "px"
         # A variable may stand for any of these values.
         untold = name == "all" and _UNTOLD.search(value) is not None
         resets = untold or (name == "all" and value in ("initial", *_INHERITS))
@@ -1428,6 +1431,16 @@ def _style(
     style.papers = frozenset(papers) if painted else None
     style.veils = frozenset(veils)
     won = {name: value for name, (_, value) in wins.items()}
+    space = won.get("letter-spacing", "inherit")
+    if space == "?" or any(map(_MAY_HIDE["letter-spacing"].fullmatch, _in_two_units(space))):
+        style.doubtful = True
+    if space not in _INHERITS:
+        length = _SIZE.fullmatch(space)
+        number, unit = (max(-float(length[1]), 0), length[2]) if length else (0, "")
+        if re.fullmatch(_RELATIVE_UNIT, unit):
+            style.squeeze = 0, number * (0.01 if unit == "%" else 1)
+        else:
+            style.squeeze = number * _PIXELS[unit], 0
     style.size = won.get("font-size")
     style.font = fonts.get(style.size or "", 1)
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
@@ -2465,6 +2478,9 @@ class _FilingHTMLParser(HTMLParser):
             after = self._offset() + len(self.get_starttag_text() or "")
             end = _TEXT_ENDS[tag].search(self._source, after)
             self._text_end = end.start() if end else -1
+            if tag == "script":  # One in a comment in it has an end tag of its own.
+                held = self._source[after : self._text_end if end else None].lower()
+                self._root.doubtful |= "<!--" in held and "<script" in held
         inline = self._continues_line(len(self._open) - 1, tag) and not self._block_ended
         if tag in _ENDS_PARAGRAPH:
             if not inline:

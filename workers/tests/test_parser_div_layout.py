@@ -1054,9 +1054,13 @@ def test_white_text_shows_on_the_background_around_it() -> None:
             "black / auto",
             "0 black 0",
             "black 5",
+            "black 1.2.3px 0",
+            "black .px",
         ),
     ):
         assert _texts(_parse(f'<div style="background:{paper}">{white}</div>')) == []
+    for paper in ("black", "#000", "none black"):
+        assert _texts(_parse(f'<div style="background-image:{paper}">{white}</div>')) == []
     for paper in ("#000 red", "#000 none", "rgb(0,0,0) #000"):
         assert _texts(_parse(f'<div style="background-color:{paper}">{white}</div>')) == []
     for paper in (
@@ -1720,7 +1724,15 @@ def test_letters_that_stand_too_close_for_their_size_give_no_new_passage() -> No
     for size, space, shows in (
         *(("8px", "-2px", False), ("12pt", "-2px", True), ("6pt", "-0.17em", True)),
         *(("6pt", "-1.2pt", False), ("6pt", "-0.2em", False), ("8pt", "-0.95pt", True)),
-        *(("12pt", "-3px;letter-spacing:normal", False), ("12pt", "-20%", False)),
+        *(("12pt", "-3px;letter-spacing:normal", True), ("12pt", "-20%", False)),
+        *(("12pt", "-99em;letter-spacing:0", True), ("12pt", "0;letter-spacing:1px", True)),
+        *(
+            ("12pt", "-3px!important;letter-spacing:0", False),
+            ("12pt", "-9px;letter-spacing:.5px", True),
+        ),
+        *(("12pt", "-3px;letter-spacing:none", False), ("12pt", "-3px;letter-spacing:1x", False)),
+        *(("12pt", "0;letter-spacing:-3px", False), ("12pt", "calc(1px - 9px)", False)),
+        *(("12pt", "-9px;letter-spacing:var(--x)", False), ("12pt", "round(-9px, 1px)", False)),
     ):
         assert _texts(_parse(html.format(size, space))) == (["Up"] if shows else [])
     around = '<div style="letter-spacing:{}">Up<div style="{}">In</div>On</div>'
@@ -1730,6 +1742,14 @@ def test_letters_that_stand_too_close_for_their_size_give_no_new_passage() -> No
         ("-0.15em", "font-size:8px", ["Up", "On"]),
     ):
         assert _texts(_parse(around.format(space, style))) == texts
+
+
+def test_letter_spacing_needs_no_unit_in_a_page_without_a_doctype() -> None:
+    html = '<div style="letter-spacing:{}">Up</div><p>On</p>'
+    for space, old, new in (("-9", [], ["Up"]), ("-9px;letter-spacing:1", ["Up"], [])):
+        page = html.format(space)
+        assert _texts(parse_filing(page.encode())) == [*old, "On"]
+        assert _texts(parse_filing(f"<!DOCTYPE html>{page}".encode())) == [*new, "On"]
 
 
 def test_nested_font_sizes_multiply() -> None:
@@ -2117,6 +2137,12 @@ def test_a_style_sheet_may_come_after_the_end_of_mere_text(text: str) -> None:
         for end in ("</noscript>", ""):
             page = f"<p>Up</p><div>Draft</div><noscript>{text.format(sheet)}{end}"
             assert _texts(_parse(page)) == ["Up"]
+
+
+def test_a_script_in_a_comment_in_a_script_has_an_end_of_its_own() -> None:
+    html = "<p>Up</p><script>{}<script></script><div>Draft</div>--></script>"
+    assert _texts(_parse(html.format("<!--"))) == ["Up"]
+    assert _texts(_parse("<script><!-- x --></script><div>Up</div>")) == ["Up"]
 
 
 def test_a_style_sheet_in_text_that_ends_as_in_a_browser_changes_nothing() -> None:
