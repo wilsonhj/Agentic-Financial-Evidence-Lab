@@ -1247,7 +1247,11 @@ def test_a_late_body_that_leaves_text_readable_hides_nothing() -> None:
 
 
 def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
-    for style in ("font-size:20%", "opacity:0.4", "rotate:180deg"):
+    zoomed = '<DOCUMENT><TYPE>10-K<TEXT><html><body style="zoom:110%"><div>Up</div>'
+    assert _texts(parse_filing(zoomed.encode())) == ["10-K", "Up"]
+    turned = '<div><body style="zoom:9"><div style="position:relative;top:9px">Draft</div>'
+    assert _texts(_parse(f"{turned}<div>Up</div>")) == ["Up"]
+    for style in ("font-size:20%", "opacity:0.4", "rotate:180deg", "scale:3"):
         assert _texts(_parse(f'<div><body style="{style}">Draft</div><p>Up</p>')) == ["Up"]
     dark = '<html style="background:black"><body text="white"><div><body bgcolor="white">'
     assert _texts(_parse(f"{dark}Draft</div><p>Up</p>")) == ["Up"]
@@ -1504,6 +1508,7 @@ def test_an_animation_may_show_what_a_style_hides() -> None:
         "p{color:black !important}",
         ".x{display:none!important}",
         "/* @keyframes x{to{opacity:1}} @import p{display:block!important} */",
+        "/* !important */",
         "p:after{content:'\\2022 display:block!important'}",
         "@keyframes x{to{color:red}} p{opacity:1}",
     ],
@@ -1531,6 +1536,14 @@ def test_no_style_sheet_shows_what_an_important_style_hides() -> None:
     assert _texts(_parse(inside)) == ["up"]
     body = f'{sheet}<html><body style="display:none!important"><p>Draft</p>'
     assert _texts(parse_filing(body.encode())) == []
+
+
+@pytest.mark.parametrize(
+    "css",
+    ["display:n/*x*/one", "dis/*x*/play:none", "visibility:hid/*x*/den", "font-size:0/*x*/px"],
+)
+def test_a_comment_inside_a_word_breaks_it_as_in_a_browser(css: str) -> None:
+    assert _texts(_parse(f'<p style="{css}">Up</p>')) == ["Up"]
 
 
 @pytest.mark.parametrize(
@@ -1886,6 +1899,7 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
     [
         '<img style="background:white;height:99px">',
         '<div style="border-top:99px solid white"></div>',
+        '<span style="float:left;width:999px;height:999px;background:white"></span>',
         '<div style="background:url(a.png)"></div>',
         '<div style="background-image:linear-gradient(white,white)"></div>',
     ],
@@ -1896,6 +1910,29 @@ def test_other_paint_in_a_box_over_other_text_gives_no_new_passage(paint: str) -
     assert "Draft" in _texts(_parse(box.format("margin:0")))
 
 
+def test_a_box_that_paints_nothing_covers_nothing() -> None:
+    over = '<div style="position:absolute;background:white">Draft</div>'
+    for hiding in ("style=display:none", "style=opacity:0", "style=visibility:hidden", "hidden"):
+        assert _texts(_parse(f"<div {hiding}>{over}</div><div>Up</div>")) == ["Up"]
+    assert _texts(_parse(f"<template>{over}</template><div>Up</div>")) == ["Up"]
+    contents = over.replace("position", "display:contents;position")
+    assert _texts(_parse(f"{contents}<div>Up</div>")) == ["Draft", "Up"]
+    shown = over.replace("position", "visibility:visible;position")
+    assert _texts(_parse(f'<div style="visibility:hidden">{shown}</div><div>Up</div>')) == []
+    # A static box stays in its place.
+    static = '<div style="position:static;top:-32px;background:white">On</div>'
+    assert _texts(_parse(f"<div>Up</div>{static}<div>Up</div>")) == ["Up", "On", "Up"]
+
+
+def test_text_that_blends_into_a_translucent_background_gives_no_new_passage() -> None:
+    page = '<div style="background:{}"><div style="background:{};color:{}">Draft</div></div>'
+    gray = "rgb(128,128,128)"
+    for paper in ("rgba(255,255,255,0.5)", "#ffffff80", "hsla(0,0%,100%,0.5)"):
+        assert _texts(_parse(page.format("black", paper, gray))) == []
+        assert _texts(_parse(page.format("black", paper, "red"))) == ["Draft"]
+        assert _texts(_parse(page.format("white", paper, gray))) == ["Draft"]
+
+
 def test_moves_and_shadows_that_may_cover_text_give_no_new_passage() -> None:
     white = "background:white"
     for html in (
@@ -1904,6 +1941,12 @@ def test_moves_and_shadows_that_may_cover_text_give_no_new_passage() -> None:
         f'<div style="{white}">over</div></div></div>',
         '<div style="box-shadow:0 0 0 99px white">over</div>',
         '<div style="outline:99px solid white">over</div>',
+        '<div style="-webkit-box-shadow:0 0 0 99px white">over</div>',
+        '<div style="box-shadow:var(--shadow)">over</div>',
+        '<div style="top:1e999px"><div style="position:relative;top:99px">'
+        f'<div style="{white}">over</div></div></div>',
+        f'<div style="margin-bottom:calc(0px - 99px)">A</div><div style="{white}">B</div>',
+        f'<div style="margin:0 0 calc(0px - 99px) 0">A</div><div style="{white}">B</div>',
         f'<span style="padding:50px;{white}">over</span>',
         f'<hr style="position:absolute;top:0;height:99px;{white}">',
         f'<div style="margin-bottom:-99px">A</div><div style="position:relative;{white}">B</div>',
@@ -1931,6 +1974,15 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         assert _texts(_parse(columns)) == ["One", "One"]
     for joined in ("display:inline;float:none", "display:contents;float:left"):
         assert _texts(_parse(line.format(joined)))[0] == "Net income was\n$50\nmillion."
+    for spread in ("flex", "inline-flex", "grid"):
+        children = f'<div style="display:{spread}">{{}}</div>'.format
+        assert _texts(_parse(children('<div style="display:inline">One</div>' * 2))) == ["One"] * 2
+        assert _texts(_parse(children('<div style="display:contents">One</div>' * 2))) == [
+            "One\nOne"
+        ]
+        for marker in ("\u2022", "o", "xxxviii.", "1."):  # As in 58 of the filings seen.
+            item = f'<span>{marker}</span><div style="display:inline">Net income</div>'
+            assert _texts(_parse(children(item))) == [f"{marker}\nNet income"]
     inline = '<div style="display:inline">'
     assert _texts(_parse(f"<p>One.{inline}Two.</div> Three.")) == ["One.", "Two.\nThree."]
     assert _texts(_parse(f"{inline}<p>One.</div> Two.")) == ["One.", "Two."]
