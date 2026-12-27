@@ -579,10 +579,35 @@ _OF_A_BOX = re.compile(
 _WORD = re.compile(rf"(?:[^ ()]|{_HELD})+")
 _LINE_HEIGHT = re.compile(r" ?/ ?(?:[a-z]+\([^()]*\)|[^ ()]+)")
 _MAY_BE_ZERO = re.compile(r"var|-|min|clamp|(?<![.0-9])[.0]++(?![0-9])")
-# These public identifiers make a browser treat a page as one without a doctype.
-_QUIRKS = re.compile(
-    r"-//(?:ietf//|w3c//dtd (?:html (?:3|experimental|4\.0 (?:transitional|frameset))|w3 html))"
+_QUOTED = r"""("[^"]*"|'[^']*')"""
+_BLANK = r"[ \t\n\f\r]"
+# Any other doctype, and one with these identifiers, makes a page like one without a doctype.
+_DOCTYPE = re.compile(
+    rf"doctype{_BLANK}*html{_BLANK}*(?:(?<={_BLANK})"
+    rf"(?:public{_BLANK}*{_QUOTED}|system(?={_BLANK}*[\"'])){_BLANK}*(?:{_QUOTED}.*)?)?",
+    re.DOTALL,
 )
+_QUIRKS = re.compile(
+    r"html$|-//w3o//dtd w3 html strict 3\.0//en//$|-/w3c/dtd html 4\.0 transitional/en$"
+    r"|\+//silmaril//dtd html pro v0r11 19970101//"
+    r"|-//(?:as|advasoft ltd)//dtd html 3\.0 aswedit \+ extensions//"
+    r"|-//ietf//dtd html (?:2\.0(?: strict)?(?: level [12])?|2\.1e|3(?:\.0|\.2(?: final)?)?)//"
+    r"|-//ietf//dtd html(?: strict)?(?: level [0-3])?//"
+    r"|-//metrius//dtd metrius presentational//"
+    r"|-//microsoft//dtd internet explorer [23]\.0 (?:html(?: strict)?|tables)//"
+    r"|-//netscape comm\. corp\.//dtd (?:strict )?html//"
+    r"|-//o'reilly and associates//dtd html (?:2\.0|extended (?:relaxed )?1\.0)//"
+    r"|-//sq//dtd html 2\.0 hotmetal \+ extensions//"
+    r"|-//softquad software//dtd hotmetal pro 6\.0::19990601::extensions to html 4\.0//"
+    r"|-//softquad//dtd hotmetal pro 4\.0::19971010::extensions to html 4\.0//"
+    r"|-//spyglass//dtd html 2\.0 extended//"
+    r"|-//sun microsystems corp\.//dtd hotjava (?:strict )?html//"
+    r"|-//w3c//dtd html (?:3 1995-03-24|3\.2(?: draft| final|s draft)?)//"
+    r"|-//w3c//dtd html (?:4\.0 (?:frameset|transitional)|experimental (?:19960712|970421))//"
+    r"|-//w3c//dtd w3 html//|-//w3o//dtd w3 html 3\.0//"
+    r"|-//webtechs//dtd mozilla html(?: 2\.0)?//"
+)
+_QUIRKS_SYSTEM = "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"
 _Rgb = tuple[float, float, float]
 _BLACK: _Rgb = (0, 0, 0)
 _WHITE: _Rgb = (255, 255, 255)
@@ -1800,8 +1825,9 @@ def _style(
         untold = name == "all" and _UNTOLD.search(value) is not None
         resets = untold or (name == "all" and value in ("initial", *_INHERITS))
         for changed in _VALID if resets else (name,):
-            # Without a fallback, the variable leaves what is inherited.
-            inherits = untold and "," not in value
+            # Without a fallback, a variable alone leaves what is inherited: it cannot hold one
+            # of the words for this. It can be empty, so that a word next to it counts.
+            inherits = untold and "," not in value and _VARIABLE.fullmatch(value) is not None
             new = (
                 value if not untold else "inherit" if inherits and changed == "visibility" else "?"
             )
@@ -2064,6 +2090,7 @@ def _style(
     style.paints = not style.contents and (filled or painted_over or casts)
     from_left, from_right = (beside.pop(side, _Move()) for side in ("left", "right"))
     shifted = _shifted(place, positions, from_left, from_right)
+    style.pushes = across
     if place in ("absolute", "fixed"):
         style.placed_right = from_left.total() is None and from_right.total() is not None
         if style.height is None:  # Two offsets may set it.
@@ -2624,7 +2651,7 @@ class _FilingHTMLParser(HTMLParser):
         if style.placed_right and outside is not None and outside.narrows:
             return True
         if lays_at < 0:
-            return narrow and (style.pushes or style.floats_right)
+            return narrow and ((style.pushes and not style.wide) or style.floats_right)
         box = self._open[lays_at].style
         across, down = "justify-self" in style.aligned, "align-self" in style.aligned
         if box.axis.startswith("row"):
@@ -3263,13 +3290,12 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_decl(self, decl: str) -> None:
         """Browsers read a page with an old doctype, or with none, by other rules."""
-        found = re.match(
-            r"""doctype\s+html\s*(?:public\s*(["'])(.*?)\1\s*(["'])?)?""", decl.lower(), re.DOTALL
-        )
+        found = _DOCTYPE.fullmatch(decl.lower())
         if found and not self._open:
-            public, system = found[2] or "", found[3]
-            old = _QUIRKS.match(public) or (
-                not system
+            public, system = (found[1] or "")[1:-1], found[2]
+            old = (system or "")[1:-1] == _QUIRKS_SYSTEM or _QUIRKS.match(public)
+            old = old or (
+                system is None
                 and public.startswith(
                     ("-//w3c//dtd html 4.01 transitional//", "-//w3c//dtd html 4.01 frameset//")
                 )

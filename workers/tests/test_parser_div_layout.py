@@ -1119,6 +1119,7 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
     placed = "position:relative", "position:absolute;right:0"
     for around, style in (
         *((column, "align-self:flex-end"), ("", "float:right"), placed),
+        ("", "display:flex;justify-content:flex-end"),
         ("display:grid;grid-template-columns:0", "justify-self:end"),
         *(
             (f"display:grid;grid-template-columns:0;justify-items:start;place-items:{items}", "")
@@ -1176,6 +1177,10 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
         '<div style="width:0"><div style="width:90px"><b style="float:right">Seen.</b></div></div>'
     )
     assert _texts(_parse(inner)) == ["Seen."]
+    inner = "width:90px;display:flex;justify-content:flex-end"
+    assert _texts(_parse(box.format("width:0", inner))) == ["Draft."]
+    # It may shrink as a part of such a box.
+    assert _texts(_parse(box.format("display:flex;width:0", f"{inner};min-width:0"))) == []
     # One with a place of its own is placed from the box around it that has a position.
     right = '<span style="position:absolute;right:0">Draft.</span>'
     nested = f'<div style="position:relative;width:0"><div style="{{}}">{right}</div></div>'
@@ -1392,6 +1397,21 @@ def test_a_size_that_only_starts_from_the_one_around_it_is_its_own(size: str) ->
         ('html PUBLIC "-//W3C//DTD HTML 3.2 Final//EN"', ["Cash"]),
         ('html PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd"', []),
         ('html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://x"', []),
+        ('html PUBLIC "HTML"', ["Cash"]),
+        ('html PUBLIC "HTML 5"', []),
+        ('html PUBLIC "-//W3O//DTD W3 HTML Strict 3.0//EN//"', ["Cash"]),
+        ('html PUBLIC "-/W3C/DTD HTML 4.0 Transitional/EN"', ["Cash"]),
+        ("html PUBLIC \"-//O'Reilly and Associates//DTD HTML 2.0//EN\" 'x'", ["Cash"]),
+        ('html PUBLIC "-//Microsoft//DTD Internet Explorer 3.0 Tables//EN"', ["Cash"]),
+        ('html PUBLIC "-//IETF//DTD HTML Strict Level 2//EN"', ["Cash"]),
+        ('html PUBLIC "-//IETF//DTD Other//EN"', []),
+        (
+            'html SYSTEM "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"',
+            ["Cash"],
+        ),
+        ('html SYSTEM "about:legacy-compat"', []),
+        ("html PUBLIC", ["Cash"]),
+        ("html x", ["Cash"]),
     ],
 )
 def test_an_old_doctype_is_none(doctype: str, texts: list[str]) -> None:
@@ -2339,6 +2359,14 @@ def test_the_words_of_a_display_may_stand_in_any_order(display: str) -> None:
     assert _texts(_parse(f'<p style="display:none;display:{display}">Up</p>')) == ["Up"]
     twice = f'<p style="display:none;display:{display} {display}">Draft</p><p>Up</p>'
     assert _texts(_parse(twice)) == ["Up"]
+
+
+def test_a_word_next_to_a_variable_in_a_reset_may_count() -> None:
+    page = '<div style="font-size:0;visibility:hidden">x<p style="all:{}">Cash</p></div><p>Up</p>'
+    for value in ("var(--x) initial", "initial var(--x)", "var(--x, initial)"):
+        assert _texts(_parse(page.format(value))) == ["Cash", "Up"], value
+    # A variable cannot hold such a word.
+    assert _texts(_parse(page.format("var(--x)"))) == ["Up"]
 
 
 def test_a_later_value_settles_one_that_is_too_long() -> None:
