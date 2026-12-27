@@ -257,6 +257,41 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
     return value, scale, sign
 
 
+# What may sit between two bounds that share one magnitude word ('$120 to $125
+# million'). 'and' joins bounds only after 'between'.
+_RANGE_JOINER_RE = re.compile(rf"\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)?\s*\(?\s*", re.IGNORECASE)
+_AND_JOINER_RE = re.compile(r"\s*and\s*", re.IGNORECASE)
+
+
+def stated_magnitudes(raw_value: str) -> list[Decimal]:
+    """Unsigned full amounts of the numbers in ``raw_value``.
+
+    Empty when no number carries a magnitude word, because the text then says
+    nothing about the exponent (it may sit in a table header, "in thousands").
+    """
+    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value)
+    matches = list(_NUM_RE.finditer(cleaned))
+    if not any(match.group("suffix") for match in matches):
+        return []
+    between = "between" in cleaned.lower()
+    magnitudes: list[Decimal] = []
+    scale = 0
+    following: re.Match[str] | None = None
+    for match in reversed(matches):
+        suffix = match.group("suffix")
+        if suffix:
+            scale = _SCALE_SUFFIX[suffix.lower()]
+        elif following is not None:
+            gap = cleaned[match.end("body") : following.start("body")]
+            if not (_RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap)):
+                scale = 0
+        else:
+            scale = 0
+        magnitudes.append(Decimal(match.group("body").replace(",", "")).scaleb(scale))
+        following = match
+    return magnitudes
+
+
 def format_decimal(value: Decimal) -> str:
     """Normalize Decimal to a contract decimal-string (no exponent, no float)."""
     normalized = value.normalize() if value != 0 else Decimal("0")
@@ -266,4 +301,4 @@ def format_decimal(value: Decimal) -> str:
     return text or "0"
 
 
-__all__ = ["format_decimal", "parse_numeric"]
+__all__ = ["format_decimal", "parse_numeric", "stated_magnitudes"]

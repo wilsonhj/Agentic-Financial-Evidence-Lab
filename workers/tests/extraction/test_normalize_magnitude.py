@@ -317,3 +317,72 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         draft.raw_payload_hash
         == validate_proposals(run_id=_RUN_ID, payloads=[clean]).proposals[0].raw_payload_hash
     )
+
+
+# ---------------------------------------------------------------------------
+# A declared scale that contradicts the magnitude stated in raw_value.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "value", "scale"),
+    [
+        ("$100 million", "100", 9),
+        ("$100 million", "100", 3),
+        ("$100 million", "100", 0),
+        ("$100 million", "100", None),
+        ("$100 million", "100000000", 6),
+        ("$100 million", "100 billion", 6),
+        ("approximately $4.2bn", "4.2", 6),
+        ("$100 million in FY2026", "100", 9),
+    ],
+)
+def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:
+    out = normalize_payload(_kpi(raw_value=raw, value=value, scale=scale))
+
+    assert any(b.startswith("scale contradicts raw_value") for b in _summary_blockers(out))
+    assert normalize_payload(out) == out
+
+
+@pytest.mark.parametrize(
+    ("raw", "value", "scale"),
+    [
+        ("$100 million", "100", 6),
+        ("$100 million", "100000000", 0),
+        ("$4.2 million", "4200", 3),
+        ("$(4.2) million", "-4.2", 6),
+        ("$4,200", "4200", 3),
+        ("12,500 customers generating $5 million", "12500", 0),
+        ("no number here", "100", 9),
+    ],
+)
+def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, scale: int) -> None:
+    out = normalize_payload(_kpi(raw_value=raw, value=value, scale=scale))
+
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+@pytest.mark.parametrize(
+    ("raw", "low", "high", "scale", "blocked"),
+    [
+        ("$120 million to $125 million", "120", "125", 6, []),
+        ("$120 to $125 million", "120", "125", 6, []),
+        ("$120-$125 million", "120", "125", 6, []),
+        ("between $120 and $125 million", "120", "125", 6, []),
+        ("$900 million to $1.2 billion", "900", "1200", 6, []),
+        ("$120 million, plus or minus $2 million", "118", "122", 6, []),
+        ("$0 to $5 million", "0", "5", 6, []),
+        ("$120 million to $125 million", "120", "125", 9, ["low", "high"]),
+        ("$120 to $125 million", "120", "125", 0, ["low", "high"]),
+        ("$900 million to $1.2 billion", "900", "1.2", 6, ["high"]),
+    ],
+)
+def test_range_bounds_are_checked_against_raw_value(
+    raw: str, low: str, high: str, scale: int, blocked: list[str]
+) -> None:
+    out = normalize_payload(
+        _kpi(kind="guidance", shape="range", raw_value=raw, low=low, high=high, scale=scale)
+    )
+
+    found = [b for b in out.get(NORMALIZER_BLOCKERS_KEY, []) if b.startswith("scale ")]
+    assert [b.split()[3].rstrip(":") for b in found] == blocked

@@ -6,9 +6,14 @@ import copy
 from decimal import Decimal
 from typing import Any
 
+from fel_ontology.units import canonical_unit
 from fel_workers.extraction.normalize.currency import normalize_currency
 from fel_workers.extraction.normalize.dimensions import normalize_dimensions
-from fel_workers.extraction.normalize.numeric import format_decimal, parse_numeric
+from fel_workers.extraction.normalize.numeric import (
+    format_decimal,
+    parse_numeric,
+    stated_magnitudes,
+)
 from fel_workers.extraction.normalize.period import normalize_period
 from fel_workers.extraction.types import NORMALIZER_BLOCKERS_KEY, NORMALIZER_VERSION
 from fel_workers.extraction.validate.range import scale_blockers
@@ -197,12 +202,37 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
         out[key] = format_decimal(mantissa)
     if not blockers:
         out["scale"] = common_scale
+        # A magnitude word beside a percentage ("78% of $100 million") sizes
+        # some other figure.
+        if canonical_unit(out["unit"]) not in {"percent", "percentage_points"}:
+            blockers = _magnitude_blockers(out["raw_value"], restated, common_scale)
 
     # Re-normalizing a normalized payload is a no-op: the mantissa carries no
     # suffix of its own, so the declared scale round-trips unchanged.
     blockers.extend(_resolve_sign(out, restated[value_keys[0]]))
     blockers.extend(currency_blockers)
     _record_blockers(out, blockers)
+
+
+def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: int) -> list[str]:
+    """Report fields whose scaled amount is 10x or more away from every stated one.
+
+    An order-of-magnitude test rather than equality, so bounds derived from the
+    issuer's wording ("$120 million, plus or minus $2 million") still pass. Zero
+    is the same amount at every scale.
+    """
+    stated = stated_magnitudes(raw_value)
+    if not stated:
+        return []
+    errors: list[str] = []
+    for key, mantissa in mantissas.items():
+        amount = mantissa.copy_abs().scaleb(scale)
+        if amount and not any(other / 10 < amount < other * 10 for other in stated):
+            errors.append(
+                f"scale contradicts raw_value: {key} {format_decimal(mantissa)} "
+                f"at scale {scale} vs {raw_value!r}"
+            )
+    return errors
 
 
 def _record_blockers(out: dict[str, Any], blockers: list[str]) -> None:
