@@ -367,15 +367,52 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         *(("inline-flex", "order:-1"), ("inline-flex", "order:var(--o)")),
         *(("inline-flex", "-webkit-order:1"), ("inline-flex;-webkit-flex-flow:row-reverse", "")),
         *(("inline-grid", "grid-row:1;grid-column:2"), ("inline-grid", "grid-column:2")),
+        ("-webkit-inline-box;-webkit-box-direction:reverse", ""),
+        ("-webkit-inline-box", "-webkit-box-ordinal-group:2"),
+        *(("inline-flex;flex-wrap:wrap-reverse", ""), ("inline-flex;flex-flow:wrap-reverse", "")),
+        ("inline-flex;-webkit-flex-wrap:wrap-reverse", ""),
+        # What a browser ignores changes nothing, and an important one counts most.
+        *(("inline-flex", "order:1;order:x"), ("inline-flex", "order:1!important;order:0")),
+        *(("inline-flex", "order:calc(1)"), ("inline-flex", "order:calc(1")),
+        ("inline-flex;flex-direction:row-reverse;flex-direction:x", ""),
+        ("inline-flex;flex-direction:row-reverse;flex-flow:row row", ""),
+        ("inline-flex;flex-wrap:wrap-reverse;flex-flow:initial wrap", ""),
+        ("inline-flex;flex-direction:row;flex-flow:row-reverse", ""),
+        ("inline-flex;flex-direction:inherit", ""),
+        ("inline-flex;flex-flow:var(--f", ""),
+        ("-webkit-inline-box", "-webkit-box-ordinal-group:2;-webkit-box-ordinal-group:0"),
+        *(("inline-grid", "grid-area:1/2"), ("inline-grid", "grid-row:auto;grid-row:2")),
     ):
         texts = " ".join(_texts(_parse(pair.format(f"display:{box}", first))))
         assert "10" not in texts and texts.startswith("Costs were"), (box, first)
     for box, first in (
         *(("inline-flex", ""), ("inline-flex;flex-direction:row", "order:0"), ("inline-grid", "")),
         ("inline-flex;flex-flow:row wrap", "order:initial"),
+        ("-webkit-inline-box;-webkit-box-direction:normal", "-webkit-box-ordinal-group:1"),
+        # The last one counts, and only where it does something.
+        *(("inline-flex", "order:1;order:0"), ("inline-flex", "order:1;order:0!important")),
+        ("inline-flex;flex-flow:row-reverse;flex-direction:row", ""),
+        ("inline-flex;flex-direction:row-reverse;flex-flow:wrap", ""),
+        ("inline-flex;flex-direction:row-reverse;-webkit-flex-direction:row", ""),
+        ("inline-flex;flex-flow:column wrap-reverse;flex-flow:initial", ""),
+        *(("inline", "order:1"), ("inline;flex-direction:row-reverse", "")),
+        *(("inline-flex", "grid-column:2"), ("inline-flex", "grid-area:1/1")),
+        *(("inline-grid", "grid-column:auto"), ("inline-grid", "grid-area:auto/auto")),
     ):
         texts = _texts(_parse(pair.format(f"display:{box}", first)))
         assert len(texts) == 1 and "10" in texts[0] and "20" in texts[0], (box, first)
+    # The items of a grid may stand in an element without a box, which is no line of its own.
+    wrapped = '<div style="display:grid"><span style="display:contents">{}</span></div>'
+    placed = (
+        '<b style="grid-row:1;grid-column:2">10</b><b style="grid-row:1;grid-column:1">20 x</b>'
+    )
+    assert _texts(_parse(wrapped.format(f"Costs {placed}"))) == ["Costs"]
+    for style in ("order:1", "flex-direction:row-reverse", "flex-flow:wrap-reverse"):
+        assert _texts(_parse(f'<div style="{style}">Up</div>')) == ["Up"], style
+    copied = '<b style="display:inherit"><i style="order:1">10</i><i>20</i></b>'
+    assert _texts(_parse(f'<div>x <span style="display:inline-flex">{copied}</span></div>')) == [
+        "x"
+    ]
     # A sign in the text reaches to the end of its block, and one that is not shown nowhere.
     signs = ("&#x202e;", "&#x202b;", "&#x2067;", "&#x200f;", "&#x61c;", "&#x5d0;", "&#x661;")
     for sign in signs:
@@ -1634,6 +1671,23 @@ def test_a_link_does_not_add_the_style_sheet_before_it_again() -> None:
     parser = parser_module._FilingHTMLParser()
     parser.feed("<style>p{color:red}</style>" + '<link rel="stylesheet"><a rel="stylesheet">' * 50)
     assert parser._sheets == [["p{color:red}"]]
+
+
+def test_a_margin_without_a_box_pulls_nothing_up() -> None:
+    page = '<div>Up</div>{}<div style="background:white">On</div>'
+    pull = "margin-bottom:-99px"
+    for gone in (
+        *(f'<div style="display:none;{pull}">A</div>', f'<div hidden style="{pull}">A</div>'),
+        f'<div style="display:none"><div style="{pull}">A</div></div>',
+        f'<div style="display:contents;{pull}"></div>',
+    ):
+        assert _texts(_parse(page.format(gone))) == ["Up", "On"], gone
+    for there in (
+        f'<div style="visibility:hidden;{pull}">A</div>',
+        f'<div hidden="until-found" style="{pull}">A</div>',
+        f'<div style="display:none;display:block;{pull}">A</div>',
+    ):
+        assert _texts(_parse(page.format(there))) == [], there
 
 
 def test_many_shadow_roots_do_not_clear_the_same_places_again() -> None:

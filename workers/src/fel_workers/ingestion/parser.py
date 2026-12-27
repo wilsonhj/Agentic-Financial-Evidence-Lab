@@ -243,12 +243,6 @@ _MAY_HIDE = {
     "content-visibility": re.compile(r"(?!(?:auto|visible)$).*"),
     "unicode-bidi": re.compile(r".*(?:override|\().*"),  # It turns the text around.
     "direction": re.compile(r".*(?:rtl|\().*"),
-    # These show what an element holds in another order.
-    **dict.fromkeys(
-        ("flex-direction", "flex-flow", "-webkit-flex-direction", "-webkit-flex-flow"),
-        re.compile(r".*(?:reverse|\().*"),
-    ),
-    **dict.fromkeys(("order", "-webkit-order"), re.compile(r"(?!(?:[-+]?0+|initial|unset)$).*")),
     # More than one shadow may fill the gaps between the letters.
     "text-shadow": re.compile(r"(?!(?:(?:rgb|hsl)a?\([^()]*\)|[^(),])*+$).*"),
     **dict.fromkeys(
@@ -412,7 +406,21 @@ _DISPLAYS = {
 }
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
 _RELATIVE_UNIT = r"em|ex|ch|ic|cap|%"
+# The CSS properties that may show what a flex or a grid box holds in another order.
+_ORDERS = {
+    "flex-direction": "(?:row|column)(?:-reverse)?",
+    "flex-wrap": "nowrap|wrap(?:-reverse)?",
+    "order": "[-+]?[0-9]+",
+    "-webkit-box-direction": "normal|reverse",
+    "-webkit-box-ordinal-group": "[+]?0*[1-9][0-9]*",
+}
+_OF_AN_ITEM = {"order", "-webkit-box-ordinal-group"}  # The others are those of the box.
+_USUAL_ORDER = re.compile("|row|column|nowrap|wrap|normal|[-+]?0+|initial|unset|revert(?:-layer)?")
 _VALID = {
+    **{
+        name: re.compile(rf"{values}|initial|inherit|unset|revert(?:-layer)?|\?")
+        for name, values in _ORDERS.items()
+    },
     "display": re.compile(
         rf"none|contents|block|{'|'.join(sorted(_DISPLAYS))}"
         r"|inline(?:-block|-flex|-grid|-table)?|-webkit-(?:inline-)?(?:box|flex)|ruby-text"
@@ -437,6 +445,7 @@ _VALID = {
         r"|initial|inherit|unset|revert(?:-layer)?|\?"
     ),
 }
+_PREFIXED = re.compile("^-webkit-(?=(?:flex-(?:direction|flow|wrap)|order)$)")
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _SIDE = re.compile(rf"0|auto|{_NUMBER}(?:p[txc]|in|cm|mm|q|r?em|ex|ch|%)")
 # The CSS properties that move text to the left or right, by what they move.
@@ -719,6 +728,10 @@ class _Style:
     alone: bool = False  # Its text surely has lines of its own.
     cell: str = ""  # Where in a grid it puts itself.
     needs: tuple[float, float] = (0, 0)  # The rows and columns that a grid must have for it.
+    placed: bool = False  # In a grid it has a place of its own.
+    ordered: bool = False  # In a flex or a grid box it may stand before or after its place.
+    copies: bool = False  # It is a flex or a grid box if the element around it is one.
+    grid: bool = False
     seeks: bool = False  # As an item of a flex or a grid box it is hidden until it is found.
     folds: bool = False  # It is a table column that shows none of its cells.
     lays: bool = False  # It is a flex or a grid box, and each element in it is a box.
@@ -1290,10 +1303,26 @@ def _enlarges(value: str) -> bool:
     return "(" not in value and any(float(size) > (100 if per else 1) for size, per in found)
 
 
+def _flex_flow(name: str, value: str) -> dict[str, str]:
+    """What a declaration of these sets the direction and the wrap of a flex box to."""
+    names = [name] if name != "flex-flow" else ["flex-direction", "flex-wrap"]
+    if value in ("initial", *_INHERITS):
+        return dict.fromkeys(names, value)
+    parts: dict[str, str] = {}
+    for word in value.split(" "):
+        part = next((part for part in names if re.fullmatch(_ORDERS[part], word)), "")
+        if not part or part in parts:  # A browser ignores it, unless it knows more than this.
+            return dict.fromkeys(names, "?") if re.search(r"reverse|\(", value) else {}
+        parts[part] = word
+    return dict.fromkeys(names, "initial") | parts
+
+
 def _unsettle(wins: dict[str, tuple[bool, str]], name: str, important: bool) -> None:
     """Note that a declaration which cannot be read may set this property to any value."""
     name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
-    for changed in _VALID if name == "all" else {name} & _VALID.keys():
+    name = _PREFIXED.sub("", name)
+    names = {"flex-direction", "flex-wrap"} if name == "flex-flow" else {name}
+    for changed in _VALID if name == "all" else names & _VALID.keys():
         if important or not wins.get(changed, (False, ""))[0]:
             # Its own size, perhaps, so that a size of zero around it hides nothing for sure.
             wins[changed] = (important, "own" if changed == "font-size" else "?")
@@ -1377,7 +1406,7 @@ def _style(
             continue  # A browser ignores it.
         if name.startswith("--"):
             continue  # A variable does nothing by itself.
-        name = "opacity" if name == "-webkit-opacity" else name
+        name = "opacity" if name == "-webkit-opacity" else _PREFIXED.sub("", name)
         if len(value) > _MAX_VALUE and (zero := _LONG_ZERO.fullmatch(value)):
             value = f"0{zero[1]}"
         if len(value) > _MAX_VALUE:
@@ -1503,6 +1532,11 @@ def _style(
             papers |= _paper(value, veils)
             papers |= {None} if name == "background-image" else set()  # It takes no color.
             painted = True
+        if name in ("flex-direction", "flex-flow", "flex-wrap"):
+            for part, setting in _flex_flow(name, value).items():
+                if mark or not wins.get(part, (False, ""))[0]:
+                    wins[part] = (bool(mark), setting)
+            continue
         if name in ("font", "font-size"):
             size, doubtful = _font_size(name, value, unitless)
             if size in ("own", "relative"):
@@ -1512,7 +1546,9 @@ def _style(
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
             sums = name == "opacity" and re.match(r"(?:calc|min|max|clamp)\(", value)
-            told = not sums and name != "letter-spacing" and not _UNTOLD.search(value)
+            told = not (
+                sums or name in _ORDERS or name == "letter-spacing" or _UNTOLD.search(value)
+            )
             value = "" if told else "?"
         elif name == "letter-spacing" and unitless and re.fullmatch(_NUMBER, value):
             value += "px"
@@ -1593,6 +1629,7 @@ def _style(
             for way in ("grid-row", "grid-column")
         )
         style.needs = rows, columns
+        style.placed = lines is None or not set(lines.values()) <= {"", "auto", "initial", "unset"}
     if flat and not (own_sizes.get("height") and own_sizes.get("width")):
         limits = tiny = True  # It may be so flat that the text does not fit.
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
@@ -1670,6 +1707,13 @@ def _style(
     in_line = "inline" in display
     style.lays = re.search("flex|grid|-box", display) is not None
     style.spreads = style.lays and not in_line
+    style.grid = "grid" in display
+    style.copies = display == "inherit"
+    turned = {name for name in _ORDERS if not _USUAL_ORDER.fullmatch(won.get(name, ""))}
+    if re.fullmatch("[+]?0*1", won.get("-webkit-box-ordinal-group", "")):
+        turned.remove("-webkit-box-ordinal-group")
+    style.doubtful |= style.lays and not turned <= _OF_AN_ITEM
+    style.ordered = not turned.isdisjoint(_OF_AN_ITEM)
     style.folds = style.visibility == "collapse" and (
         display in ("", "?", "inherit", "revert", "revert-layer", "contents")
         or display.startswith("table-column")
@@ -2164,8 +2208,9 @@ class _FilingHTMLParser(HTMLParser):
             self._note_link(self._colors_here()[2])
         outer = self._open[index - 1].lays_at if index and style.contents else -1
         self._open[-1].lays_at = index if style.lays else outer
+        in_grid = lays_at >= 0 and self._open[lays_at].style.grid
         # The track that a grid adds for one element may be where another ends up.
-        if lays_at >= 0 and any(map(operator.gt, style.needs, self._open[lays_at].style.enough)):
+        if in_grid and any(map(operator.gt, style.needs, self._open[lays_at].style.enough)):
             grid = self._open[lays_at]
             grid.squeezes = True
             grid.boxed |= (
@@ -2175,10 +2220,12 @@ class _FilingHTMLParser(HTMLParser):
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
         # In a line, one with a place of its own may stand before what comes first.
-        self._open[-1].boxed |= (
-            lays_at >= 0 and style.needs != (0, 0) and not self._open[lays_at].style.spreads
+        self._open[-1].boxed |= in_grid and style.placed and not self._open[index - 1].style.spreads
+        # How a box that copies the one around it orders what it holds is not looked into.
+        self._open[-1].boxed |= (lays_at >= 0 and style.ordered) or (
+            style.copies and parent.style.lays
         )
-        if style.cell and lays_at >= 0 and tag != self._reopened:
+        if style.cell and in_grid and tag != self._reopened:
             grid = self._open[lays_at]
             grid.cells = grid.cells or set()
             # One of two elements in the same place may hide the other.
@@ -2193,7 +2240,8 @@ class _FilingHTMLParser(HTMLParser):
         paints = shows and (style.paints or (lays_at >= 0 and (style.papers or {None}) != {None}))
         if self._floats_at and paints:
             self._open[self._floats_at[-1]].covers = True
-        self._pulled |= style.pulls  # Even if it does not show, as it may take up its place.
+        # Even if it does not show, as it may take up its place all the same.
+        self._pulled |= style.pulls and not unboxed
         self._root.doubtful |= self._pulled and paints
         if tag == "annotation-xml":
             encoding = dict(attrs).get("encoding") or ""
