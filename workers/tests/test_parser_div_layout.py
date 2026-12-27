@@ -603,6 +603,9 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("position:absolute;bottom:30px", False),
         ("position:absolute;top:50%;transform:translate(0,-50%)", False),
         ("position:absolute;top:inherit", True),
+        ("background:navy;color:white;box-shadow:inset 0 0 0 99px white", True),
+        ("box-shadow:var(--x)", True),
+        ("box-shadow:0 0 5px rgba(0, 0, 0, 0.5)", False),
         ("transform:rotate(180deg) translate(0,90px)", True),
         ("transform:rotate(-90deg) translate(90px,0)", True),
         ("transform:scale(9) translate(0,-19px)", True),
@@ -1080,6 +1083,12 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
         (f"<svg/><p>Up</p>{_ROW}", ["Cash 12", "Up"]),
         ("<svg><desc><title/></svg><p>Draft</p></title></desc></svg><p>Up</p>", ["Up"]),
         ("<math><mi><title/></math><p>Draft</p></title></mi></math><p>Up</p>", ["Up"]),
+        (
+            '<math hidden><annotation-xml encoding="Text/HTML"><p>Draft</p></math><p>Up</p>',
+            ["Up"],
+        ),
+        ("<math hidden><annotation-xml><p>Up</p>", ["Up"]),
+        ('<svg><font color="red" hidden/><p>Draft</p></font></svg><p>Up</p>', ["Up"]),
         # Any of these ends the drawing.
         ("<svg><p>Up</p><title/><p>Draft</p></title><p>On</p>", ["Up", "On"]),
         ('<svg style="display:none"><p>Up</p></svg>', ["Up"]),
@@ -1328,7 +1337,16 @@ def test_a_hidden_element_closed_after_its_form_does_not_open_again() -> None:
 
 
 @pytest.mark.parametrize(
-    "before", ["", "<html><head><title>10-K</title></head>", "<div></div>", "<script>1</script>\n"]
+    "before",
+    [
+        "",
+        "<html><head><title>10-K</title></head>",
+        "<div></div>",
+        "<script>1</script>\n",
+        "<ix:header></ix:header>",
+        "<input type=Hidden>",
+        "<svg><image/></svg>",
+    ],
 )
 def test_a_page_of_frames_shows_no_text(before: str) -> None:
     html = f"{before}<frameset><h1>Draft</h1><div>Draft</div><p>Draft</p></frameset><p>Draft</p>"
@@ -1338,7 +1356,17 @@ def test_a_page_of_frames_shows_no_text(before: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "before", ["<body>", "Up", "<br>", "&nbsp;", "<template>", "<svg>", "<ix:header></ix:header>"]
+    "before",
+    [
+        "<body>",
+        "Up",
+        "<br>",
+        "&nbsp;",
+        "<template>",
+        "<svg>",
+        "<ix:header>1</ix:header>",
+        "<input>",
+    ],
 )
 def test_a_browser_ignores_frames_after_other_content(before: str) -> None:
     end = f"</{before[1:-1]}>" if before in ("<template>", "<svg>") else ""
@@ -1419,6 +1447,7 @@ def test_an_element_fades_nothing_after_it() -> None:
     [
         *(
             "<style>p { display:block !important }</style>",
+            "<style>@-webkit-keyframes f{to{opacity:1}} p{animation:f 1s forwards}</style>",
             "<style>p{display:\\62lock}</style>",
         ),
         *("<style>@IMPORT url(x.css)</style>", '<link rel="stylesheet" href="x.css">'),
@@ -1500,9 +1529,10 @@ def test_nested_elements_add_up_their_moves() -> None:
 
 def test_a_move_inside_a_turned_element_may_go_anywhere() -> None:
     for turn in ("rotate:180deg", "transform:scale(9)"):
-        inside = '<div style="top:9px;position:relative">Draft</div>'
-        html = f'<div style="{turn}">Up<div>Up</div>{inside}</div><div>On</div>'
-        assert _texts(_parse(html)) == ["Up", "Up", "On"]
+        for edge in ("top", "inset-block-start", "inset-inline-start"):
+            inside = f'<div style="{edge}:9px;position:relative">Draft</div>'
+            html = f'<div style="{turn}">Up<div>Up</div>{inside}</div><div>On</div>'
+            assert _texts(_parse(html)) == ["Up", "Up", "On"]
 
 
 def test_nested_elements_add_up_their_moves_up() -> None:
@@ -1707,3 +1737,36 @@ def test_a_hidden_figure_that_fills_its_row_is_not_offered_as_prose() -> None:
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("sec_excerpt_*.html")), ids=lambda p: p.stem)
 def test_committed_sec_excerpts_verify(path: pathlib.Path) -> None:
     _verify(parse_filing(path.read_bytes()))
+
+
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ("<div><h2>Results<p>Revenue grew.</p></div><p>On</p>", ["Revenue grew.", "On"]),
+        ("<h2>Results<p>Revenue grew.</p></h2><p>On</p>", ["Revenue grew.", "On"]),
+        ("<div><h2>A<p>Up</p><h3>B<p>On</p></div>", ["Up", "On"]),
+        ("<p>One<h2>H</h2>Two</p><p>On</p>", ["One", "H\nTwo", "On"]),
+        (f"<div><h2>Results{_ROW}</div><p>On</p>", ["Cash 12", "On"]),
+        (f"{_IX_HEADER}<h2>Assets {_FACT.format(5)}</h2><p>On</p>", ["On", "5"]),
+        (f"{_IX_HEADER}<div><h2>Assets {_FACT.format(5)}</div><p>On</p>", ["On", "5"]),
+    ],
+)
+def test_a_passage_lies_in_the_section_of_a_heading_around_it(html: str, texts: list[str]) -> None:
+    assert _texts(_parse(html)) == texts  # Which checks the sections too.
+
+
+def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
+    line = '<div>Net income was <div style="{}">$50</div> million.</div><div>On</div>'
+    for inline in ("display:inline", "display:contents", "display:block;display:inline flow"):
+        assert _texts(_parse(line.format(inline))) == ["Net income was\n$50\nmillion.", "On"]
+    for block in ("display:block", "display:inline;display:block", "color:navy"):
+        assert _texts(_parse(line.format(block))) == ["Net income was", "million.", "On"]
+    items = '<div style="display:inline">One</div><p>Two</p><li style="display:inline">Three</li>'
+    assert _texts(_parse(f"{items} four")) == ["One", "Two", "Three\nfour"]
+
+
+def test_markup_that_a_browser_reads_as_text_still_separates_the_text() -> None:
+    fallback = "<noscript><div>Enable scripting</div></noscript>"
+    parsed = _parse(f"Reader{fallback}<div>Revenue grew.</div>")
+    assert parsed.text == "Reader\nEnable scripting\nRevenue grew.\n"
+    assert _texts(parsed) == ["Reader", "Revenue grew."]

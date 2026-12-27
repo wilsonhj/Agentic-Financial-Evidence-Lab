@@ -105,6 +105,9 @@ _ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(
 _CELLS = ("td", "th")
 _ROW_GROUPS = ("tbody", "thead", "tfoot")
 _TABLE_PARTS = frozenset(("caption", "colgroup", "tr", *_CELLS, *_ROW_GROUPS))
+# A style that puts a block inside a line, and those that are passages of their own.
+_INSIDE_LINE = ("inline", "inline flow", "flow inline", "contents")
+_OWN_PASSAGES = ("p", "table", "tr", "caption", *_HEADING_LEVELS)
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
 _MAX_UNCLOSED = 100  # Not a rule of browsers: it bounds the work on a hostile filing.
@@ -294,6 +297,10 @@ _MAY_HIDE = {
         rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
     ),
     "z-index": re.compile(r".*-.*"),
+    # An inner shadow covers the background, but not the text.
+    **dict.fromkeys(
+        ("box-shadow", "-webkit-box-shadow"), re.compile(r".*(?:inset|var\(|env\(|attr\().*")
+    ),
     "color-scheme": re.compile(r".*(?:dark|\().*"),  # Text is then white by default.
     "outline-offset": re.compile(r".*[-(].*"),  # An outline inside the box covers the text.
 }
@@ -312,8 +319,8 @@ _PLAIN_LINE = re.compile(
 _ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^0-9a-f\r\n\f]))")
 _DECLARATION = re.compile(r"(?:[^;\\]|\\[^\r\n\f]?)++")  # An escaped ";" ends none.
 # What in a style sheet may show text that a filing hides, by what hides it. Only an
-# important rule goes before a style.
-_WINS = r"!(?!--)|\\|@import"
+# important rule or an animation goes before a style.
+_WINS = r"!(?!--)|\\|@import|@(?:-[a-z]+-)?keyframes"
 _SETS = r"(?<![\w-])(?:{})\s*+(?::|/\*)"
 _MAY_SHOW = {
     "style": re.compile(_WINS, re.IGNORECASE),
@@ -557,13 +564,13 @@ class _RawFactState:
     attrs: dict[str, str | None]
     start: int
     end: int
-    section_index: int
 
 
 @dataclass
 class _TableState:
     order: int
     section_index: int
+    heading_start: int | None = None  # Of the open heading that holds it.
     caption: str | None = None
     headers: list[str] = field(default_factory=list)
     rows: list[list[str]] = field(default_factory=list)
@@ -582,6 +589,7 @@ class _Style:
     unseen: bool = False  # Whatever a style sheet says.
     by_attribute: bool = False  # Left out by no style, but by an attribute such as hidden.
     left_out: bool = False
+    inline: bool = False  # It is a block that a style puts inside a line of text.
     clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
     tiny: bool = False  # The box may be too small for text.
     """A browser shows nothing of it."""
@@ -961,7 +969,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         if name in ("right", "bottom", "inset-inline-end", "inset-block-end"):
             # From the far edge, so that the near one may be off the page.
             style.doubtful |= _offset(value, unitless) >= (1000 if value.endswith("%") else 500)
-        if name in (*_SIDES, "translate"):
+        if name in (*_SIDES, "translate") or name.startswith("inset"):
             style.shifts |= re.search("[1-9]", value) is not None
         elif name in ("rotate", "scale", "zoom"):
             style.turns |= name == "rotate" and re.search("[1-9]", value) is not None
@@ -1074,6 +1082,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         # A collapsed row does not even show its visible cells.
         or (style.visibility == "collapse" and display.startswith("table-"))
     )
+    style.inline = tag not in _OWN_PASSAGES and display in _INSIDE_LINE
     style.by_attribute = by_attribute and not style.left_out
     style.left_out |= by_attribute
     style.doubtful |= won.get("opacity") == "inherit"  # It fades the text once more.
@@ -1118,7 +1127,7 @@ class _FilingHTMLParser(HTMLParser):
             )
         ]
         self._section_stack: list[int] = [0]
-        self.paragraph_ranges: list[tuple[int, int, int]] = []  # (section, start, end)
+        self.paragraph_ranges: list[tuple[int, int]] = []
         self._run_starts: set[int] = set()  # The ranges that are not a <p>.
         self.tables: list[_TableState] = []
         # Nested-table support: a stack so an inner <table> never drops the
@@ -1214,14 +1223,19 @@ class _FilingHTMLParser(HTMLParser):
     def canonical_text(self) -> str:
         return "".join(self._parts)
 
-    def _end_run(self) -> None:
-        """Make the text since the last block boundary a passage.
+    def _continues_line(self, index: int, tag: str) -> bool:
+        """Whether this open element is a block with this tag that stands inside a line."""
+        element = self._open[index] if index >= 0 else None
+        return element is not None and element.tag == tag and element.style.inline
+
+    def _end_run(self, end: int) -> None:
+        """Make the text from the last block boundary to this one a passage.
 
         Page numbers, rules and lone markers have no letter and are left out.
         """
         start, self._run_start = self._run_start, None
         if start is not None and self._run_has_letter:
-            self.paragraph_ranges.append((self._section_stack[-1], start, self._pos))
+            self.paragraph_ranges.append((start, end))
             self._run_starts.add(start)
         self._run_has_letter = False
 
@@ -1236,13 +1250,12 @@ class _FilingHTMLParser(HTMLParser):
             or (tag == "form" and self._form is not None and template < 0)
         ):
             return  # A browser ignores it.
-        while tag in _ENDS_DRAWING and self._in_drawing():
+        ends_drawing = tag in _ENDS_DRAWING or (
+            tag == "font" and not attrs.keys().isdisjoint(("color", "face", "size"))
+        )
+        while ends_drawing and self._in_drawing():
             self._close_from(max(self._innermost("svg"), self._innermost("math")))
-        if tag == "frameset" and template < 0 and not self._in_drawing():
-            # A browser then shows no text of the whole page, or else ignores the tag.
-            self._root.unseen |= self._may_be_frameset
-            self._root.doubtful = True
-        self._may_be_frameset &= tag not in _BEFORE_NO_FRAMESET
+        self._note_frames(tag, attrs)
         # Other rules tell what these show and what ends them. No filing seen has one.
         self._root.doubtful |= tag in ("math", "select", "svg")
         in_table = self._innermost("table") > max(
@@ -1415,10 +1428,27 @@ class _FilingHTMLParser(HTMLParser):
         # Filers lift page numbers by a few points.
         return faint or astray or moved + indent <= -100 or lifted <= -20
 
+    def _note_frames(self, tag: str, attrs: Mapping[str, str | None]) -> None:
+        if self._in_drawing():
+            return
+        if tag == "frameset" and self._innermost("template") < 0:
+            # A browser then shows no text of the whole page, or else ignores the tag.
+            self._root.unseen |= self._may_be_frameset
+            self._root.doubtful = True
+        elif tag != "input" or (attrs.get("type") or "").lower() != "hidden":
+            self._may_be_frameset &= tag not in _BEFORE_NO_FRAMESET
+
     def _in_drawing(self) -> bool:
         """Whether the rules of a drawing or a formula, not those of HTML, count here."""
         drawing = max(self._innermost("svg"), self._innermost("math"))
-        return drawing >= 0 and drawing > max(map(self._innermost, _HTML_IN_DRAWING))
+        if drawing < 0:
+            return False
+        note = self._innermost("annotation-xml")
+        if note > drawing:
+            encoding = dict(self._open[note].attrs).get("encoding") or ""
+            if encoding.lower() in ("text/html", "application/xhtml+xml"):
+                return False
+        return drawing > max(map(self._innermost, _HTML_IN_DRAWING))
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))
@@ -1680,8 +1710,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def _cut_hidden_text(self) -> None:
         text = self.canonical_text
-        visible: list[tuple[int, int, int]] = []
-        for section, start, end in self.paragraph_ranges:
+        visible: list[tuple[int, int]] = []
+        for start, end in self.paragraph_ranges:
             # Losing a passage is safer than citing one that a reader may not see. Rows,
             # headings and each <p> were cited before, and doubt does not remove them.
             run = start in self._run_starts
@@ -1690,7 +1720,7 @@ class _FilingHTMLParser(HTMLParser):
             if not run or any(any(map(str.isalpha, text[a:b])) for a, b in parts):
                 if run:
                     parts = [piece for a, b in parts for piece in _split_long(text, a, b)]
-                visible += [(section, a, b) for a, b in parts]
+                visible += parts
         self.paragraph_ranges = visible
 
     def _drop_hidden_sections(self) -> None:
@@ -1705,15 +1735,12 @@ class _FilingHTMLParser(HTMLParser):
             if heading.strip(_ZERO_WIDTH + " \n"):
                 self._open_section(section.level, heading, start)
             moved.append(len(self.sections) - 1)
-        self.paragraph_ranges = [(moved[i], start, end) for i, start, end in self.paragraph_ranges]
         for table in self.tables:
             table.section_index = moved[table.section_index]
-        for fact in self.raw_facts:
-            fact.section_index = moved[fact.section_index]
 
     def close(self) -> None:
         super().close()
-        self._end_run()
+        self._end_run(self._pos)
         self._merge_hidden_ranges()
         self._cut_hidden_text()
         self._drop_hidden_sections()
@@ -1730,18 +1757,21 @@ class _FilingHTMLParser(HTMLParser):
             self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
             self._in_ix_header = True
-            self._may_be_frameset = False
             return
         if self._in_ix_header:
+            self._note_frames(tag, attr_map)
             self._start_header_tag(tag, attr_map)
             return
         if self._reads_tags_as_text() and not tag.startswith("ix:"):
+            if tag in _BLOCK_TAGS:
+                self._newline()
             return
-        if tag in _ENDS_PARAGRAPH:
-            self._end_run()
+        before = self._pos
         if tag in _BLOCK_TAGS:
             self._newline()
         self._open_element(tag, attr_map)
+        if tag in _ENDS_PARAGRAPH and not self._continues_line(len(self._open) - 1, tag):
+            self._end_run(before)
         self._end_heading_left_open()
         if tag in _HEADING_LEVELS:
             self._heading_start = self._pos
@@ -1750,7 +1780,11 @@ class _FilingHTMLParser(HTMLParser):
             self._block_start = self._pos
         elif tag == "table":
             self._table_stack.append(
-                _TableState(order=self._table_count, section_index=self._section_stack[-1])
+                _TableState(
+                    order=self._table_count,
+                    section_index=self._section_stack[-1],
+                    heading_start=self._heading_start,
+                )
             )
             self._table_count += 1
         elif self._table_stack and tag == "caption":
@@ -1814,9 +1848,11 @@ class _FilingHTMLParser(HTMLParser):
             self._end_header_tag(tag)
             return
         if self._reads_tags_as_text() and tag not in _TEXT_TAGS and not tag.startswith("ix:"):
+            if tag in _BLOCK_TAGS:
+                self._newline()
             return
-        if tag in _ENDS_PARAGRAPH:
-            self._end_run()
+        if tag in _ENDS_PARAGRAPH and not self._continues_line(self._innermost(tag), tag):
+            self._end_run(self._pos)
         self._close_element(tag)
         if tag == "template":  # It ends the table and the heading left open in it.
             del self._table_stack[len(self._open_at["table"]) :]
@@ -1830,9 +1866,9 @@ class _FilingHTMLParser(HTMLParser):
             end = self._pos
             if end > self._block_start:
                 # The paragraph already covers the blocks and runs inside it.
-                while self.paragraph_ranges and self.paragraph_ranges[-1][1] >= self._block_start:
+                while self.paragraph_ranges and self.paragraph_ranges[-1][0] >= self._block_start:
                     self.paragraph_ranges.pop()
-                self.paragraph_ranges.append((self._section_stack[-1], self._block_start, end))
+                self.paragraph_ranges.append((self._block_start, end))
                 self._run_starts.discard(self._block_start)
             self._block_start = None
         elif self._table_stack and tag == "caption":
@@ -1866,13 +1902,14 @@ class _FilingHTMLParser(HTMLParser):
                     attrs=attr_map,
                     start=start,
                     end=self._pos,
-                    section_index=self._section_stack[-1],
                 )
             )
         if tag in _BLOCK_TAGS:
             self._newline()
 
     def handle_data(self, data: str) -> None:
+        if data.strip(" \t\r\n\f"):  # A browser takes a non-breaking space for text.
+            self._may_be_frameset &= self._reads_tags_as_text()
         if self._in_ix_header:
             if self._capture_kind is not None:
                 self._capture_parts.append(data)
@@ -1890,8 +1927,6 @@ class _FilingHTMLParser(HTMLParser):
             self._run_has_letter = self._run_has_letter or any(map(str.isalpha, data))
         if self._open_at["style"]:
             self._shown |= {kind for kind, rule in _MAY_SHOW.items() if rule.search(data)}
-        if data.strip(" \t\r\n\f"):  # A browser takes a non-breaking space for text.
-            self._may_be_frameset &= self._reads_tags_as_text()
         if not data.isspace():
             self._reopen()
         self._append_data(data)
@@ -2148,12 +2183,14 @@ def parse_filing(
         )
 
     span_by_range: dict[tuple[int, int], SourceSpan] = {}
+    starts = [section.start_char for section in sections]
 
-    def add_span(
-        section_index: int, start: int, end: int, span_id: str | None = None
-    ) -> SourceSpan:
-        # The UUID identifies a range even when a heading closes between the
-        # inline fact and its enclosing paragraph. Reuse the span's section too.
+    def section_at(start: int) -> Section:
+        # A heading starts its section where it opens, but only once it ends.
+        return sections[bisect_right(starts, start) - 1]
+
+    def add_span(start: int, end: int, span_id: str | None = None) -> SourceSpan:
+        # The UUID identifies a range, which a fact and a paragraph may share.
         key = (start, end)
         if key in span_by_range:
             return span_by_range[key]
@@ -2162,7 +2199,7 @@ def parse_filing(
             span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
         span = SourceSpan(
             id=span_id,
-            section_id=section_ids[section_index],
+            section_id=section_at(start).id,
             start_char=start,
             end_char=end,
             text_hash=text_hash(covered),
@@ -2182,7 +2219,11 @@ def parse_filing(
     tables: list[ExtractedTable] = []
     for table in sorted(parser.tables, key=lambda t: t.order):
         table_id = uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}")
-        table_section = sections[table.section_index]
+        table_section = (
+            sections[table.section_index]
+            if table.heading_start is None
+            else section_at(table.heading_start)
+        )
         tables.append(
             ExtractedTable(
                 id=str(table_id),
@@ -2206,12 +2247,15 @@ def parse_filing(
             # without it, retrieval would take the hidden figure for prose.
             if (start, end) not in facts_at and parser.visible_parts(start, end) != [(start, end)]:
                 continue
-            add_span(table.section_index, start, end, str(uuid.uuid5(table_id, f"row|{index}")))
+            add_span(start, end, str(uuid.uuid5(table_id, f"row|{index}")))
 
-    for section_index, start, end in parser.paragraph_ranges:
-        start, end = _trim_range(text, start, end)
-        if end > start:
-            add_span(section_index, start, end)
+    for start, last in parser.paragraph_ranges:
+        while start < last:  # A heading inside it splits it.
+            stop = min(last, section_at(start).end_char)
+            first, end = _trim_range(text, start, stop)
+            if end > first:
+                add_span(first, end)
+            start = stop
 
     facts: list[InlineFact] = []
     diagnostics: list[str] = []
@@ -2219,7 +2263,6 @@ def parse_filing(
     ordered_raw_facts = sorted(parser.raw_facts, key=lambda f: (f.start, -f.end))
     for raw_fact in ordered_raw_facts:
         attrs = raw_fact.attrs
-        section_index = raw_fact.section_index
         start, end = _trim_range(text, raw_fact.start, raw_fact.end)
         concept = attrs.get("name")
         is_nil = _is_nil(attrs)
@@ -2262,7 +2305,7 @@ def parse_filing(
                 ReasonCode.INVALID_SCALE,
                 f"inline fact '{concept}' has non-integer scale {scale_text!r}",
             ) from exc
-        span = add_span(section_index, start, end)
+        span = add_span(start, end)
         facts.append(
             InlineFact(
                 concept=concept,
