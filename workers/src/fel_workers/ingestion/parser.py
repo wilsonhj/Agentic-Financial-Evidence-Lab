@@ -81,6 +81,8 @@ _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_LEVELS})
 # Their text reaches the canonical rendering, but no reader sees it as prose.
 _UNSEEN_TAGS = frozenset({"title", "style", "script", "template"})
+# A browser shows their text only in some cases.
+_SELDOM_SEEN_TAGS = frozenset("datalist details noscript svg".split())
 _VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
 )
@@ -98,9 +100,10 @@ _BLOCKS = _ENDS_PARAGRAPH | {*_SCOPES, *_ROW_GROUPS, "button", "template", "html
 # Start tag -> the open elements of the same list or table that it ends.
 _ENDS_ITEM = {"li": ("li",), **dict.fromkeys(("dd", "dt"), ("dd", "dt"))}
 _ENDS_TABLE_PART = {
-    **dict.fromkeys(_CELLS, (*_CELLS, "caption")),
-    "tr": ("tr", "caption"),
-    **dict.fromkeys(_ROW_GROUPS, (*_ROW_GROUPS, "tr", "caption")),
+    **dict.fromkeys(_CELLS, (*_CELLS, "caption", "colgroup")),
+    "tr": ("tr", "caption", "colgroup"),
+    **dict.fromkeys(_ROW_GROUPS, (*_ROW_GROUPS, "tr", "caption", "colgroup")),
+    "colgroup": ("caption", "colgroup"),
 }
 # The end tag of one of these takes effect even while a block inside it is open.
 _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong tt u".split())
@@ -114,9 +117,22 @@ _CSS_STRING_OR_COMMENT = re.compile(
 _SPACING = ("letter-spacing", "word-spacing")
 _SIDES = ("top", "right", "bottom", "left")
 _ZERO = re.compile(r"(?:.* )?[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?")
-_FAR = r"(?<![.0-9])[0-9]{4}|-0*[1-9][0-9.]*+(?:in|cm)|-0*[1-9][0-9][0-9.]*+(?!pt|px|%)"
-# The CSS properties that can hide text, with the values that may do so. A value that
-# cannot be judged counts. Browsers ignore properties that CSS does not define.
+_FAR = (
+    r"[0-9.]e[-+]?[0-9]|(?<![.0-9])[0-9]{4}|-0*[1-9][0-9.]*+(?:in|cm)"
+    r"|-0*[1-9][0-9][0-9.]*+(?!pt|px|%)"
+)
+# A scale of a tenth or more and a move that stays near.
+_FACTOR = r" ?(?:0*+[1-9][0-9]*+(?:\.[0-9]*+)?|0*+\.[1-9][0-9]*+)%? ?"
+_SHIFT = r" ?-?[0-9]{1,2}(?:\.[0-9]*+)?(?:pt|px|%)? ?"
+# The CSS values that surely hide all inside the element.
+_LEAVES_OUT = {
+    "display": re.compile("none"),
+    "visibility": re.compile("collapse"),
+    "content-visibility": re.compile("hidden"),
+    "opacity": re.compile(r"-.*|0*(?:\.0*)?%?"),
+}
+# The other CSS properties that can hide text, with the values that may do so. A value
+# that cannot be judged counts. Browsers ignore properties that CSS does not define.
 _MAY_HIDE = {
     **dict.fromkeys(
         (
@@ -125,7 +141,6 @@ _MAY_HIDE = {
                 "inset",
                 "inset-block",
                 "inset-inline",
-                "rotate",
                 "offset",
                 "-webkit-mask",
                 "-webkit-mask-image",
@@ -137,12 +152,14 @@ _MAY_HIDE = {
     ),
     "content-visibility": re.compile(r"(?!(?:auto|visible)$).*"),
     **dict.fromkeys(
-        ("transform", "-webkit-transform", "scale", "translate"),
+        ("transform", "-webkit-transform"),
         re.compile(
-            r"0*(?:\.0*)?%?(?: .*)?|.*(?:matrix|rotate|skew|var|calc|(?<![.0-9])[0-9]{3}).*"
-            r"|.*scale\w*\((?:[^(),]{0,40},)? ?0*(?:\.0*)?%? ?[,)].*"
+            rf"(?!(?:none|(?:(?:scale(?:x|y|3d)?\({_FACTOR}(?:,{_FACTOR}){{0,2}}\)|rotatez?\([^()]*\)"
+            rf"|translate(?:x|y|3d)?\({_SHIFT}(?:,{_SHIFT}){{0,2}}\)) ?)+)$).*"
         ),
     ),
+    "scale": re.compile(rf"(?!(?:none|{_FACTOR}(?: {_FACTOR}){{0,2}})$).*"),
+    "translate": re.compile(rf"(?!(?:none|{_SHIFT}(?: {_SHIFT}){{0,2}})$).*"),
     "opacity": re.compile(rf"{_ZERO.pattern}|.*[(-].*"),
     # Four or eight digits, or a fourth number, are an opacity.
     **dict.fromkeys(
@@ -150,7 +167,7 @@ _MAY_HIDE = {
         re.compile(
             r"transparent|#[0-9a-f]{3}0|#[0-9a-f]{6}0[0-9a-f]"
             r"|(?!(?:rgb|hsl)a?\([^,/()]*(?:,[^,/()]*,[^,/()]*)?"
-            r"(?:[,/] ?(?:[1-9]|0?\.[1-9])[^()]*)?\)$).*\(.*"
+            r"(?:[,/] ?(?:[1-9][0-9.]*|0?\.[1-9][0-9]*|[1-9][0-9][0-9.]*%) ?)?\)$).*\(.*"
         ),
     ),
     "font-size-adjust": _ZERO,
@@ -168,7 +185,9 @@ _MAY_HIDE = {
         ),
         re.compile(rf".*(?:\(|-[0-9]{{2}}|[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"),
     ),
-    **dict.fromkeys(_SPACING, re.compile(r".*(?:\(|-[0-9]{2}|-0*[1-9][0-9.]*+(?!pt|px|%)).*")),
+    **dict.fromkeys(
+        _SPACING, re.compile(r".*(?:\(|[0-9.]e[-+]?[0-9]|-[0-9]{2}|-0*[1-9][0-9.]*+(?!pt|px|%)).*")
+    ),
     "text-indent": re.compile(
         rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
     ),
@@ -179,11 +198,13 @@ _BOX = ("height", "max-height", "width", "max-width", "block-size", "inline-size
 _TINY = re.compile(r"[0-2]?(?:\.[0-9]*)?(?:pt|px)")
 _CLIPS = re.compile(r".*(?:hidden|clip).*")
 # A size that does not depend on the size around it.
-_LENGTH = r"[0-9.]++(?:pt|px|pc|in|cm|mm)|(?:xx?-|xxx-)?(?:small|large)|medium"
+_LENGTH = r"[0-9.]++(?:pt|px|pc|in|cm|mm|rem)|(?:xx?-|xxx-)?(?:small|large)|medium"
 _OWN_SIZE = {
     "font-size": re.compile(rf"{_LENGTH}|initial"),
     "font": re.compile(rf"(?:.* )?(?:{_LENGTH}) .+"),
 }
+_MAY_BE_ZERO = re.compile(r"var|-|(?<![.0-9])[.0]++(?![0-9])")
+_SETS_SIZE = re.compile(r"\bfont(?:-size)?\s*:", re.IGNORECASE)
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
@@ -320,15 +341,24 @@ class _TableState:
 
 
 @dataclass
+class _Style:
+    """What an element does to the text in it."""
+
+    left_out: bool = False
+    """A browser shows nothing of it."""
+    doubtful: bool = False
+    """A reader may not see it: it may be clipped, moved away or transparent."""
+    visibility: str | None = None
+    """The CSS visibility that it sets: visible, hidden or none."""
+    sized: bool | None = None
+    """Whether its text has a font size above zero, if it sets one."""
+
+
+@dataclass
 class _OpenElement:
     tag: str
     start: int
-    left_out: bool
-    """A browser shows nothing of it."""
-    visibility: str | None
-    """The CSS visibility that it sets: visible, hidden or none."""
-    sized: bool | None
-    """Whether its text has a font size above zero, if it sets one."""
+    style: _Style
 
 
 def _is_nil(attrs: Mapping[str, str | None]) -> bool:
@@ -349,48 +379,50 @@ def _unpaired(css: str) -> bool:
     return bool(held)
 
 
-def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None, bool | None]:
-    """Whether a reader may not see this element; the visibility and font size it sets.
-
-    Nothing inside an element that is left out can be seen, but a descendant can
-    make itself visible again or set a font size after a size of zero. Losing a
-    passage is safer than citing one that a reader may not see. So one declaration
-    that may hide counts, whatever the others say.
-    """
-    left_out = (True, None, None)
-    closed = tag in ("details", "dialog") and "open" not in attrs
-    if closed or tag in _UNSEEN_TAGS or "hidden" in attrs:
-        return left_out
+def _style(tag: str, attrs: Mapping[str, str | None]) -> _Style:
+    """Judge an element by its tag, its attributes and its own CSS."""
+    style = _Style(
+        left_out=tag in _UNSEEN_TAGS
+        or "hidden" in attrs
+        or (tag == "dialog" and "open" not in attrs),
+        doubtful=tag in _SELDOM_SEEN_TAGS,
+    )
     css = _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
         lambda found: "\\" if found[1] and not found[2] else " " if found[0][0] == "/" else " '' ",
         attrs.get("style") or "",
     ).lower()
-    if "\\" in css or _unpaired(css):
-        return left_out  # An escape, an open string or a bracket around a ";".
-    visibility: set[str] = set()
-    sized: set[bool | None] = set()
+    if _unpaired(css):
+        style.doubtful = True
+        return style
+    if "\\" in css:  # An escape or an open string.
+        style.doubtful = True
     limits = clips = False
     tiny: set[str] = set()
     for declaration in css.split(";"):
-        name, colon, value = declaration.partition(":")
+        name, _, value = declaration.partition(":")
         value, mark, priority = value.partition("!")
         name, value = name.strip(), " ".join(value.split())
-        if not colon:
-            continue
-        valid = priority.strip() == ("important" if mark else "")
-        if name in _MAY_HIDE and (_MAY_HIDE[name].fullmatch(value) or not valid):
-            return left_out
-        if name == "visibility":
-            visibility.add("visible" if value == "initial" else value)
+        if not value or priority.strip() != ("important" if mark else ""):
+            continue  # A browser ignores it.
+        if name in _LEAVES_OUT and _LEAVES_OUT[name].fullmatch(value):
+            style.left_out = True
+        elif name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
+            style.doubtful = True
+        elif name == "visibility" and style.visibility != "hidden":
+            style.visibility = {"visible": "visible", "initial": "visible", "hidden": "hidden"}.get(
+                value
+            )
         elif name in ("font", "font-size"):
             if name == "font":
                 value = re.sub(" ?/ ?[^ ]+", "", value)  # The height of its lines.
-            unknown = "(" in value and re.search(r"var|-|(?<![.0-9])0*\.?0+(?![.0-9])", value)
-            zero = unknown or _ZERO.fullmatch(value)
-            sized.add(
-                False if zero else True if _OWN_SIZE[name].fullmatch(value) and valid else None
-            )
+            if "(" in value:
+                style.sized = style.sized is not False
+                style.doubtful |= _MAY_BE_ZERO.search(value) is not None
+            elif _ZERO.fullmatch(value):
+                style.sized = False
+            elif style.sized is None and _OWN_SIZE[name].fullmatch(value):
+                style.sized = True
         elif name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
         if name in ("height", "width") and _TINY.fullmatch(value):
@@ -400,13 +432,8 @@ def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None
             (name in _BOX and _ZERO.fullmatch(value) is not None)
             or (name == "text-indent" and "-" in value)
         )
-    if clips and (limits or len(tiny) == 2):
-        return left_out
-    return (
-        False,
-        "hidden" if "hidden" in visibility else "visible" if visibility == {"visible"} else None,
-        False if False in sized else True if sized == {True} else None,
-    )
+    style.doubtful |= clips and (limits or len(tiny) == 2)
+    return style
 
 
 class _FilingHTMLParser(HTMLParser):
@@ -455,7 +482,8 @@ class _FilingHTMLParser(HTMLParser):
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
         self._doctype = False
-        self._root_hidden = False  # By <html> or <body>, which hold the whole filing.
+        self._doubtful_ranges: list[tuple[int, int]] = []
+        self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
         self.contexts: dict[str, XbrlContext] = {}
@@ -532,11 +560,16 @@ class _FilingHTMLParser(HTMLParser):
                 self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS:
-            left_out, own, sized = _hiding(tag, attrs)
+            css = attrs.get("style") or ""
+            style = _style(tag, attrs)
             if tag in ("html", "body"):
-                self._root_hidden |= left_out
-            elif tag == "table" and sized is None and not self._doctype:
-                sized = True  # Without a doctype, a table does not inherit the font size.
+                self._root.left_out |= style.left_out
+                self._root.doubtful |= style.doubtful
+                if any(element.tag not in ("html", "body") for element in self._open):
+                    # A late tag adds to the root and shows nothing that is hidden here.
+                    style = _Style()
+            elif tag == "table" and not self._doctype and not _SETS_SIZE.search(css):
+                style.sized = True  # Without a doctype, a table does not inherit the font size.
             index = len(self._open)
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
@@ -545,13 +578,13 @@ class _FilingHTMLParser(HTMLParser):
                     self._bounds_at.append(index)
             elif tag not in _FORMATTING_TAGS:
                 self._inline_at.append(index)
-            elif left_out or own is not None or sized is not None:
+            elif style != _Style():
                 self._styled_at.append(index)
-            if own is not None:
+            if style.visibility is not None:
                 self._visibility_at.append(index)
-            if sized is not None:
+            if style.sized is not None:
                 self._sized_at.append(index)
-            self._open.append(_OpenElement(tag, self._pos, left_out, own, sized))
+            self._open.append(_OpenElement(tag, self._pos, style))
             self._track_visibility()
 
     def _innermost(self, tag: str) -> int:
@@ -604,7 +637,7 @@ class _FilingHTMLParser(HTMLParser):
             self._record_hidden(self._open[i])
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
-            self._open[i] = _OpenElement("", self._pos, False, None, None)
+            self._open[i] = _OpenElement("", self._pos, _Style())
         self._track_visibility()
 
     def _close_from(self, index: int) -> None:
@@ -625,19 +658,22 @@ class _FilingHTMLParser(HTMLParser):
         self._track_visibility()
 
     def _record_hidden(self, element: _OpenElement) -> None:
-        if element.left_out:
+        if element.style.left_out:
             self._hidden_ranges.append((element.start, self._pos))
+        elif element.style.doubtful:
+            self._doubtful_ranges.append((element.start, self._pos))
 
     def _shows_text(self) -> bool:
         """Whether text here is visible and has a size, by the innermost elements that say so."""
         # The elements that ended early set nothing any more.
-        while self._visibility_at and self._open[self._visibility_at[-1]].visibility is None:
+        while self._visibility_at and self._open[self._visibility_at[-1]].style.visibility is None:
             self._visibility_at.pop()
-        while self._sized_at and self._open[self._sized_at[-1]].sized is None:
+        while self._sized_at and self._open[self._sized_at[-1]].style.sized is None:
             self._sized_at.pop()
         return (
-            not self._visibility_at or self._open[self._visibility_at[-1]].visibility == "visible"
-        ) and (not self._sized_at or self._open[self._sized_at[-1]].sized is True)
+            not self._visibility_at
+            or self._open[self._visibility_at[-1]].style.visibility == "visible"
+        ) and (not self._sized_at or self._open[self._sized_at[-1]].style.sized is True)
 
     def _track_visibility(self) -> None:
         """Start or end a hidden range where the text turns invisible or visible."""
@@ -651,36 +687,43 @@ class _FilingHTMLParser(HTMLParser):
     def _merge_hidden_ranges(self) -> None:
         # As in a browser, an element without an end tag hides all that follows.
         self._close_from(0)
-        text = self.canonical_text
-        if self._root_hidden:
+        if self._root.left_out:
             self._hidden_ranges = [(0, self._pos)]
+        if self._root.doubtful:
+            self._doubtful_ranges = [(0, self._pos)]
+        self._hidden = self._merged(self._hidden_ranges)
+        self._unsure = self._merged(self._hidden_ranges + self._doubtful_ranges)
+
+    def _merged(self, ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
         merged: list[tuple[int, int]] = []
-        for start, end in sorted(self._hidden_ranges):
+        for start, end in sorted(ranges):
             if merged and start <= merged[-1][1]:
                 start, end = merged[-1][0], max(end, merged[-1][1])
                 merged.pop()
             merged.append((start, end))
-        self._hidden = [(a, b) for a, b in merged if text[a:b].strip(_ZERO_WIDTH + " \n")]
-        self._hidden_ends = [end for _, end in self._hidden]
+        text = self.canonical_text
+        return [(a, b) for a, b in merged if text[a:b].strip(_ZERO_WIDTH + " \n")]
 
-    def visible_parts(self, start: int, end: int) -> list[tuple[int, int]]:
-        """Split a range around the text that the filing hides."""
+    def visible_parts(self, start: int, end: int, *, surely: bool = False) -> list[tuple[int, int]]:
+        """Split a range around the text that the filing hides, or may hide."""
+        hidden = self._unsure if surely else self._hidden
         parts = []
-        cut = bisect_right(self._hidden_ends, start)
-        while cut < len(self._hidden) and self._hidden[cut][0] < end:
-            parts.append((start, self._hidden[cut][0]))
-            start, cut = self._hidden[cut][1], cut + 1
+        cut = bisect_right(hidden, start, key=lambda found: found[1])
+        while cut < len(hidden) and hidden[cut][0] < end:
+            parts.append((start, hidden[cut][0]))
+            start, cut = hidden[cut][1], cut + 1
         return [(a, b) for a, b in (*parts, (start, end)) if a < b]
 
     def _cut_hidden_text(self) -> None:
         text = self.canonical_text
         visible: list[tuple[int, int, int]] = []
         for section, start, end in self.paragraph_ranges:
-            parts = self.visible_parts(start, end)
+            # Losing a passage is safer than citing one that a reader may not see. Rows,
+            # headings and each <p> were cited before, and doubt does not remove them.
+            run = start in self._run_starts
+            parts = self.visible_parts(start, end, surely=run)
             # As in _end_run, but the letter must be one that the reader sees.
-            if start not in self._run_starts or any(
-                any(map(str.isalpha, text[a:b])) for a, b in parts
-            ):
+            if not run or any(any(map(str.isalpha, text[a:b])) for a, b in parts):
                 visible += [(section, a, b) for a, b in parts]
         self.paragraph_ranges = visible
 

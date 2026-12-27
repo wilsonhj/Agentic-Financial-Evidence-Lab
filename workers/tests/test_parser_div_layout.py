@@ -407,6 +407,9 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("transform:scale(0.67);transform-origin:top left", False),
         ("transform:translate(0,-50%)", False),
         ("transform:scale(0.667)", False),
+        ("transform:scale(100%) rotate(180deg)", False),
+        ("transform:translate(0, -50%) scale(1, 1.0)", False),
+        ("color:black !msorm", False),
         ("transform:translate(0,0) scale(1.000)", False),
         ("position:relative;left:-1pt;margin-top:-1em", False),
         ("-webkit-text-fill-color:#000", False),
@@ -447,7 +450,7 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("-sec-x:(;visibility:visible;)", True),
         ("margin-left:-9999px", True),
         ("visibility:var(--x,hidden)", True),
-        ("visibility:visible !oops", True),
+        ("visibility:visible !oops", False),
         ("font-family:'a\nb;display:none", True),
         ("visibility:collapse", True),
         ("z-index:-1", True),
@@ -462,6 +465,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:rgba(0,0,0,0.01)", True),
         ("font-size:calc(10pt * .0)", True),
         ("scale:0 1", True),
+        ("scale:1 0", True),
+        ("transform:scale(1, 0.001)", True),
+        ("left:-9e3px", True),
+        ("color:rgb(0 0 0 / 1%)", True),
+        ("color:rgba(0,0,0,1e-9)", True),
+        ("transform:scale(-0)", True),
         ("text-indent:-999px", True),
         ("margin-top:-9in", True),
         ("block-size:0;overflow:hidden", True),
@@ -572,6 +581,39 @@ def test_a_table_does_not_inherit_a_font_size_of_zero_without_a_doctype() -> Non
 def test_text_can_be_visible_in_an_invisible_body() -> None:
     html = '<body style="visibility:hidden">x<p style="visibility:visible">Cash</p>Draft</body>'
     assert _texts(parse_filing(html.encode())) == ["Cash"]
+
+
+@pytest.mark.parametrize(
+    "style",
+    ["transform:matrix(1,0,0,1,0,0)", "left:-400pt", "color:transparent", "x:\\61", "x:(;y:1)"],
+)
+def test_a_doubtful_style_holds_back_new_passages_only(style: str) -> None:
+    filing = "<h2>Results</h2><p>Net income</p>Prose<table><tr><td>Cash 42</td></tr></table>"
+    parsed = parse_filing(f'<div style="{style}">{filing}</div>'.encode())
+    assert _texts(parsed) == ["Cash 42", "Net income"]
+    assert _headings(parsed) == [ROOT_HEADING, "Results"]
+
+
+@pytest.mark.parametrize("late", ["font-size:0", "font-size:10pt"])
+def test_a_late_body_tag_shows_nothing_that_is_hidden(late: str) -> None:
+    hidden = '<div style="visibility:hidden;font-size:0">'
+    assert _texts(_parse(f'{hidden}<body style="visibility:visible;{late}">Draft</div>')) == []
+
+
+def test_a_table_that_sets_a_relative_size_keeps_the_zero_around_it() -> None:
+    html = '<div style="font-size:0"><table style="font-size:100%"><tr><td>Draft</table></div>'
+    assert _texts(parse_filing(html.encode())) == []
+
+
+def test_a_hidden_column_group_ends_where_the_rows_begin() -> None:
+    html = '<table><colgroup style="display:none"><col><tbody><tr><td>Cash</td></tr></table>'
+    assert _texts(_parse(html)) == ["Cash"]
+
+
+def test_a_declaration_that_a_browser_ignores_shows_nothing() -> None:
+    inner = '<div style="visibility:visible !oops;font-size:10pt !oops">Draft</div>'
+    for hidden in ("visibility:hidden", "font-size:0"):
+        assert _texts(_parse(f'<div style="{hidden}">{inner}</div>')) == []
 
 
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
