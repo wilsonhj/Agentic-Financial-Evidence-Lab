@@ -398,6 +398,18 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("width:1000px", False),
         ("margin-left:108pt;text-indent:-108pt", False),
         ("margin-left:-0.36%", False),
+        ("page:Section1", False),
+        # Found in filings: none of these hides text.
+        ("content-visibility:auto;height:792pt;overflow:hidden;position:relative", False),
+        ("-aw-sdt-tag:'1c0-c4b';-aw-sdt-title:'Company\\'s credit; facility'", False),
+        ("letter-spacing:-0.025em", False),
+        ("text-underline-color:#000000;layout-grid-mode:char", False),
+        ("transform:scale(0.67);transform-origin:top left", False),
+        ("transform:translate(0,-50%)", False),
+        ("zoom:min(1, calc((100vw - 32px) / 612pt))", False),
+        ("font-size:calc(1em + 2pt);color:rgba(0, 0, 0, 1)", False),
+        ("color:hsl(0 0% 0%)", False),
+        ("height:0;line-height:0", False),
         ("position:relative;top:-9pt;overflow:hidden", False),
         ("opacity:0", True),
         ("opacity:.0%", True),
@@ -410,24 +422,32 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:transparent", True),
         ("color:#00000000", True),
         ("color:rgba(0, 0, 0, 0)", True),
+        ("color:rgb(0 0 0 / 0%)", True),
         ("position:absolute;left:-9999px", True),
         ("text-indent:100%;overflow:hidden", True),
         ("position:absolute;left:-72pt", True),
         ("position:absolute;right:100%", True),
         ("position:absolute;top:-99em", True),
         ("margin:-99in 0 0", True),
+        ("text-indent:-99em", True),
+        ("letter-spacing:-9em", True),
+        ("margin-left:108pt;text-indent:-108pt;overflow:hidden", True),
+        ("width:0;overflow:hidden", True),
+        ("color:)(;color:red", True),
+        ("font-family:'a\rb;display:none;x:'", True),
         ("-sec-x:(;visibility:visible;)", True),
         ("margin-left:-9999px", True),
-        ("height:12pt;line-height:12pt;overflow:hidden", True),
-        ("white-space:nowrap;overflow-x:clip;width:70pt", True),
         ("visibility:var(--x,hidden)", True),
         ("visibility:visible !oops", True),
         ("font-family:'a\nb;display:none", True),
         ("visibility:collapse", True),
         ("z-index:-1", True),
-        # So does a property that the parser does not know.
         ("clip-path:inset(100%)", True),
-        ("a-new-property:1", True),
+        ("transform:scale(0)", True),
+        ("transform:scale(1, 0)", True),
+        ("transform:translateX(-9999px)", True),
+        ("all:initial", True),
+        ("filter:opacity(0)", True),
         # One declaration that hides is enough, whatever the others say.
         ("display:none;display:block", True),
         ("display:none;display:bogus", True),
@@ -436,8 +456,11 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         # A style that is not plain could hide the text.
         (r"display:n\6f ne", True),
         ("--mode:none;display:var(--mode)", True),
+        ("--mode:none;position:var(--mode)", False),
         ("color:(a;display:block;b)", True),
         ("font-family:'a;color:red", True),
+        ("font-family:'a\\';display:none;x:b'", False),
+        ("font-family:'a\\\\';display:none;x:'b'", True),
     ],
 )
 def test_a_style_hides_when_it_does_or_may_hide(style: str, hidden: bool) -> None:
@@ -494,6 +517,21 @@ def test_an_element_can_reset_its_visibility_unless_a_parent_is_collapsed() -> N
     assert _texts(_parse(hidden.format("inherit"))) == []
     row = '<div style="display:table-row;visibility:collapse">' + child + "</div>"
     assert _texts(_parse(row.format("visible"))) == []
+
+
+@pytest.mark.parametrize("zero", ["font-size:0", "font:0/0 a", "font-size:0pt"])
+def test_text_with_its_own_size_shows_inside_a_size_of_zero(zero: str) -> None:
+    """GoodRx and Basin set the size of a cell to zero and that of its text to 10pt."""
+    cell = f'<td style="{zero}"><span style="font-size:10pt">Cash</span></td>'
+    table = _parse(f"<table><tr>{cell}<td>5</td></tr></table>")
+    assert _texts(table) == ["Cash 5"]
+    inside = f'<div style="{zero}">Draft<span style="{{}}">Cash</span></div>'
+    assert _texts(_parse(inside.format("font-size:10pt"))) == ["Cash"]
+    for unset in ("font-size:100%", "font-size:2em", "font-weight:bold", "visibility:visible"):
+        assert _texts(_parse(inside.format(unset))) == []
+    assert _texts(_parse(inside.format("font-size:10pt;visibility:hidden"))) == []
+    root = f'<body style="{zero}"><p>Draft</p><p style="font-size:10pt">Cash</p></body>'
+    assert _texts(parse_filing(root.encode())) == ["Cash"]
 
 
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:

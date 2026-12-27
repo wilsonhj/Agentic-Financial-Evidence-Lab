@@ -107,48 +107,57 @@ _FORMATTING_TAGS = frozenset("a b big code em font i nobr s small strike strong 
 # Filers hide these in thousands of cells. They show nothing even when visible.
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u00ad"
 # Neither can hide anything itself, and a "/*" inside a string opens no comment.
-_CSS_STRING_OR_COMMENT = re.compile(r"""'[^'\n]*'|"[^"\n]*"|/\*.*?(?:\*/|$)""", re.DOTALL)
-# The style properties that hide no text, unless _MAY_HIDE says so about the value.
-# Any other property hides: a list of all the ways to hide text would never be complete.
-_PLAIN_PROPERTY = re.compile(
-    r"(?:align|background|border|break|column|flex|grid|justify|list-style|margin|outline|padding"
-    r"|page-break|text-decoration)(?:-[a-z-]+)?"
-    r"|font(?:-(?:family|kerning|size|stretch|style|variant|weight))?"
-    r"|text-(?:align|align-last|autospace|indent|justify|transform)|-webkit-text-size-adjust"
-    r"|(?:min-|max-)?(?:width|height)|line-height|letter-spacing|word-(?:break|spacing|wrap)"
-    r"|top|right|bottom|left|position|float|clear|z-index|overflow(?:-(?:wrap|x|y))?|opacity"
-    r"|color|display|visibility|white-space|vertical-align|direction|unicode-bidi|hyphens"
-    r"|box-sizing|table-layout|caption-side|empty-cells|tab-size|gap|orphans|widows|cursor"
+_CSS_STRING_OR_COMMENT = re.compile(
+    r"""(['"])(?:(?!\1)[^\\\r\n\f]|\\.)*+(\1)?|/\*.*?(?:\*/|$)""", re.DOTALL
 )
+_SPACING = ("letter-spacing", "word-spacing")
 _SIDES = ("top", "right", "bottom", "left")
-_ZERO = r"(?:^|.* )[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?"
-_SHOWN_COLOR = (  # Four or eight digits include an opacity.
-    r"#(?![0-9a-f]{4}$|[0-9a-f]{8}$)[a-z0-9]+|rgb\([0-9]+ ?, ?[0-9]+ ?, ?[0-9]+\)"
-    r"|(?!transparent)[a-z]+"
-)
+_ZERO = re.compile(r"(?:.* )?[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?")
+# The CSS properties that can hide text, with the values that may do so. A value that
+# cannot be judged counts. Browsers ignore properties that CSS does not define.
 _MAY_HIDE = {
     **dict.fromkeys(
-        ("font", "font-size", "line-height", "width", "height", "max-width", "max-height"),
-        re.compile(rf"{_ZERO}|.*(?:\(|-[0-9]).*"),
+        (
+            *("all", "clip", "clip-path", "filter", "mask", "mask-image", "animation"),
+            *("inset", "offset", "-webkit-mask", "-webkit-mask-image", "-webkit-filter"),
+            *("-webkit-text-fill-color", "-webkit-clip-path", "-webkit-line-clamp"),
+        ),
+        re.compile(r"(?!(?:auto|none|normal)$).*"),
     ),
-    "opacity": re.compile(rf"{_ZERO}|.*[(-].*"),
-    "color": re.compile(rf"(?!(?:{_SHOWN_COLOR})$).*"),
+    "content-visibility": re.compile(r"(?!(?:auto|visible)$).*"),
+    **dict.fromkeys(
+        ("transform", "-webkit-transform", "scale", "translate"),
+        re.compile(
+            r"[ 0.]*%?|.*(?:(?:scale\w*\(|,) ?[ 0.]*[,)]|[0-9]{3}|matrix|rotate|skew|var|calc).*"
+        ),
+    ),
+    "opacity": re.compile(rf"{_ZERO.pattern}|.*[(-].*"),
+    "color": re.compile(  # Four or eight digits, or a fourth number, are an opacity.
+        r"transparent|#[0-9a-f]{3}0|#[0-9a-f]{6}0[0-9a-f]|.*var.*"
+        r"|[a-z]+\((?:[^,/)]*,[^,/)]*,[^,/)]*,|[^/)]*/) ?0*(?:\.0*)?%? ?\)"
+    ),
     "display": re.compile(r"(?![a-z -]+$).*|(?:.* )?none(?: .*)?"),
     # Moved off the page. Filers lift page numbers by small negative tops.
     **dict.fromkeys(
-        ("top", "bottom", "margin", *(f"margin-{side}" for side in _SIDES)),
-        re.compile(
-            r".*(?:\(|-[0-9]{3}|(?<![.0-9])[0-9]{4}|-[0-9.]*[1-9][0-9.]*(?![0-9.]|pt|px|%)).*"
-        ),
+        ("top", "bottom", "margin", *(f"margin-{side}" for side in _SIDES), *_SPACING),
+        re.compile(r".*(?:\(|-[0-9]{3}|(?<![.0-9])[0-9]{4}|-0*[1-9][0-9.]*+(?!pt|px|%)).*"),
     ),
     **dict.fromkeys(
         ("left", "right"), re.compile(r".*(?:\(|-|(?<![.0-9])(?:[0-9]{4}|[0-9]{3}.*%)).*")
     ),
-    "text-indent": re.compile(r".*(?:\(|(?<![.0-9])(?:[0-9]{4}|[0-9]{3}.*%)).*"),
+    "text-indent": re.compile(
+        r".*(?:\(|(?<![.0-9])(?:[0-9]{4}|[0-9]{3}.*%|[0-9]{2}[0-9.]*+(?!pt|px|%))).*"
+    ),
     "visibility": re.compile(r"(?!(?:visible|hidden|initial|inherit|unset|revert(?:-layer)?)$).*"),
     "z-index": re.compile(r".*-.*"),
 }
+_BOX = ("height", "max-height", "width", "max-width")
 _CLIPS = re.compile(r".*(?:hidden|clip).*")
+# A size that does not depend on the size around it.
+_OWN_SIZE = re.compile(
+    r"(?:.* )?[0-9.]++(?:pt|px|pc|in|cm|mm|rem)(?:[ /].*)?|[a-z-]*(?:small|medium|large)"
+)
+_BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
 
@@ -291,59 +300,80 @@ class _OpenElement:
     """A browser shows nothing of it."""
     visibility: str | None
     """The CSS visibility that it sets: visible, hidden or none."""
+    sized: bool | None
+    """Whether its text has a font size above zero, if it sets one."""
 
 
 def _is_nil(attrs: Mapping[str, str | None]) -> bool:
     return (attrs.get("nil") or "").strip().lower() in ("true", "1")
 
 
-def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None]:
-    """Whether a reader may not see this element, and its own visibility if it sets one.
+def _unpaired(css: str) -> bool:
+    """Whether brackets hold a semicolon or do not pair up."""
+    held: list[str] = []
+    for mark in re.findall(r"[][(){};]", css):
+        if mark in "([{":
+            held.append(mark)
+        elif mark == ";":
+            if held:
+                return True
+        elif not held or held.pop() != _BRACKETS[mark]:
+            return True
+    return bool(held)
 
-    Nothing inside an element that is left out can be seen, but a descendant
-    of an invisible one can make itself visible again. Losing a passage is safer
-    than citing one that a reader may not see. So one declaration that may hide
-    counts, whatever the others say, and so does a property that is not known.
+
+def _hiding(tag: str, attrs: Mapping[str, str | None]) -> tuple[bool, str | None, bool | None]:
+    """Whether a reader may not see this element; the visibility and font size it sets.
+
+    Nothing inside an element that is left out can be seen, but a descendant can
+    make itself visible again or set a font size after a size of zero. Losing a
+    passage is safer than citing one that a reader may not see. So one declaration
+    that may hide counts, whatever the others say.
     """
+    left_out = (True, None, None)
     closed = tag in ("details", "dialog") and "open" not in attrs
     if closed or tag in _UNSEEN_TAGS or "hidden" in attrs:
-        return True, None
+        return left_out
     css = _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
-        lambda found: " " if found[0].startswith("/*") else " '' ",
+        lambda found: " '' " if found[2] else "\\" if found[1] else " ",
         attrs.get("style") or "",
     ).lower()
-    if "\\" in css or css.count("'") % 2 or '"' in css:
-        return True, None  # An escape or an open string.
-    visibility = None
-    seen: dict[str, str] = {}
+    if "\\" in css or _unpaired(css):
+        return left_out  # An escape, an open string or a bracket around a ";".
+    visibility: set[str] = set()
+    sized: set[bool | None] = set()
+    limits = clips = False
     for declaration in css.split(";"):
-        if any(declaration.count(a) != declaration.count(b) for a, b in ("()", "[]", "{}")):
-            return True, None  # The brackets hold a ";".
         name, colon, value = declaration.partition(":")
         value, mark, priority = value.partition("!")
         name, value = name.strip(), " ".join(value.split())
-        if not colon or name.startswith(("-sec-", "mso-")):
-            continue  # Browsers ignore it.
-        if (
-            not _PLAIN_PROPERTY.fullmatch(name)
-            or (name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value))
-            or (mark and priority.strip() != "important")
+        if not colon:
+            continue
+        if name in _MAY_HIDE and (
+            _MAY_HIDE[name].fullmatch(value) or priority.strip() != ("important" if mark else "")
         ):
-            return True, None
-        seen[name] = value
-        if name == "visibility" and visibility != "hidden":
-            shown = "visible" if value == "initial" else value
-            visibility = shown if shown in ("visible", "hidden") else None
-    # Whether the text fits its box cannot be told without laying out the page.
-    boxed = seen.keys() & {"height", "max-height"} or (
-        seen.keys() & {"width", "max-width"} and seen.get("white-space") in ("nowrap", "pre")
+            return left_out
+        if name == "visibility":
+            visibility.add("visible" if value == "initial" else value)
+        elif name in ("font", "font-size"):
+            unknown = "(" in value and ("var" in value or not re.search("[1-9]", value))
+            zero = unknown or _ZERO.fullmatch(value)
+            sized.add(False if zero else True if _OWN_SIZE.fullmatch(value) else None)
+        elif name.startswith("overflow"):
+            clips = clips or _CLIPS.fullmatch(value) is not None
+        # Whether text fits a larger box cannot be told without laying out the page.
+        limits = limits or (
+            (name in _BOX and _ZERO.fullmatch(value) is not None)
+            or (name == "text-indent" and "-" in value)
+        )
+    if limits and clips:
+        return left_out
+    return (
+        False,
+        "hidden" if "hidden" in visibility else "visible" if visibility == {"visible"} else None,
+        False if False in sized else True if sized == {True} else None,
     )
-    if boxed and any(
-        _CLIPS.fullmatch(seen.get(f"overflow{axis}", "")) for axis in ("", "-x", "-y")
-    ):
-        return True, None
-    return False, visibility
 
 
 class _FilingHTMLParser(HTMLParser):
@@ -386,10 +416,12 @@ class _FilingHTMLParser(HTMLParser):
         self._blocks_at: list[int] = []  # Indexes in _open of the _BLOCKS.
         self._bounds_at: list[int] = []  # The same without <address>, <div> and <p>.
         self._visibility_at: list[int] = []  # Those that set a visibility.
+        self._sized_at: list[int] = []  # Those that set a font size.
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
         self._styled_at: list[int] = []  # Those _FORMATTING_TAGS that hide or show text.
         self._invisible_from: int | None = None
         self._hidden_ranges: list[tuple[int, int]] = []
+        self._root_sized = True  # Unless <html> or <body> set a font size of zero.
         self._root_hidden = False  # By <html> or <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -467,9 +499,11 @@ class _FilingHTMLParser(HTMLParser):
                 self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
         if tag in ("html", "body"):
-            self._root_hidden |= _hiding(tag, attrs) not in ((False, None), (False, "visible"))
+            left_out, own, sized = _hiding(tag, attrs)
+            self._root_hidden |= left_out or own == "hidden"
+            self._root_sized = self._root_sized and sized is not False
         elif tag not in _VOID_TAGS:
-            left_out, own = _hiding(tag, attrs)
+            left_out, own, sized = _hiding(tag, attrs)
             index = len(self._open)
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
@@ -478,11 +512,13 @@ class _FilingHTMLParser(HTMLParser):
                     self._bounds_at.append(index)
             elif tag not in _FORMATTING_TAGS:
                 self._inline_at.append(index)
-            elif left_out or own is not None:
+            elif left_out or own is not None or sized is not None:
                 self._styled_at.append(index)
             if own is not None:
                 self._visibility_at.append(index)
-            self._open.append(_OpenElement(tag, self._pos, left_out, own))
+            if sized is not None:
+                self._sized_at.append(index)
+            self._open.append(_OpenElement(tag, self._pos, left_out, own, sized))
             self._track_visibility()
 
     def _innermost(self, tag: str) -> int:
@@ -533,7 +569,7 @@ class _FilingHTMLParser(HTMLParser):
             self._record_hidden(self._open[i])
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
-            self._open[i] = _OpenElement("", self._pos, False, None)
+            self._open[i] = _OpenElement("", self._pos, False, None, None)
         self._track_visibility()
 
     def _close_from(self, index: int) -> None:
@@ -544,6 +580,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._blocks_at,
                 self._bounds_at,
                 self._visibility_at,
+                self._sized_at,
                 self._inline_at,
                 self._styled_at,
             ):
@@ -556,18 +593,20 @@ class _FilingHTMLParser(HTMLParser):
         if element.left_out:
             self._hidden_ranges.append((element.start, self._pos))
 
-    def _visibility(self) -> str:
-        """The visibility of text here, from the innermost open element that sets one."""
-        while self._visibility_at:
-            visibility = self._open[self._visibility_at[-1]].visibility
-            if visibility is not None:
-                return visibility
-            self._visibility_at.pop()  # That element ended early.
-        return "visible"
+    def _shows_text(self) -> bool:
+        """Whether text here is visible and has a size, by the innermost elements that say so."""
+        # The elements that ended early set nothing any more.
+        while self._visibility_at and self._open[self._visibility_at[-1]].visibility is None:
+            self._visibility_at.pop()
+        while self._sized_at and self._open[self._sized_at[-1]].sized is None:
+            self._sized_at.pop()
+        return (
+            not self._visibility_at or self._open[self._visibility_at[-1]].visibility == "visible"
+        ) and bool(self._open[self._sized_at[-1]].sized if self._sized_at else self._root_sized)
 
     def _track_visibility(self) -> None:
         """Start or end a hidden range where the text turns invisible or visible."""
-        invisible = self._visibility() != "visible"
+        invisible = not self._shows_text()
         if invisible and self._invisible_from is None:
             self._invisible_from = self._pos
         elif not invisible and self._invisible_from is not None:
