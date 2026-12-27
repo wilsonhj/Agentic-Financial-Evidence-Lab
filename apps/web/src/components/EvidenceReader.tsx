@@ -184,12 +184,18 @@ export function EvidenceReader({
   const { activeSectionId, selectedSpanId, notes } = state;
 
   useEffect(() => {
-    if (deepLinkedSectionId) {
-      globalThis.document?.getElementById(`section-${deepLinkedSectionId}`)?.scrollIntoView();
+    if (!deepLinkedSpanId || !deepLinkedSectionId) return;
+    const section = globalThis.document?.getElementById(`section-${deepLinkedSectionId}`);
+    if (!section) return;
+    const citation = section
+      .querySelector(`button.span-mark[data-span-ids~="${CSS.escape(deepLinkedSpanId)}"]`)
+      ?.closest(".span-cite");
+    if (citation) {
+      citation.scrollIntoView({ block: "center" });
+    } else {
+      section.scrollIntoView();
     }
-    // Re-run when the document (and therefore its deep link) changes, not
-    // just on mount, now that the reader can stay mounted across navigation.
-  }, [documentId, deepLinkedSectionId]);
+  }, [documentId, deepLinkedSectionId, deepLinkedSpanId]);
 
   const handleSelectSection = (sectionId: string) => {
     dispatch({ type: "select-section", sectionId });

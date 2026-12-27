@@ -28,6 +28,22 @@ test("candidate 'Open evidence' deep-links to the reader with the exact span pre
   await expect(pressed).toBeVisible();
 });
 
+test("a direct deep link scrolls to the selected quote in a long section", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/reader/${REVENUE_DOC_ID}?span=cccccccc-0000-4000-8000-000000000005`);
+
+  const quote = page.locator('.span-cite[data-pressed="true"] .span-text');
+  await expect(quote).toHaveText(
+    "Revenue from the Instruments segment was $812.0 million for the three months ended March 31, 2026",
+  );
+  const distanceFromHeading = await quote.evaluate((element) => {
+    const heading = element.closest("section")!.querySelector("h4")!;
+    return element.getBoundingClientRect().top - heading.getBoundingClientRect().top;
+  });
+  expect(distanceFromHeading).toBeGreaterThan(800);
+  await expect(quote).toBeInViewport({ ratio: 1 });
+});
+
 test("the trace view is keyboard navigable: focus reaches a candidate and Enter activates it", async ({
   page,
 }) => {
