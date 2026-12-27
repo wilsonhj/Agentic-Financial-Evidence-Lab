@@ -10,6 +10,7 @@ from fel_ontology.units import canonical_unit
 from fel_workers.extraction.normalize.currency import normalize_currency
 from fel_workers.extraction.normalize.dimensions import normalize_dimensions
 from fel_workers.extraction.normalize.numeric import (
+    StatedAmount,
     format_decimal,
     parse_numeric,
     stated_magnitudes,
@@ -215,28 +216,41 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
 
 
 def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: int) -> list[str]:
-    """Report fields whose scaled amount is 10x or more away from every sized one.
+    """Report fields whose scaled amount is 10x or more away from what the text states.
 
     An order-of-magnitude test rather than equality, so bounds derived from the
     issuer's wording ("$120 million, plus or minus $2 million") still pass. A
     number without a magnitude word (a year, a count) only supports a field that
     equals it. Zero is the same amount at every scale.
+
+    When the text states a two-ended range, each bound is held to its own end,
+    so that one end cannot vouch for the other. A swapped pair is accepted too
+    ("a loss of $10 million to $20 million" is low -20, high -10).
     """
     stated = stated_magnitudes(raw_value)
     if not stated:
         return []
-    errors: list[str] = []
-    for key, mantissa in mantissas.items():
-        amount = mantissa.copy_abs().scaleb(scale)
-        if amount and not any(
-            other / 10 < amount < other * 10 if sized else amount == other
-            for other, sized in stated
-        ):
-            errors.append(
-                f"scale contradicts raw_value: {key} {format_decimal(mantissa)} "
-                f"at scale {scale} vs {raw_value!r}"
-            )
-    return errors
+    amounts = {key: mantissa.copy_abs().scaleb(scale) for key, mantissa in mantissas.items()}
+    candidates = {key: stated for key in mantissas}
+    sized = [item for item in stated if item.sized]
+    if list(mantissas) == ["low", "high"] and len(sized) == 2 and sized[0].opens_range:
+        low, high = sized
+        if _supported(amounts["low"], [high]) and _supported(amounts["high"], [low]):
+            return []
+        candidates = {"low": [low], "high": [high]}
+    return [
+        f"scale contradicts raw_value: {key} {format_decimal(mantissa)} "
+        f"at scale {scale} vs {raw_value!r}"
+        for key, mantissa in mantissas.items()
+        if not _supported(amounts[key], candidates[key])
+    ]
+
+
+def _supported(amount: Decimal, stated: list[StatedAmount]) -> bool:
+    return not amount or any(
+        item.amount / 10 < amount < item.amount * 10 if item.sized else amount == item.amount
+        for item in stated
+    )
 
 
 def _record_blockers(out: dict[str, Any], blockers: list[str]) -> None:

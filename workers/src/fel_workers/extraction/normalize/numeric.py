@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 
 # Magnitude suffix -> decimal exponent. Filing conventions, not SI: 'M' and the
 # accounting doubled 'MM' both mean millions, 'B'/'bn' billions, 'tn' trillions.
@@ -266,10 +267,19 @@ _RANGE_JOINER_RE = re.compile(
     rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)?\s*\(?\s*", re.IGNORECASE
 )
 _AND_JOINER_RE = re.compile(r"\s*and\s*", re.IGNORECASE)
+_TO_WORD_RE = re.compile(r"\bto\b", re.IGNORECASE)
 
 
-def stated_magnitudes(raw_value: str) -> list[tuple[Decimal, bool]]:
-    """Unsigned full amounts in ``raw_value``, each with whether a magnitude word sizes it.
+class StatedAmount(NamedTuple):
+    """One number written in ``raw_value``."""
+
+    amount: Decimal  # unsigned, with its magnitude word applied
+    sized: bool  # whether a magnitude word applies to it
+    opens_range: bool  # whether the text runs from it "to" the next number
+
+
+def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
+    """Unsigned full amounts in ``raw_value``, in text order.
 
     Numbers glued to a letter ('FY2026', 'Q3') are period labels, not amounts.
 
@@ -281,25 +291,28 @@ def stated_magnitudes(raw_value: str) -> list[tuple[Decimal, bool]]:
     if not any(match.group("suffix") for match in matches):
         return []
     between = "between" in cleaned.lower()
-    magnitudes: list[tuple[Decimal, bool]] = []
+    magnitudes: list[StatedAmount] = []
     scale = 0
     following: re.Match[str] | None = None
     for match in reversed(matches):
         suffix = match.group("suffix")
+        joined = opens_range = False
+        if following is not None:
+            gap = cleaned[match.end("body") : following.start("body")]
+            joined = bool(
+                _RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap)
+            )
+            opens_range = joined or _TO_WORD_RE.search(gap) is not None
         if suffix:
             scale = _SCALE_SUFFIX[suffix.lower()]
-        elif following is not None:
-            gap = cleaned[match.end("body") : following.start("body")]
-            if not (_RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap)):
-                scale = 0
-        else:
+        elif not joined:
             scale = 0
         start = match.start("body")
         if scale or not cleaned[start - 1 : start].isalpha():
             amount = Decimal(match.group("body").replace(",", "")).scaleb(scale)
-            magnitudes.append((amount, bool(scale)))
+            magnitudes.append(StatedAmount(amount, bool(scale), opens_range))
         following = match
-    return magnitudes
+    return magnitudes[::-1]
 
 
 def format_decimal(value: Decimal) -> str:
