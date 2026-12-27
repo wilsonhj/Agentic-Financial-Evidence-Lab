@@ -108,13 +108,14 @@ _CELLS = ("td", "th")
 _ROW_GROUPS = ("tbody", "thead", "tfoot")
 _TABLE_PARTS = frozenset(("caption", "colgroup", "tr", *_CELLS, *_ROW_GROUPS))
 # A style that puts a block inside a line, and those that are passages of their own.
-_INSIDE_LINE = ("inline", "inline flow", "flow inline", "contents")
+_INSIDE_LINE = ("inline", "inline flow", "flow inline", "contents", "initial", "unset")
 _OWN_PASSAGES = ("p", "table", "tr", "caption", *_HEADING_LEVELS)
 _BLOCK_DISPLAY = re.compile(
     r"(?<![\w-])(?:-webkit-(?:box|flex)|block|flow|flex|grid|table|list-item)"
 )
 _LIST_MARKER = re.compile(
-    r"\W+|o\s*|\(?(?:[0-9]{1,3}|[a-z]|(?=[ivxlc])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))[.)]\s*",
+    r"\W+|o\s*|\((?:[a-z]{2}|([a-z])\1{2,3})\)\s*"
+    r"|\(?(?:[0-9]{1,3}|[a-z]|(?=[ivxlc])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))[.)]\s*",
     re.IGNORECASE,
 )
 # The end tag of a block ends nothing outside one of these.
@@ -474,6 +475,9 @@ _NO_COLORS = frozenset(("inherit", "unset", "revert", "revert-layer", "none", "t
 _HEX = re.compile("[0-9a-f]{3}|[0-9a-f]{6}")
 _COLOR_IN = re.compile(r"#[0-9a-f]+|(?:rgb|hsl)a?\([^()]*\)|[a-z-]+\(?")
 _IMAGES = re.compile(r"url\(|(?:-webkit-)?(?:repeating-)?(?:linear|radial|conic)-gradient\(")
+_PLAIN_PAPER = re.compile(
+    rf"none|initial|#(?:[0-9a-f]{{3,4}}|[0-9a-f]{{6}}|[0-9a-f]{{8}})|{'|'.join(_NAMED_COLORS)}"
+)
 _UNREADABLE: _Rgb = (-1, -1, -1)  # Text of this color, or on it, may not be seen.
 _MAX_COLORS = 16  # No filer gives one element more; it bounds the work.
 # Browsers read bgcolor on these only.
@@ -627,6 +631,7 @@ class _Style:
     inline: bool = False  # It is a block that a style puts inside a line of text.
     box: bool = False  # It is no part of a line, or a box of its own in one.
     breaks: bool = False  # It is a block, whatever its tag is.
+    cell: str = ""  # Where in a grid it puts itself.
     lays: bool = False  # It is a flex or a grid box, and each element in it is a box.
     spreads: bool = False  # It makes a block of each element in it, side by side perhaps.
     clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
@@ -689,6 +694,8 @@ class _OpenElement:
     holds_html: bool = False
     foreign: bool = False  # It belongs to a drawing or a formula.
     covers: bool = False  # It, or a box in it, may hide the text that it lies over.
+    lays_at: int = -1  # The flex or grid box that lays out the elements in it.
+    cells: set[str] | None = None  # The places in it that are taken.
 
 
 def _is_nil(attrs: Mapping[str, str | None]) -> bool:
@@ -959,8 +966,36 @@ def _spills(name: str, value: str) -> bool:
     parts = value.split("/")
     outset = value if name.endswith("outset") else parts[2] if len(parts) > 2 else ""
     # A bare number is a multiple of the width of the border.
-    bare = re.search(r"(?<![\w.])[.0]*[1-9][.0-9]*(?![\w.%])", outset)
-    return bare is not None or _farthest(outset, False) >= 20
+    sizes = filter(None, map(_SIZE.fullmatch, outset.split()))
+    bare = any(not size[2] and float(size[1]) for size in sizes)
+    return bare or _farthest(outset, False) >= 20
+
+
+def _cell(places: Mapping[str, set[str]]) -> str:
+    """The cell of a grid that it puts itself in, or "?" if that takes more to tell.
+
+    Without a row and a column of its own it gets a free place, and this is empty.
+    """
+    if any(len(values) > 1 for values in places.values()):
+        return "?"
+    lines: dict[str, list[str]] = {"row": [], "column": []}
+    for name, (value,) in places.items():
+        parts = re.split(" ?/ ?", value)
+        if name == "grid-area":
+            named = len(parts) == 1 and not re.match(r"[-+.0-9]|span |auto|initial", value)
+            lines["row"] += parts[::2]
+            lines["column"] += parts if named else parts[1::2]
+        else:
+            lines["row" if name.startswith("grid-row") else "column"] += parts
+    lines = {
+        way: [part for part in parts if not re.match("auto$|initial$|unset$|span ", part)]
+        for way, parts in lines.items()
+    }
+    if not all(lines.values()):
+        return ""
+    simple = all(len(parts) == 1 and parts[0].isdecimal() for parts in lines.values())
+    spans = any("span" in value for values in places.values() for value in values)
+    return "/".join(parts[0] for parts in lines.values()) if simple and not spans else "?"
 
 
 def _pulls(name: str, value: str, unitless: bool) -> bool:
@@ -1064,7 +1099,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     lifts: dict[str, float] = {}
     positions: set[str] = set()
     unsure = False  # Whether they may not count.
-    floated = widened = casts = False
+    floated = widened = casts = flat = False
+    clipped = (False, False)  # Whether that is important, and paint may be in the letters only.
+    places: dict[str, set[str]] = {}  # In a grid.
     # Filers place logos and charts this way, so an image does not count.
     painted_over = tag in _MEDIA_TAGS
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
@@ -1143,25 +1180,28 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             casts = casts or reach >= 20
         elif name.endswith("backdrop-filter"):  # It changes what lies behind the box.
             painted_over = painted_over or value not in ("none", "initial")
-        elif name.endswith(("border-image", "border-image-outset")):
-            painted_over = painted_over or re.search("''|gradient|image", value) is not None
-            casts = casts or _spills(name, value)
+        elif name.endswith(("border-image", "border-image-source", "border-image-outset")):
+            painted_over = painted_over or re.search(r"''|\(", value) is not None
+            casts = casts or (not name.endswith("source") and _spills(name, value))
         elif name.startswith("border") and not name.endswith(
             ("collapse", "color", "radius", "spacing", "style")
         ):
             painted_over = painted_over or _thickest(name, value) >= 20
         elif name in ("background", "background-image"):
             painted_over = painted_over or re.search("''|gradient|image", value) is not None
-            style.doubtful |= (
-                re.search(r"(?<![\w-])(?:text|border-area)(?![\w-])", value) is not None
-            )
+            # Only a value that is surely valid resets how the paint is clipped.
+            clip = re.search(r"(?<![\w-])(?:text|border-area)(?![\w-])", value) is not None
+            if clip or (name == "background" and _PLAIN_PAPER.fullmatch(value)):
+                clipped = (bool(mark), clip) if mark or not clipped[0] else clipped
         elif name.startswith("padding") and not name.endswith(("left", "right")):
             widened = widened or _farthest(value, unitless) >= 20
         elif name.endswith("background-clip"):  # The paint may be inside the letters only.
-            style.doubtful |= re.search(r"text|border-area|\(", value) is not None
+            clip = re.search(r"text|border-area|\(", value) is not None
+            if clip or re.fullmatch("(?:border|padding|content)-box|initial", value):
+                clipped = (bool(mark), clip) if mark or not clipped[0] else clipped
         elif name.startswith(("grid-area", "grid-row", "grid-column")):
-            # Two elements may share a place in the grid.
-            style.floats |= value not in ("auto", "initial") and not name.endswith("gap")
+            if not name.endswith("gap"):
+                places.setdefault(name, set()).add(value)
         elif name in ("float", "-webkit-float"):
             floated = floated or value not in ("none", "initial")
         if name in (*_SIDES, "translate") or name.startswith("inset"):
@@ -1251,10 +1291,14 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         if name in _BOX:
             pixels = unitless and name != "line-height"
             tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
-        tiny = tiny or (name == "aspect-ratio" and value != "auto")  # It may be flat.
+        flat = flat or (name == "aspect-ratio" and value != "auto")
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
         limits = limits or tiny or (name == "text-indent" and "-" in value)
+    style.doubtful |= clipped[1]
+    style.cell = _cell(places) if places else ""
+    if flat and not (own_sizes.get("height") and own_sizes.get("width")):
+        limits = tiny = True  # It may be so flat that the text does not fit.
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
         limits = tiny = True
     if left_open:  # The end of the style closes the bracket.
@@ -1413,7 +1457,7 @@ class _FilingHTMLParser(HTMLParser):
         # The index of an element, its colors, whether they blend, and the backgrounds around
         # the inline elements here. Those of their own do not lie behind a box in them.
         self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool, frozenset[_Rgb]]] = []
-        self._has_papers = False
+        self._link_papers: frozenset[_Rgb] = frozenset()  # The colors behind the links so far.
         self._root_attrs: dict[str, set[str]] = {"html": set(), "body": set()}
         self._root_colored = False  # Whether <html> or <body> set an unusual color.
         # The colors of links, which <body> may change.
@@ -1564,13 +1608,18 @@ class _FilingHTMLParser(HTMLParser):
             self._close_from(bound)
         if tag in _HEADING_LEVELS and self._open and self._open[-1].tag in _HEADING_LEVELS:
             self._close_from(len(self._open) - 1)
-        if tag == "body" and self._open and self._open[-1].tag == "head":
-            self._close_from(len(self._open) - 1)
+        if tag not in _HEAD_TAGS:
+            self._end_head()
         if tag == "table" and in_table:
             self._close_from(self._innermost("table"))  # Only a cell or caption holds one.
             while len(self._table_stack) > len(self._open_at["table"]):
                 self.tables.append(self._table_stack.pop())
         table = max(unseen, self._innermost("table"))
+        if in_table and tag in ("col", "colgroup"):
+            if _style(tag, attrs, unitless=not self._doctype).visibility == "collapse":
+                # Which cells it hides is not worked out, so that the whole table is left out.
+                style = self._open[table].style
+                style.left_out, style.hidden_by = True, style.hidden_by or "style"
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
                 self._close_from(self._innermost(name))
@@ -1621,9 +1670,7 @@ class _FilingHTMLParser(HTMLParser):
                     # nothing unless an earlier tag set others.
                     colors = filter(None, map(attrs.get, self._links))
                     linked = set(map(_html_color, colors))
-                    self._root.doubtful |= _alike(linked, (_WHITE,)) or (
-                        bool(linked) and (self._root_colored or self._has_papers)
-                    )
+                    self._root.doubtful |= _alike(linked, self._link_papers)
                     self._root.doubtful |= bool(style.inks or style.papers) and self._root_colored
                     style = (
                         _Style() if late else _Style(visibility=style.visibility, size=style.size)
@@ -1676,8 +1723,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def _push(self, tag: str, style: _Style, attrs: frozenset[tuple[str, str | None]]) -> None:
         index, foreign = len(self._open), self._in_drawing()
-        self._has_papers |= not (style.papers or frozenset()) <= {None, _WHITE}
-        boxed_in = style.box and self._colors_here()[4]
+        lays_at = self._open[index - 1].lays_at if index and not style.contents else -1
+        boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
         if style.inks is not None or style.papers is not None or boxed_in:
             self._set_colors(index, style)
         self._open_at[tag].append(index)
@@ -1706,13 +1753,27 @@ class _FilingHTMLParser(HTMLParser):
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
         self._open[-1].foreign = foreign
+        if (tag == "a" and any(name == "href" for name, _ in attrs)) or (
+            style.papers is not None and self._open_at["a"]
+        ):
+            self._link_papers |= self._colors_here()[2]
+            if len(self._link_papers) > _MAX_COLORS:
+                self._link_papers = frozenset((_UNREADABLE,))
+        around = self._open[index - 1].lays_at if index and style.contents else -1
+        self._open[-1].lays_at = index if style.lays else around
+        if style.cell and lays_at >= 0:
+            grid = self._open[lays_at]
+            grid.cells = grid.cells or set()
+            # One of two elements in the same place may hide the other.
+            if grid.cells and (style.cell == "?" or not grid.cells.isdisjoint(("?", style.cell))):
+                grid.style.doubtful = True
+            grid.cells.add(style.cell)
         inert = style.left_out or style.unseen
         shows = not self._inert_at and (not inert or (tag in _MEDIA_TAGS and not style.left_out))
         shows = shows and self._visibility() == "visible"
         if inert:
             self._inert_at.append(index)
-        in_flex = index > 0 and self._open[index - 1].style.lays
-        paints = shows and (style.paints or (in_flex and (style.papers or {None}) != {None}))
+        paints = shows and (style.paints or (lays_at >= 0 and (style.papers or {None}) != {None}))
         if self._floats_at and paints:
             self._open[self._floats_at[-1]].covers = True
         self._pulled |= style.pulls  # Even if it does not show, as it may take up its place.
@@ -1749,6 +1810,11 @@ class _FilingHTMLParser(HTMLParser):
         astray = turned and (style.shifts or min(style.moved, style.lifted) < 0)
         # Filers lift page numbers by a few points.
         return faint or astray or moved + indent <= -100 or lifted <= -20
+
+    def _end_head(self) -> None:
+        """Close a head without an end tag, as anything that belongs in the body does."""
+        if self._open and self._open[-1].tag == "head":
+            self._close_from(len(self._open) - 1)
 
     def _note_frames(self, tag: str, attrs: Mapping[str, str | None]) -> None:
         if self._in_drawing():
@@ -1967,7 +2033,8 @@ class _FilingHTMLParser(HTMLParser):
 
     def _set_colors(self, index: int, style: _Style) -> None:
         _, ink_around, paper_around, _, outside = self._colors_here()
-        if style.box:
+        laid_out = index > 0 and not style.contents and self._open[index - 1].lays_at >= 0
+        if style.box or laid_out:
             paper_around, outside = paper_around | outside, frozenset()
         elif style.papers is not None:
             outside |= paper_around
@@ -2236,6 +2303,7 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if tag in ("body", "br", "html") and not self._reads_tags_as_text():
+            self._end_head()
             self._in_body |= self._innermost("template") < 0
             self._rule_out_frames(tag == "br")  # It makes a line.
         if tag == "ix:header":
@@ -2317,6 +2385,7 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if data.strip(" \t\r\n\f\0"):  # A browser takes a non-breaking space for text.
+            self._end_head()
             # The rules of HTML take a <title> for part of the head, but not one in a drawing.
             if not self._reads_tags_as_text() or self._open[-1].foreign:
                 self._in_body |= self._innermost("template") < 0

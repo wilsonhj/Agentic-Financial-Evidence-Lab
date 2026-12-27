@@ -374,6 +374,21 @@ def test_a_collapsed_row_hides_even_its_visible_cells(collapsed: str) -> None:
     assert _texts(_parse(row + "<p>Seen.</p>")) == ["Seen."]
 
 
+@pytest.mark.parametrize(
+    "columns", ["<col>{}", "{}<col>", "<colgroup>{}</colgroup>", "{}</colgroup>"]
+)
+def test_a_collapsed_column_leaves_out_the_rows_of_its_table(columns: str) -> None:
+    tag = "colgroup" if columns.startswith("{}</") else "col"
+    table = f"<table>{columns}<tr><td><p>Cash</p></td><td><p>Draft 12</p></td></tr></table>"
+    for style in ("visibility:collapse", "visibility:hidden", "display:none"):
+        parsed = _parse(table.format(f'<{tag} style="{style}">') + "<p>Seen.</p>")
+        assert any("Draft" in text for text in _texts(parsed)) != (style == "visibility:collapse")
+        assert _texts(parsed)[-1] == "Seen."
+    inner = table.format(f'<{tag} style="visibility:collapse">')
+    outer = f"<table><tr><td>Debt 9</td><td>{inner}</td></tr></table>"
+    assert "Up 1" in _texts(_parse(f"{outer}<table><tr><td>Up 1</td></tr></table>"))
+
+
 def test_a_visible_row_in_a_collapsed_table_stays_hidden() -> None:
     row = '<tr style="visibility:visible"><td><p>Draft</p></td></tr>'
     for table in (row, f"<tbody>{row}</tbody>"):
@@ -518,6 +533,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("background:navy;-webkit-background-clip:text;background-clip:text;color:white", True),
         ("background:navy text;color:white", True),
         ("background:navy border-area;color:white", True),
+        ("background:navy;background-clip:text;background-clip:border-box;color:white", False),
+        ("background-clip:text;background:navy;color:white", False),
+        ("background:navy;background-clip:border-box;background-clip:text;color:white", True),
+        ("background-clip:text!important;background:navy;color:white", True),
+        ("background-clip:text;background:navy;background:bogus;color:navy", True),
+        ("background:navy;background-clip:text;background-clip:bogus;color:white", True),
         ("background:navy;background-clip:var(--c);color:white", True),
         ("background:navy;background-clip:padding-box;color:white", False),
         ("text-indent:99%;white-space:nowrap;overflow:hidden", True),
@@ -1081,6 +1102,28 @@ def test_many_nested_backgrounds_leave_the_one_behind_a_box_unknown() -> None:
             'Income was <span style="display:contents;background:navy;color:white">Draft</span> on',
             ["Income was", "on"],
         ),
+        *(
+            (
+                f'<div style="display:flex">{around}<b style="display:inline;background:navy">'
+                '<div style="color:white">Up</div></b></div></div>',
+                ["Up"],
+            )
+            for around in ("<div>", '<div style="display:contents">')[1:]
+        ),
+        *(
+            (
+                '<span style="background:navy">'
+                f'<u style="display:{inline};color:white">Up</u></span>',
+                ["Up"],
+            )
+            for inline in ("initial", "unset")
+        ),
+        (
+            '<div style="width:400px;height:200px;aspect-ratio:2/1;background:navy;color:white">'
+            "Up</div>",
+            ["Up"],
+        ),
+        ('<div style="aspect-ratio:99/1;background:navy;color:white">Draft</div>', []),
         ('<span style="background:navy;color:white">Up</span>', ["Up"]),
         ('<span style="background:navy"><u style="color:white">Up</u></span>', ["Up"]),
         (
@@ -1307,11 +1350,28 @@ def test_a_repeated_body_adds_only_attributes_that_no_earlier_one_set() -> None:
     assert "Draft" not in _texts(parse_filing(f"{unused}<p>Draft</p>".encode()))
 
 
+def test_a_head_without_an_end_tag_ends_where_the_body_begins() -> None:
+    head = '<!doctype html><html><head style="display:none"><title>Filing</title>'
+    for body in ("<p>Up</p>", "Text<p>Up</p>", "</body><p>Up</p>", "<div>Up</div>"):
+        assert "Up" in _texts(parse_filing(f"{head}{body}</html>".encode()))
+    late = f'{head}<meta name="a"><style></style><template><p>Draft</p></template></head><p>Up</p>'
+    assert _texts(parse_filing(late.encode())) == ["Up"]
+
+
 def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
     assert _texts(_parse('<div><body bgcolor="white" text="#000000">Up</div>')) == ["Up"]
     wrapped = '<DOCUMENT><TYPE>10-K<TEXT><html><body link="{}" vlink="purple"><div>Up</div>'
     assert _texts(parse_filing(wrapped.format("blue").encode())) == ["10-K", "Up"]
-    assert _texts(parse_filing(wrapped.format("white").encode())) == []
+    # Without a link before the tag, the color changes no text.
+    assert _texts(parse_filing(wrapped.format("white").encode())) == ["10-K", "Up"]
+    linked = wrapped.replace("<html>", '<a href="x">Draft</a><html>')
+    assert _texts(parse_filing(linked.format("white").encode())) == []
+    assert "Up" in _texts(parse_filing(linked.format("blue").encode()))
+    gray = '<div style="background:#ddd">{}</div><body link="#0000ee"><div>On</div>'
+    assert _texts(_parse(gray.format("Up"))) == ["Up", "On"]
+    assert _texts(_parse(gray.format('<a href="x">Up</a>'))) == ["Up", "On"]
+    inside = '<div><a href="x"><b style="background:navy">Draft</b></a><body link="navy"></div>'
+    assert _texts(_parse(f"{inside}<p>Up</p>")) == ["Up"]
     navy = '<div style="background:navy"><a href="x">Draft</a><body link="navy"></div>'
     assert _texts(_parse(f"{navy}<p>Up</p>")) == ["Up"]
 
@@ -1983,9 +2043,29 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         assert _texts(_parse(box.format(f"{style};background:white", ""))) == ["Up"]
         inside = '<div style="background:white;height:99px"></div>'
         assert _texts(_parse(box.format(style, inside))) == ["Up"]
-    for place in ("grid-area:1/1", "grid-row:1", "grid-column-start:1"):
-        cells = f'<div style="{place}">Draft</div><div style="{place};background:white">On</div>'
-        assert _texts(_parse(f'<div style="display:grid">{cells}</div>')) == []
+    grid = (
+        '<div style="display:grid"><div style="{}">A</div><div style="{};background:white">B</div>'
+    )
+    grid += "</div><div>Up</div>"
+    for place, other in (
+        *(("grid-area:1/1", "grid-area:1/1"), ("grid-area:1/1", "grid-row:1;grid-column:1")),
+        *(("grid-area:x", "grid-area:y"), ("grid-area:1/1", "grid-area:1/1/2/3")),
+        *(("grid-area:1/1", "grid-area:var(--a)"), ("grid-area:2/2", "grid-area:-1/-1")),
+        ("grid-area:1/1;grid-area:1/2", "grid-area:1/2"),
+        ("grid-row:1/3;grid-column:1", "grid-row:2;grid-column:1"),
+    ):
+        assert _texts(_parse(grid.format(place, other))) == ["Up"]
+        inner = grid.replace('grid"><div', 'grid"><div style="display:contents"><div', 1)
+        assert "A" not in _texts(_parse(inner.format(place, other)))
+    for place, other in (
+        *(("grid-area:1/1", "grid-area:1/2"), ("grid-column:1", "grid-column:1")),
+        *(("grid-row:1", "grid-row:1"), ("grid-area:1/1", "grid-column:1"), ("", "grid-area:1/1")),
+        ("grid-row:1;grid-column:span 2", "grid-row:1;grid-column:span 2"),
+        ("grid-area:auto", "grid-area:auto"),
+    ):
+        assert _texts(_parse(grid.format(place, other))) == ["A", "B", "Up"]
+    alone = '<div style="grid-column:1;grid-row:1;background:white">A</div><div>Up</div>'
+    assert _texts(_parse(alone)) == ["A", "Up"]
     cells = '<div style="background:white">Up</div>' * 2
     assert _texts(_parse(f'<div style="display:grid;grid-row-gap:9px">{cells}</div>')) == ["Up"] * 2
     for style in ("position:relative;top:0.6em;background:black", "position:absolute;top:0"):
@@ -2012,6 +2092,8 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         '<div style="border-style:solid;border-width:1px var(--w)"></div>',
         '<div style="border:var(--w) solid rgb(calc((((9)))) 9 9)"></div>',
         '<div style="backdrop-filter:contrast(0)"></div>',
+        '<div style="border:1px solid;border-image-source:url(a.png)"></div>',
+        '<div style="border:1px solid;border-image-source:var(--image)"></div>',
         '<div style="-webkit-backdrop-filter:blur(9px)"></div>',
         '<div style="background-image:linear-gradient(white,white)"></div>',
     ],
@@ -2095,6 +2177,7 @@ def test_moves_and_shadows_that_may_cover_text_give_no_new_passage() -> None:
                 "border-image:linear-gradient(white,white) 1/99px/99px",
                 "border-image:linear-gradient(white 0%,white 100%) 1/9px/9",
                 "border-image:url(a/b.png) 1;border-image-outset:99px",
+                "border-image:url(a.png) 1/9px/9e1",
                 "border-image:var(--image)",
             )
         ),
@@ -2156,6 +2239,8 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
             "xxxviii.",
             "xliii.",
             "(a)",
+            "(aa)",
+            "(ccc)",
             "1.",
         ):  # As in 58 of the filings seen.
             item = f'<span>{marker}</span><div style="display:inline">Net income</div>'
