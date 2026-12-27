@@ -263,16 +263,20 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
 
 # What may sit between two bounds that share one magnitude word ('$120 to $125
 # million'). 'and' joins bounds only after 'between'.
+# What may stand in front of the second bound: a hedge, its sign, a parenthesis.
+_HEDGE = r"(?:(?:approximately|about|roughly|around|nearly)\s+)?"
+_BOUND_LEAD = rf"{_HEDGE}(?:(?:{_HYPHEN_OR_DASH}|[+\u2212])\s*)?\(?\s*"
 _RANGE_JOINER_RE = re.compile(
-    rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)?\s*\(?\s*", re.IGNORECASE
+    rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:(?:to|{_HYPHEN_OR_DASH}|\u2212)\s*)?{_BOUND_LEAD}",
+    re.IGNORECASE,
 )
-_AND_JOINER_RE = re.compile(r"\s*and\s*", re.IGNORECASE)
+_AND_JOINER_RE = re.compile(rf"\s*\)?\s*and\s+{_BOUND_LEAD}", re.IGNORECASE)
 # The other wording that makes two sized figures the two ends of one range, as in
 # '$80 million to a profit of $5 million'. A bare 'to' ('subject to') does not.
 _RESULT_WORDS = r"(?:(?:net|operating)\s+)?(?:loss|profit|income|gain)"
 _TO_BOUND_RE = re.compile(
-    rf"[-\u2010\u2011]?\s*(?:(?:{_SUFFIX_ALTERNATION})s?\b)?\s*\)?\s*(?:{_RESULT_WORDS}\s+)?"
-    rf"to\s+(?:an?\s+)?(?:{_RESULT_WORDS}\s+(?:of\s+)?)?\(?\s*",
+    rf"[-\u2010\u2011]?\s*\)?\s*(?:(?:{_SUFFIX_ALTERNATION})s?\b)?\s*\)?\s*(?:{_RESULT_WORDS}\s+)?"
+    rf"to\s+{_HEDGE}(?:an?\s+)?(?:{_RESULT_WORDS}\s+(?:of\s+)?)?{_BOUND_LEAD}",
     re.IGNORECASE,
 )
 
