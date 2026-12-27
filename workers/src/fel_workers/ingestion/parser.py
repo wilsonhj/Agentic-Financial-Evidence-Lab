@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import colorsys
 import hashlib
+import math
 import re
 import uuid
 from bisect import bisect_left, bisect_right
@@ -149,6 +150,7 @@ _LENGTH = re.compile(
     r"(?<![0-9.a-z])([0-9]++(?:\.[0-9]*+)?|\.[0-9]++)"
     rf"({'|'.join(unit for unit in _PIXELS if unit not in ('', '%', 'px', 'pt'))})(?![a-z])"
 )
+_LONG_ZERO = re.compile(r"[-+]?0*+(?:\.0++)?([a-z]{0,4}|%)")
 _ZERO = re.compile(r"(?:.* )?[+-]?(?:0+(?:\.0*)?|\.0+)(?:e.*|[a-z%]*)(?:[ /].*)?")
 _FAR = (
     r"[0-9.]e[-+]?[0-9]|(?<![.0-9])[0-9]{4}|-0*[1-9][0-9.]*+(?:in|cm)"
@@ -272,6 +274,7 @@ _MAY_HIDE = {
         rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
     ),
     "z-index": re.compile(r".*-.*"),
+    "color-scheme": re.compile(r".*(?:dark|\().*"),  # Text is then white by default.
     "outline-offset": re.compile(r".*[-(].*"),  # An outline inside the box covers the text.
 }
 _BOX = (
@@ -525,6 +528,8 @@ class _Style:
     """The text colors that it may set. None among them is the color around it."""
     papers: frozenset[_Rgb | None] | None = None
     """The same for its background, without images."""
+    shrink: float = 1.0
+    """How much of the size and the opacity around it is left, at most all of it."""
     size: str | None = None
     """Its font size, if it sets one: zero, own, or relative to that around it."""
 
@@ -720,6 +725,21 @@ def _flex(value: str) -> tuple[float, str]:
     return numbers[0] if numbers else 1, basis
 
 
+def _factor(value: str) -> float:
+    """The smallest number or percentage in it, or one if that is smaller."""
+    found = re.findall(r"(?<![a-z0-9.])([0-9]++(?:\.[0-9]*+)?|\.[0-9]++)(%?)(?![a-z0-9.])", value)
+    factors = (float(number) / (100 if percent else 1) for number, percent in found)
+    return min((1.0, *filter(None, factors)))
+
+
+def _unsettle(wins: dict[str, tuple[bool, str]], name: str, important: bool) -> None:
+    """Note that a declaration which cannot be read may set this property to any value."""
+    name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
+    for changed in _VALID if name == "all" else {name} & _VALID.keys():
+        if important or not wins.get(changed, (False, ""))[0]:
+            wins[changed] = (important, "relative" if changed == "font-size" else "?")
+
+
 def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
     """Judge an element by its tag, its attributes and its own CSS.
 
@@ -756,15 +776,13 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     grows: list[float] = []
     starts_tiny = False
     own_sizes: dict[str, bool] = {}
+    shrinking: dict[str, float] = {}
     for declaration in _DECLARATION.findall(css) if readable else ():
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
             name, plain = (_unescaped(before, "[A-Za-z-]") or "").strip(), _unescaped(after)
-            if plain is None:  # It may set these properties to any value.
-                name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
-                for changed in _VALID if name == "all" else {name} & _VALID.keys():
-                    if "!" in after or not wins.get(changed, (False, ""))[0]:
-                        wins[changed] = (False, "relative" if changed == "font-size" else "?")
+            if plain is None:
+                _unsettle(wins, name, "!" in after)
                 continue
             declaration = f"{name}:{plain}"
         name, _, value = declaration.partition(":")
@@ -776,14 +794,21 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         if value in ("", "?") or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
         name = "opacity" if name == "-webkit-opacity" else name
+        if len(value) > _MAX_VALUE and (zero := _LONG_ZERO.fullmatch(value)):
+            value = f"0{zero[1]}"
         if len(value) > _MAX_VALUE:
             style.doubtful = True
-            style.left_out |= name in (*_VALID, "font", "all")
+            _unsettle(wins, name, bool(mark))
             continue
         if name in _MAY_HIDE:
             # A zoom is no length, but may be worked out from some.
             sizes = value if name == "zoom" else _LENGTH.sub(_in_pixels, value)
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, (value, sizes)))
+        if name in ("scale", "zoom"):
+            shrinking[name] = min(shrinking.get(name, 1), _factor(value))
+        elif name in ("transform", "-webkit-transform"):
+            scales = " ".join(re.findall(r"scale[a-z0-9]*\(([^()]*)\)", value))
+            shrinking["transform"] = min(shrinking.get("transform", 1), _factor(scales))
         if name in ("color", "background-color") and _HEX.fullmatch(value):
             # Only without a doctype does a browser accept a color that lacks the "#".
             (inks if name == "color" else papers).update((_rgb(f"#{value}")[0], None))
@@ -803,8 +828,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             value, doubtful = _font_size(name, value, unitless)
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
-            math = name == "opacity" and re.match(r"(?:calc|min|max|clamp)\(", value)
-            value = "?" if math or _UNTOLD.search(value) else ""
+            sums = name == "opacity" and re.match(r"(?:calc|min|max|clamp)\(", value)
+            value = "?" if sums or _UNTOLD.search(value) else ""
         # A variable may stand for any of these values.
         untold = name == "all" and _UNTOLD.search(value) is not None
         resets = untold or (name == "all" and value in ("initial", *_INHERITS))
@@ -840,6 +865,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         if name in _BOX:
             pixels = unitless and name != "line-height"
             tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
+        tiny = tiny or (name == "aspect-ratio" and value != "auto")  # It may be flat.
         limits = limits or tiny or (name == "text-indent" and "-" in value)
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
         limits = tiny = True
@@ -866,7 +892,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         or (style.visibility == "collapse" and display.startswith("table-"))
     )
     # A table inside may inherit a collapse.
-    style.doubtful |= seen < 0.1 or style.visibility == "collapse"
+    style.doubtful |= style.visibility == "collapse"
+    style.shrink = math.prod(shrinking.values(), start=min(max(seen, 0), 1))
     return style
 
 
@@ -920,6 +947,8 @@ class _FilingHTMLParser(HTMLParser):
         self._links: dict[str, _Rgb] = {"link": _LINK, "vlink": _VISITED}
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
+        # What is left of the size and opacity in each open element that shrinks.
+        self._shrunk: list[tuple[int, float]] = []
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
         self._form: int | None = None
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
@@ -1124,6 +1153,10 @@ class _FilingHTMLParser(HTMLParser):
             self._sized_at.append(index)
         # A box takes its size from the one inside it, or from the one around it.
         style.doubtful |= bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
+        if style.shrink < 1:
+            left = style.shrink * (self._shrunk[-1][1] if self._shrunk else 1)
+            style.doubtful |= left < 0.1
+            self._shrunk.append((index, left))
         if style.clips:
             self._clips_at.append(index)
         if style.tiny:
@@ -1258,6 +1291,8 @@ class _FilingHTMLParser(HTMLParser):
                 unclosed.append(element)
         while self._colors and self._colors[-1][0] >= index:
             self._colors.pop()
+        while self._shrunk and self._shrunk[-1][0] >= index:
+            self._shrunk.pop()
         while self._unclosed and self._unclosed[-1][0] >= index:
             self._unclosed.pop()
         if unclosed:
@@ -1405,6 +1440,8 @@ class _FilingHTMLParser(HTMLParser):
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
         if tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower():
             self._root.doubtful = True  # Its rules may hide any text.
+        if tag == "meta" and (attr_map.get("name") or "").strip().lower() == "color-scheme":
+            self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
             self._in_ix_header = True
             return

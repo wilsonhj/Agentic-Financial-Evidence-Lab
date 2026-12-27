@@ -622,6 +622,11 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:rgb(0 0 0 / 1%)", True),
         ("color:rgba(0,0,0,1e-9)", True),
         ("transform:scale(-0)", True),
+        ("transform:scale(0.2);opacity:0.2", True),
+        ("transform:scale(0.5);-webkit-transform:scale(0.5);zoom:50%", False),
+        ("aspect-ratio:1000/1;overflow:hidden", True),
+        ("aspect-ratio:1000/1", False),
+        ("aspect-ratio:auto;overflow:hidden", False),
         ("transform:scale(0.1) scale(0.1) scale(0.1)", True),
         ("transform:scale(0.1) rotate(5deg) scaleX(0.1)", True),
         ("transform:" + "translateX(-99px) " * 20, True),
@@ -1237,6 +1242,29 @@ def test_a_long_value_that_surely_hides_hides_paragraphs_too() -> None:
     long = f"0.{'0' * 2000}"
     for name in ("opacity", "font-size"):
         assert _texts(_parse(f'<p style="{name}:{long}">Draft</p><p>Up</p>')) == ["Up"]
+
+
+def test_a_later_value_settles_one_that_is_too_long() -> None:
+    long = f"font-size:calc({'1px + ' * 300}1px)"
+    assert _texts(_parse(f'<p style="{long};font-size:12px">Up</p>')) == ["Up"]
+    assert _texts(_parse(f'<p style="{long};font-size:0">Draft</p><p>Up</p>')) == ["Up"]
+    assert _texts(_parse(f'<p style="opacity:0.{"0" * 2000};opacity:1">Up</p>')) == ["Up"]
+
+
+def test_nested_elements_multiply_what_they_shrink() -> None:
+    for style in ("opacity:0.2", "transform:scale(0.2)", "scale:0.2 1", "zoom:20%"):
+        around = f'<div style="{style}">Once<div style="opacity:0.3">{{}}</div>Again</div>'
+        assert _texts(_parse(around.format("Draft"))) == ["Once", "Again"]
+        ended = f'<div style="{style}">Once</div><div style="opacity:0.3">Up</div>'
+        assert _texts(_parse(ended)) == ["Once", "Up"]
+
+
+def test_a_dark_color_scheme_gives_no_new_passage() -> None:
+    white = '<body style="background:white"><div>Draft</div><p>Up</p>'
+    for dark in ('<html style="color-scheme:dark">', '<meta name="color-scheme" content="dark">'):
+        assert _texts(parse_filing(f"{dark}{white}".encode())) == ["Up"]
+    light = '<html style="color-scheme:light"><meta name="color-scheme" content="light">'
+    assert _texts(parse_filing(f"{light}{white}".encode())) == ["Draft", "Up"]
 
 
 def test_a_long_value_is_doubtful_and_read_in_linear_time() -> None:
