@@ -357,14 +357,29 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         texts = _texts(_parse(f"<div>Income was {start}21{end} million.</div><p>Seen.</p>"))
         assert not any("21" in text for text in texts) and texts[-1] == "Seen."
     # A sign in the text reaches to the end of its block, and one that is not shown nowhere.
-    for sign in ("&#x202e;", "&#x202b;", "&#x2067;"):
+    signs = ("&#x202e;", "&#x202b;", "&#x2067;", "&#x200f;", "&#x61c;", "&#x5d0;", "&#x661;")
+    for sign in signs:
         for turned in (
             f"{sign}Draft",
             f'{sign}Draft <b style="float:left">x</b> 21',
             f"<b>{sign}</b>21",
         ):
             assert _texts(_parse(f"<div>Up</div><div>{turned}</div><div>On</div>")) == ["Up", "On"]
-        for around in ("<template>{}</template>", "<title>{}</title>", "<i hidden>{}</i>"):
+        # Not every element keeps it to itself.
+        for tag, style in (
+            *(
+                ("p", "display:contents"),
+                ("p", "display:inline"),
+                ("h2", "display:inline"),
+                ("div", "display:contents"),
+            ),
+            *(("applet", ""), ("object", ""), ("title", "display:inline"), ("div", "display:x()")),
+            *(("rp", "display:inline"), ("noscript", "display:inline")),
+        ):
+            html = f'<div><{tag} style="{style}">{sign}</{tag}>10 20</div><div>On</div>'
+            assert not any("10" in text for text in _texts(_parse(html))), (tag, style)
+        muted = '<template style="display:block">{}</template>'
+        for around in (muted, "<title>{}</title>", "<i hidden>{}</i>"):
             assert _texts(_parse(f"{around.format(sign + 'x')}<div>On</div>")) == ["On"]
         assert "21" not in _texts(_parse(f'<div><i style="opacity:0">{sign}</i>21</div>'))
     usual = '<div>Income was <span style="unicode-bidi:embed" dir="ltr">21</span> in all.</div>'
@@ -1563,7 +1578,10 @@ def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> 
     colored = cells.replace("display:grid", "display:grid;background:#ddd")
     for painted in (colored, f'<div style="background:#ddd">{cells}</div>'):
         assert _texts(_parse(painted)) == []
-    assert _texts(parse_filing(f'<body bgcolor="#eeeeee">{cells}'.encode())) == ["Up", "On"]
+    page = f'<body bgcolor="#eeeeee">{cells}'
+    assert _texts(parse_filing(page.encode())) == ["Up", "On"]
+    framed = f'<html style="background:#ddd">{page}'  # Here <body> is a box on the page.
+    assert _texts(parse_filing(framed.encode())) == []
     # More backgrounds than are kept apart make the text doubtful.
     many = ";".join(f"background:#{shade:06x}" for shade in range(1, 40))
     assert _texts(_parse(grid.format(first(f"grid-column:3;{many}", "")))) == []
@@ -1576,6 +1594,28 @@ def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> 
     assert _texts(_parse(unclipped.replace("Up", inner))) == []
     assert _texts(_parse(unclipped.replace("grid-column:3", "grid-column:3;overflow:hidden"))) == []
     assert _texts(_parse(placed.format("grid-template-columns:1fr 1fr 1fr"))) == ["Up"]
+
+
+def test_an_element_that_ends_at_once_looks_for_no_end_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    searches = []
+
+    class Counted:
+        def search(self, source: str, start: int) -> None:
+            searches.append(start)
+
+    for tag in ("title", "script"):
+        monkeypatch.setitem(parser_module._TEXT_ENDS, tag, Counted())
+    drawing = f"<svg>{'<title/><script/>' * 50}</svg>"
+    assert _texts(_parse(f"{drawing}<p>Up</p>")) == ["Up"]
+    assert searches == []
+
+
+def test_many_shadow_roots_do_not_clear_the_same_places_again() -> None:
+    # Going through all places for each root would take minutes.
+    places = "".join(f'<slot name="{place}"></slot>' for place in range(40_000))
+    root = '<template shadowrootmode="open">'
+    roots = f"<p>{root}</template></p>" * 40_000
+    assert _texts(_parse(f"<div>{root}{places}{roots}</template></div><p>Up</p>")) == ["Up"]
 
 
 def test_a_cell_that_adds_a_track_does_not_look_at_every_box_around_it() -> None:

@@ -38,6 +38,7 @@ import itertools
 import math
 import operator
 import re
+import unicodedata
 import uuid
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -94,6 +95,8 @@ _TEXT_ENDS = {tag: re.compile(rf"</{tag}(?=[ \t\n\r\f/>])", re.IGNORECASE) for t
 _SCRIPT_MARK = re.compile(r"<!--(?!-?>)|-->|<s(?=cript[ \t\n\r\f/>])", re.IGNORECASE)
 # A browser shows something else, or nothing, in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
+# Nothing of what these hold is ever part of the page, whatever a style says.
+_MUTE_TAGS = frozenset("audio canvas iframe meter progress template video".split())
 # A browser shows their text only in some cases.
 _SELDOM_SEEN_TAGS = frozenset(
     "bdo datalist details fencedframe marquee object".split()  # A <bdo> turns its text around.
@@ -123,8 +126,8 @@ _LIST_MARKER = re.compile(
     r"|\(?(?:[0-9]{1,3}|[a-z]|(?=[ivxlc])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))[.)]\s*",
     re.IGNORECASE,
 )
-# These turn around what follows them in a block, or the order of the numbers in it.
-_RIGHT_TO_LEFT = frozenset("\u202b\u202e\u2067")
+# A letter or a sign of these classes may turn around the order of the numbers in its block.
+_RIGHT_TO_LEFT = frozenset(("AL", "AN", "R", "RLE", "RLI", "RLO"))
 # The end tag of a block ends nothing outside one of these.
 _SCOPES = ("caption", *_CELLS, "applet", "marquee", "object")
 _MAX_UNCLOSED = 100  # Not a rule of browsers: it bounds the work on a hostile filing.
@@ -707,6 +710,7 @@ class _Style:
     box: bool = False  # It is no part of a line, or a box of its own in one.
     breaks: bool = False  # It is a block, whatever its tag is.
     unboxed: bool = False  # Neither it nor what it holds has a box.
+    alone: bool = False  # Its text surely has lines of its own.
     cell: str = ""  # Where in a grid it puts itself.
     needs: tuple[float, float] = (0, 0)  # The rows and columns that a grid must have for it.
     seeks: bool = False  # As an item of a flex or a grid box it is hidden until it is found.
@@ -785,6 +789,7 @@ class _OpenElement:
     shadow: bool = False  # It shows in place of all else in the element around it.
     # Whether each place in it shows what the element around holds for it, by name.
     places: dict[str, bool] = field(default_factory=dict)
+    shown: list[str] = field(default_factory=list)  # Those that show so far.
     # The places in the first such element that it has. A second is an ordinary <template>.
     rooted: dict[str, bool] | None = None
     slot: str = ""  # The place in it for which this element is.
@@ -1667,7 +1672,9 @@ def _style(
     style.contents = display == "contents"
     if style.contents and not boxless:
         return _style(tag, attrs, unitless=unitless, boxless=True)
-    style.unboxed = dropped or (by_attribute and not until)
+    unseen = style.unseen and tag not in _MUTE_TAGS and display == ""  # As browsers have it.
+    style.unboxed = dropped or unseen or (by_attribute and not until)
+    style.alone = display in ("", "block") and tag in _BLOCKS and tag not in ("applet", "object")
     # The line goes on beside an image with a place of its own.
     aside = apart and tag in _VOID_TAGS
     style.breaks = not (style.contents or aside) and (
@@ -2047,7 +2054,10 @@ class _FilingHTMLParser(HTMLParser):
             elif tag == "slot" and template >= 0:
                 # Only the first with a name shows what the element around holds for it.
                 name, shown = attrs.get("name") or "", not self._open[-1].unshown
-                self._open[self._innermost("template")].places.setdefault(name, shown)
+                root = self._open[self._innermost("template")]
+                if shown and name not in root.places:
+                    root.shown.append(name)
+                root.places.setdefault(name, shown)
                 # What it holds itself shows only if nothing is there for it.
                 self._open[-1].unshown = True
             self._track_visibility()
@@ -2087,7 +2097,7 @@ class _FilingHTMLParser(HTMLParser):
         # The style may be used again elsewhere, so that what holds only here stays out of it.
         outside = self._open[index - 1] if index else None
         unboxed = style.unboxed or (
-            outside is not None and (outside.unboxed or outside.style.unseen)
+            outside is not None and (outside.unboxed or outside.tag in _MUTE_TAGS)
         )
         if style.inks is not None or style.papers is not None or boxed_in:
             self._set_colors(index, style)
@@ -2137,8 +2147,11 @@ class _FilingHTMLParser(HTMLParser):
             or style.visibility in ("hidden", "collapse")
         )
         self._open[-1].foreign = foreign
+        # The background of the page is that of <html>, or else that of <body>.
+        html = self._innermost("html") if tag == "body" else -1
+        apart = html >= 0 and (self._open[html].style.papers or {None}) != {None}
         self._open[-1].painted = parent.painted or (
-            tag not in ("html", "body") and (style.papers or {None}) != {None}
+            (apart or tag not in ("html", "body")) and (style.papers or {None}) != {None}
         )
         if tag == "a" and any(name == "href" for name, _ in attrs):
             self._note_link(self._colors_here()[2])
@@ -2258,8 +2271,9 @@ class _FilingHTMLParser(HTMLParser):
             self._open[-1].shadow, host.rooted = True, self._open[-1].places
             for at in around:  # It shows in place of what the outer one may have in it.
                 host.unshown = True
-                places = self._open[at].places
-                places.update(dict.fromkeys(places, False))
+                outer = self._open[at]
+                outer.places.update(dict.fromkeys(outer.shown, False))
+                outer.shown.clear()
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))
@@ -2698,11 +2712,16 @@ class _FilingHTMLParser(HTMLParser):
         if self._line_ended:
             self._end_run(before)
         if tag in _TEXT_TAGS and len(self._open_at[tag]) > opened:
-            after = self._offset() + len(self.get_starttag_text() or "")
-            end = _TEXT_ENDS[tag].search(self._source, after)
-            self._text_end = end.start() if end else -1
-            if tag == "script":
-                self._root.doubtful |= _holds_script(self._source[after : end and end.start()])
+            text = self.get_starttag_text() or ""
+            if self._open[-1].foreign and text.endswith("/>"):  # In a drawing it ends at once.
+                self._text_end = self._offset()
+            else:
+                after = self._offset() + len(text)
+                end = _TEXT_ENDS[tag].search(self._source, after)
+                self._text_end = end.start() if end else -1
+                if tag == "script":
+                    held = self._source[after : end and end.start()]
+                    self._root.doubtful |= _holds_script(held)
         inline = self._continues_line(len(self._open) - 1, tag) and not self._block_ended
         if tag in _ENDS_PARAGRAPH:
             if not inline:
@@ -2891,10 +2910,10 @@ class _FilingHTMLParser(HTMLParser):
 
     def _note_turn(self) -> None:
         """Doubt the block here, as a sign in its text turns around what follows in it."""
-        if self._open and (self._open[-1].unboxed or self._open[-1].style.unseen):
+        if self._open and (self._open[-1].unboxed or self._open[-1].tag in _MUTE_TAGS):
             return
         block = self._open[self._blocks_at[-1]] if self._blocks_at else None
-        if block is None or block.style.inline:
+        if block is None or not block.style.alone:
             self._root.doubtful = True
         else:
             block.boxed = True
@@ -2910,7 +2929,9 @@ class _FilingHTMLParser(HTMLParser):
             if self._capture_kind is not None:
                 self._capture_parts.append(data)
             return
-        if not data.isascii() and not _RIGHT_TO_LEFT.isdisjoint(data):
+        if not data.isascii() and not _RIGHT_TO_LEFT.isdisjoint(
+            map(unicodedata.bidirectional, set(data))
+        ):
             self._note_turn()
         if self._table_stack and self._table_stack[-1].cell_parts is not None:
             cell_parts = self._table_stack[-1].cell_parts
