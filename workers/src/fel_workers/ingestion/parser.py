@@ -400,6 +400,16 @@ _VALID = {
     "opacity": re.compile(rf"{_NUMBER}%?|initial|inherit|unset|revert(?:-layer)?|\?"),
     "visibility": re.compile(r"visible|hidden|collapse|initial|inherit|unset|revert(?:-layer)?|\?"),
     "font-size": re.compile("zero|own|relative"),
+    "content-visibility": re.compile(
+        r"visible|auto|hidden|initial|inherit|unset|revert(?:-layer)?|\?"
+    ),
+    "float": re.compile(
+        r"none|left|right|inline-(?:start|end)|initial|inherit|unset|revert(?:-layer)?|\?"
+    ),
+    "position": re.compile(
+        r"static|relative|absolute|fixed|(?:-webkit-)?sticky"
+        r"|initial|inherit|unset|revert(?:-layer)?|\?"
+    ),
 }
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _SIDE = re.compile(rf"0|auto|{_NUMBER}(?:p[txc]|in|cm|mm|q|r?em|ex|ch|%)")
@@ -730,6 +740,9 @@ class _OpenElement:
     shadow: bool = False  # It shows in place of all else in the element around it.
     slotted: bool | None = None  # That still shows in it, or None if it has no place for it.
     rooted: bool = False  # It has such an element. A second one is an ordinary <template>.
+    sought: bool = (
+        False  # It is an item of a flex or a grid box here, and hidden until it is found.
+    )
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
     cells: set[str] | None = None  # The places in it that are taken.
 
@@ -1159,8 +1172,6 @@ def _style(
     positions: set[str] = set()
     unsure = False  # Whether they may not count.
     floated = widened = casts = flat = False
-    # Whether that is important, and what is hidden until it is found shows.
-    reveals = (False, False)
     clipped = (False, False)  # Whether that is important, and paint may be in the letters only.
     places: dict[str, set[str]] = {}  # In a grid.
     # Filers place logos and charts this way, so an image does not count.
@@ -1346,11 +1357,6 @@ def _style(
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
-        if name in ("all", "content-visibility") and (mark or not reveals[0]):
-            if value == "hidden":
-                reveals = (bool(mark), False)
-            elif "(" in value or value in ("visible", "auto", "initial", *_INHERITS):
-                reveals = (bool(mark), True)
         if name in ("contain", "content-visibility"):
             clips = clips or re.search("paint|content|auto", value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
@@ -1387,13 +1393,20 @@ def _style(
     display = won.get("display", "")
     by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
     # Browsers hide what such a box holds, unless it is part of a line.
-    until_found = (attrs.get("hidden") or "").lower() == "until-found" and not reveals[1]
+    until_found = until = (attrs.get("hidden") or "").lower() == "until-found"
+    until_found &= won.get("content-visibility", "hidden") == "hidden"
+    found = until and not until_found  # Its own style shows it.
     # A box that floats or has a place of its own is a block after all.
     apart = floated or not positions.isdisjoint(("absolute", "fixed"))
     in_line_only = display in _INSIDE_LINE and display != "contents"
-    style.seeks = until_found and in_line_only
+    place, side = won.get("position", ""), won.get("float", "")
+    placed = place in ("absolute", "fixed") or side.startswith(("left", "right", "inline"))
+    style.doubtful |= (
+        until_found and in_line_only and not {place, side}.isdisjoint(("inherit", "?"))
+    )
+    style.seeks = until_found and in_line_only and not placed
     until_found &= (
-        by_attribute or (in_line_only and apart) or _SKIPS_CONTENT.fullmatch(display) is not None
+        by_attribute or (in_line_only and placed) or _SKIPS_CONTENT.fullmatch(display) is not None
     )
     seen = 1.0
     if opacity := re.match(_NUMBER, won.get("opacity", "")):
@@ -1427,7 +1440,7 @@ def _style(
     style.folds = style.visibility == "collapse" and (
         display in ("", "?", "inherit", "revert", "revert-layer", "contents")
         or display.startswith("table-column")
-        or (by_attribute and (attrs.get("hidden") or "").lower() == "until-found")
+        or (by_attribute and until)
     )
     style.contents = display == "contents"
     if style.contents and not boxless:
@@ -1440,7 +1453,7 @@ def _style(
     style.inline = tag not in _OWN_PASSAGES and (
         style.contents or (display in _INSIDE_LINE and not apart)
     )
-    style.left_out |= by_attribute
+    style.left_out |= by_attribute and not found
     style.doubtful |= won.get("opacity") == "inherit"  # It fades the text once more.
     # A table inside may inherit a collapse.
     style.doubtful |= style.visibility == "collapse"
@@ -1829,8 +1842,6 @@ class _FilingHTMLParser(HTMLParser):
     def _push(self, tag: str, style: _Style, attrs: frozenset[tuple[str, str | None]]) -> None:
         index, foreign = len(self._open), self._in_drawing()
         lays_at = self._open[index - 1].lays_at if index and not style.contents else -1
-        if style.seeks and lays_at >= 0 and not style.left_out:
-            style.left_out, style.hidden_by = True, "until found"
         boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
         if style.inks is not None or style.papers is not None or boxed_in:
             self._set_colors(index, style)
@@ -1859,6 +1870,7 @@ class _FilingHTMLParser(HTMLParser):
         if style.floats or strayed >= 20:  # Filers move notes and rules by less than a line.
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
+        self._open[-1].sought = style.seeks and lays_at >= 0
         self._open[-1].foreign = foreign
         if tag == "a" and any(name == "href" for name, _ in attrs):
             self._note_link(self._colors_here()[2])
@@ -1871,7 +1883,7 @@ class _FilingHTMLParser(HTMLParser):
             if grid.cells and (style.cell == "?" or not grid.cells.isdisjoint(("?", style.cell))):
                 grid.style.doubtful = True
             grid.cells.add(style.cell)
-        inert = style.left_out or style.unseen
+        inert = style.left_out or style.unseen or (style.seeks and lays_at >= 0)
         shows = not self._inert_at and (not inert or (tag in _MEDIA_TAGS and not style.left_out))
         shows = shows and self._visibility() == "visible"
         if inert:
@@ -2126,6 +2138,8 @@ class _FilingHTMLParser(HTMLParser):
             ranges = self._hidden_ranges
         elif style.left_out:
             ranges = self._styled_ranges[style.hidden_by]
+        elif element.sought:
+            ranges = self._styled_ranges["until found"]
         elif style.doubtful or element.boxed or element.changed:
             ranges = self._doubtful_ranges
         else:
@@ -2337,10 +2351,13 @@ class _FilingHTMLParser(HTMLParser):
         template = self._innermost("template")
         shadow = template >= 0 and self._open[template].shadow
         self._root.doubtful |= shadow  # As above.
-        # What an ordinary one holds changes nothing on the page, and nor does mere text.
-        inert = (template >= 0 and not shadow) or self._reads_tags_as_text()
+        # What an ordinary one holds changes nothing on the page, and nor does mere text. But
+        # a browser may end that text sooner, inside an attribute or a comment.
+        mere_text = self._reads_tags_as_text()
+        inert = (template >= 0 and not shadow) or mere_text
         if tag == "style":
             self._sheet = []
+        self._root.doubtful |= mere_text and tag in ("link", "meta", "style")
         if not inert and (tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower()):
             self._root.doubtful = True  # Its rules may hide any text.
             if tag == "link":
@@ -2354,7 +2371,6 @@ class _FilingHTMLParser(HTMLParser):
             self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
             self._note_frames(tag, attr_map)
-            self._root.doubtful |= inert  # The end tag of the <template> may not be seen.
             self._in_ix_header = True
             return
         if self._in_ix_header:
@@ -2439,6 +2455,9 @@ class _FilingHTMLParser(HTMLParser):
             self._doctype = self._doctype or not old
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "template" and not self._in_ix_header and not self._in_drawing():
+            self.handle_starttag(tag, attrs)  # An element holds only one that shows in it.
+            return
         super().handle_startendtag(tag, attrs)
         # HTML ignores the slash, so the element stays open.
         ends = tag in ("svg", "math") or self._in_drawing()
@@ -2454,6 +2473,8 @@ class _FilingHTMLParser(HTMLParser):
             self._in_ix_header = False
             return
         if self._in_ix_header:
+            # It ends the header too, which is not worked out here.
+            self._root.doubtful |= tag in ("template", *_TEXT_TAGS) and bool(self._open_at[tag])
             self._end_header_tag(tag)
             return
         if self._reads_tags_as_text() and tag not in _TEXT_TAGS and not tag.startswith("ix:"):

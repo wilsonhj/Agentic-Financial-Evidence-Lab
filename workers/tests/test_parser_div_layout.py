@@ -1885,6 +1885,15 @@ def test_a_shadow_root_may_hide_the_text_beside_it() -> None:
     assert _texts(_parse(cell)) == ["Cash 1"]
 
 
+def test_a_shadow_root_with_a_slash_stays_open() -> None:
+    html = '<div>Draft</div><div><template shadowrootmode="open"/>{}</template></div><p>Up</p>'
+    for held in ('<i style="position:fixed;inset:0"></i>', "<style>:host{inset:0}</style>"):
+        assert _texts(_parse(html.format(held))) == ["Up"]
+    slot = '<p>Up<template shadowrootmode="open"/><slot></slot></template></p>'
+    assert _texts(_parse(slot)) == ["Up"]
+    assert _texts(_parse("<template/><div>Draft</div></template><div>Up</div>")) == ["Up"]
+
+
 def test_an_empty_shadow_root_hides_only_the_text_beside_it() -> None:
     html = '<div>Up</div><div><template shadowrootmode="open">{}</template>Draft</div><div>On</div>'
     assert _texts(_parse(html.format(""))) == ["Up", "On"]
@@ -1903,6 +1912,49 @@ def test_a_style_sheet_in_a_shadow_root_may_show_the_element_around_it() -> None
     assert _texts(_parse(f"{outer}</template></div></template>")) == []
 
 
+@pytest.mark.parametrize(
+    ("style", "shows"),
+    [
+        *(("position:absolute;position:static", True), ("position:static;position:fixed", False)),
+        *(("position:absolute!important;position:static", False), ("float:left;float:none", True)),
+        *(("position:absolute;position:bogus", False), ("position:absolute;all:initial", True)),
+        *(("float:left;float:bogus", False), ("float:left;all:hidden", False)),
+        *(("float:left;position:relative", False), ("position:absolute;position:sticky", True)),
+        *(("content-visibility:visible;all:hidden;display:block", True),),
+        *(("content-visibility:hidden;all:visible;display:block", False),),
+    ],
+)
+def test_the_last_valid_place_tells_whether_a_text_waits_to_be_found(
+    style: str, shows: bool
+) -> None:
+    html = f'<p hidden="until-found" style="display:inline;{style}">Up</p><p>On</p>'
+    assert _texts(_parse(html)) == (["Up", "On"] if shows else ["On"])
+
+
+def test_a_text_that_waits_to_be_found_shows_by_its_own_style() -> None:
+    html = '<p hidden="until-found" style="{}">Up</p><p>On</p>'
+    for style in ("visible", "auto", "visible;all:hidden", "hidden;content-visibility:visible"):
+        assert _texts(_parse(html.format(f"content-visibility:{style}"))) == ["Up", "On"]
+    for style in ("hidden", "bogus", "visible;content-visibility:hidden", "hidden;all:visible"):
+        assert _texts(_parse(html.format(f"content-visibility:{style}"))) == ["On"]
+    plain = html.replace("until-found", "")
+    assert _texts(_parse(plain.format("content-visibility:visible"))) == ["On"]
+
+
+def test_a_place_that_is_not_known_gives_no_new_passage() -> None:
+    html = '<div hidden="until-found" style="display:inline;{}">Draft</div><div>On</div>'
+    for style in ("position:inherit", "float:inherit", "position:var(--x)", "all:var(--x)"):
+        assert _texts(_parse(html.format(style))) == ["On"]
+
+
+def test_a_formatting_element_shows_again_outside_the_box_that_hides_it() -> None:
+    html = '<div style="display:{}"><b hidden="until-found" style="display:inline">Draft</div>'
+    for display in ("flex", "grid"):
+        assert _texts(_parse(f"{html.format(display)}<p>Up</b></p>")) == ["Up"]
+        again = f'{html.format(display)}<div style="display:flex">Draft</b></div><p>Up</p>'
+        assert _texts(_parse(again)) == ["Up"]
+
+
 def test_what_is_hidden_until_it_is_found_may_inherit_a_display_that_shows_it() -> None:
     html = '<style>p{{display:{}}}</style><b><p hidden="until-found">Up</p></b>'
     assert _texts(_parse(html.format("inherit"))) == ["Up"]
@@ -1916,8 +1968,20 @@ def test_a_style_sheet_in_mere_text_shows_nothing() -> None:
         '<link rel="stylesheet" href="x.css">',
         "<style>p{display:block!important}</style>",
     ):
-        page = f'<noscript>{sheet}</noscript><p style="display:none">Draft</p><div>Up</div>'
+        page = f'<noscript>{sheet}</noscript><p style="display:none">Draft</p><p>Up</p>'
         assert _texts(_parse(page)) == ["Up"]
+
+
+def test_a_style_sheet_may_come_after_the_end_of_mere_text() -> None:
+    for sheet in ("<style>div{display:none}</style>", '<link rel="stylesheet" href="x.css">'):
+        page = f'<noscript><a title="</noscript>">{sheet}</a></noscript><div>Draft</div><p>Up</p>'
+        assert _texts(_parse(page)) == ["Up"]
+
+
+def test_a_header_that_ends_in_its_template_changes_nothing_after_it() -> None:
+    for tag in ("template", "noscript"):
+        header = f"<{tag}><ix:header>{{}}</ix:header></{tag}><div>Up</div>"
+        assert _texts(_parse(header.format(""))) == ["Up"]
 
 
 def test_a_style_sheet_after_a_header_in_a_template_may_count() -> None:
