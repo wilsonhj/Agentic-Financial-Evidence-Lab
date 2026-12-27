@@ -289,6 +289,8 @@ def test_an_unclosed_hiding_tag_hides_what_follows(tag: str, hiding: str) -> Non
         ("<ul><li hidden>Draft<div>x<li>Shown</ul>", ["Shown"]),
         ("<table><tr hidden><td><p>Draft</p><tr><td><p>Cash 12</p></table>", ["Cash 12"]),
         ("<table><tr><td hidden><p>Draft</p><td><p>Cash 12</p></table>", ["Cash 12"]),
+        ("<table><td>Cash<tr hidden><td>Draft 12</td></tr></table>", []),
+        ("<table><td>Cash<tbody hidden><tr><td>Draft 12</td></tr></table>", []),
         ("<table><tbody hidden><tr><td><p>x</p><tbody><tr><td><p>y</p></table>", ["y"]),
         (
             "<table><tr hidden><td><table><tr><td><p>x</p></table><p>y</p><tr><td><p>z</p></table>",
@@ -510,6 +512,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("mix-blend-mode:normal", False),
         ("-webkit-text-stroke:20px white", True),
         ("-webkit-text-stroke-width:20px", True),
+        ("outline:20px solid white;outline-offset:-9px", True),
+        ("outline:1px solid;outline-offset:2px", False),
         ("border-top:9999px solid white", True),
         ("border-left:99in solid white", True),
         ("border:1px solid #000000", False),
@@ -518,6 +522,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("border-top:max(9999px,1px) solid", True),
         ("border-top:solid+9999px", True),
         ("border-top:solid+99in", True),
+        ("border-top:solid #000+9999px", True),
+        ("border-top:solid #000.9e9px", True),
         ("border-top:solid.9e9px", True),
         ("border-top:solid 1.5px", False),
         ("border-top-width:var(--x)", True),
@@ -933,10 +939,31 @@ def test_a_table_directly_inside_a_hidden_one_ends_it() -> None:
     assert _texts(within) == ["Later."]
 
 
+def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
+    parsed = _parse(
+        "<table><tr><td>A</td></tr><table><tr><td>Cash 12</td></tr></table>"
+        "<div>Revenue grew.</div>"
+    )
+    assert _texts(parsed) == ["A", "Cash 12", "Revenue grew."]
+    assert [table.rows for table in parsed.tables] == [(("A",),), (("Cash 12",),)]
+
+
+def test_a_size_worked_out_from_the_line_height_may_show_a_paragraph() -> None:
+    size = "font-size:calc(1lh + 1em)"
+    parsed = _parse(
+        f'<div style="font-size:0;line-height:12px"><p style="{size}">Revenue grew.</p></div>'
+    )
+    assert _texts(parsed) == ["Revenue grew."]
+
+
 def test_a_form_directly_in_a_table_holds_none_of_its_rows() -> None:
     row = "<tr><td>Cash</td><td>12</td></tr>"
     parsed = _parse(f'<table><form style="display:none">{row}</form></table><div>Up</div>')
     assert _texts(parsed) == ["Cash 12", "Up"]
+    # Nor does it end the paragraph around it, or lend its end tag to another form.
+    assert _texts(_parse("<table><p hidden><form>Draft</p></table><div>Up</div>")) == ["Up"]
+    other = "<form hidden><table><tr><td></form></td></tr><form></form></table>Draft"
+    assert _texts(_parse(other)) == []
     within = _parse("<table><tr><td><form hidden>Draft</form>Cash</td></tr></table>")
     assert _texts(within) == []
 

@@ -113,8 +113,8 @@ _ENDED_FORM = "ended form"  # Stands for one that still holds open blocks.
 _ENDS_ITEM = {"li": ("li",), **dict.fromkeys(("dd", "dt"), ("dd", "dt"))}
 _ENDS_TABLE_PART = {
     **dict.fromkeys(_CELLS, (*_CELLS, "caption", "colgroup")),
-    "tr": ("tr", "caption", "colgroup"),
-    **dict.fromkeys(_ROW_GROUPS, (*_ROW_GROUPS, "tr", "caption", "colgroup")),
+    "tr": ("tr", *_CELLS, "caption", "colgroup"),
+    **dict.fromkeys(_ROW_GROUPS, (*_ROW_GROUPS, "tr", *_CELLS, "caption", "colgroup")),
     "colgroup": ("caption", "colgroup"),
 }
 # The end tag of one of these takes effect even while a block inside it is open.
@@ -226,7 +226,8 @@ _MAY_HIDE = {
             for part in ("", "-width")
         ),
         re.compile(
-            r"(?:.*(?:[ )]|(?<![0-9.])(?=[+.])))?\+?(?:0*[1-9][0-9]{3}|[0-9.]++e[-+0-9]).*"
+            r"(?:.*(?:[ )]|#[0-9a-f]++|(?<![0-9.])(?=[+.])))?"
+            r"\+?(?:0*[1-9][0-9]{3}|[0-9.]++e[-+0-9]).*"
             r"|.*(?<![a-z-])(?!(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color)\()[a-z-]++\(.*"
         ),
     ),
@@ -269,6 +270,7 @@ _MAY_HIDE = {
         rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
     ),
     "z-index": re.compile(r".*-.*"),
+    "outline-offset": re.compile(r".*[-(].*"),  # An outline inside the box covers the text.
 }
 _BOX = (
     *("height", "max-height", "width", "max-width", "line-height"),
@@ -612,9 +614,9 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
         known = name == "font-size" and re.match(r"(?:calc|min|max|clamp)\(", value)
         relative = re.search(rf"[0-9.](?:{_RELATIVE_UNIT})(?![a-z])", value)
         absolute = re.search(rf"[0-9.](?:{_OWN_UNIT})(?![a-z])|{_UNTOLD.pattern}", value)
-        if known and relative and not absolute:
-            return "relative", _MAY_BE_ZERO.search(value) is not None
         line = re.search(r"[0-9.]lh(?![a-z])", value)
+        if known and relative and not absolute and not line:
+            return "relative", _MAY_BE_ZERO.search(value) is not None
         return "own", not known or bool(line or _MAY_BE_ZERO.search(value))
     if name == "font":  # The font family comes last.
         words = value.split(" ")
@@ -814,7 +816,8 @@ class _FilingHTMLParser(HTMLParser):
         # Those that set a color, with the text colors and backgrounds that apply in them,
         # and whether a reader could take one for the other.
         self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool]] = []
-        self._in_form = False
+        # The index of the form that the next </form> ends, or -1 for one that ended at once.
+        self._form: int | None = None
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
         # Formatting elements that ended without an end tag, with the innermost of the
         # _MARKERS around them. A browser opens them again at the next text there.
@@ -886,12 +889,17 @@ class _FilingHTMLParser(HTMLParser):
         if (
             any(map(self._open_at.__getitem__, _TEXT_TAGS))
             or (tag in _TABLE_PARTS and max(template, self._innermost("table")) < 0)
-            or (tag == "form" and self._in_form and template < 0)
+            or (tag == "form" and self._form is not None and template < 0)
         ):
             return  # A browser ignores it.
-        self._in_form |= tag == "form" and template < 0
         # Other rules tell what these show and what ends them. No filing seen has one.
         self._root.doubtful |= tag in ("math", "select", "svg")
+        in_table = self._innermost("table") > max(
+            unseen, *map(self._innermost, ("caption", *_CELLS))
+        )
+        if tag == "form" and in_table:
+            self._form = -1
+            return  # It ends at once, and nothing else does.
         # By the older rules, a table stays inside the paragraph.
         ends_paragraph = tag in _ENDS_PARAGRAPH and (tag != "table" or self._doctype)
         if ends_paragraph and self._innermost("p") > unseen:
@@ -904,11 +912,10 @@ class _FilingHTMLParser(HTMLParser):
             self._close_from(len(self._open) - 1)
         if tag == "body" and self._open and self._open[-1].tag == "head":
             self._close_from(len(self._open) - 1)
-        if self._innermost("table") > max(unseen, *map(self._innermost, ("caption", *_CELLS))):
-            if tag == "form":
-                return  # It ends at once and holds nothing.
-            if tag == "table":
-                self._close_from(self._innermost("table"))  # Only a cell or caption holds one.
+        if tag == "table" and in_table:
+            self._close_from(self._innermost("table"))  # Only a cell or caption holds one.
+            while len(self._table_stack) > len(self._open_at["table"]):
+                self.tables.append(self._table_stack.pop())
         table = max(unseen, self._innermost("table"))
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
@@ -935,6 +942,8 @@ class _FilingHTMLParser(HTMLParser):
                 self._close_element(tag)
             if tag in _REOPENS or (tag not in _BLOCKS and tag not in _UNSEEN_TAGS):
                 self._reopen()
+            if tag == "form" and template < 0:
+                self._form = len(self._open)
             self._push(tag, style, frozenset(attrs.items()))
             self._track_visibility()
 
@@ -1008,9 +1017,9 @@ class _FilingHTMLParser(HTMLParser):
             if ended is not None:
                 return
         if tag == "form" and self._innermost("template") < 0:
-            if not self._in_form:
+            form, self._form = self._form, None
+            if form != index:
                 return  # An earlier end tag counted, even if it could not end the form.
-            self._in_form = False
         if index < 0:
             return
         within = max(self._innermost("template"), self._innermost("table"))
