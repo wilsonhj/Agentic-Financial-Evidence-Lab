@@ -1367,6 +1367,9 @@ def test_a_hidden_element_closed_after_its_form_does_not_open_again() -> None:
         "<ix:header></ix:header>",
         "<input type=Hidden>",
         "<svg><image/></svg>",
+        "<svg><foreignObject><title>x</title></foreignObject></svg>",
+        "<template>x</template>",
+        "<title>1</title><template><br></template>",
     ],
 )
 def test_a_page_of_frames_shows_no_text(before: str) -> None:
@@ -1385,6 +1388,9 @@ def test_a_page_of_frames_shows_no_text(before: str) -> None:
         "Up",
         "<br>",
         "&nbsp;",
+        "Up<template>x</template>",
+        "<body></body><template>x</template>",
+        "<table></table><template>x</template>",
         "<template>",
         "<svg>",
         "<ix:header>1</ix:header>",
@@ -1472,7 +1478,6 @@ def test_an_element_fades_nothing_after_it() -> None:
     [
         *(
             "<style>p { display:block !important }</style>",
-            "<style>@-webkit-keyframes f{to{opacity:1}} p{animation:f 1s forwards}</style>",
             "<style>p{display:\\62lock}</style>",
         ),
         *("<style>@IMPORT url(x.css)</style>", '<link rel="stylesheet" href="x.css">'),
@@ -1483,6 +1488,63 @@ def test_a_style_sheet_may_show_what_a_style_hides(sheet: str) -> None:
         html = f"<p {hiding}>Up</p><div {hiding}>Draft</div><script>Draft</script>"
         assert _texts(_parse(sheet + html)) == ["Up"]
         assert _texts(_parse(html + sheet)) == ["Up"]
+
+
+def test_an_animation_may_show_what_a_style_hides() -> None:
+    sheet = "<style>@-webkit-keyframes f{{from{{}}to{{{}:1}}}}p{{animation:f 1s forwards}}</style>"
+    for hiding in ('style="display:none"', 'style="opacity:0"'):
+        html = f"<p {hiding}>{{}}</p><p>On</p>"
+        assert _texts(_parse(sheet.format("opacity") + html.format("Up"))) == ["Up", "On"]
+        assert _texts(_parse(sheet.format("top") + html.format("Draft"))) == ["On"]
+
+
+@pytest.mark.parametrize(
+    "sheet",
+    [
+        "p{color:black !important}",
+        ".x{display:none!important}",
+        "/* @keyframes x{to{opacity:1}} @import p{display:block!important} */",
+        "p:after{content:'\\2022 display:block!important'}",
+        "@keyframes x{to{color:red}} p{opacity:1}",
+    ],
+)
+def test_a_style_sheet_that_cannot_show_hidden_text_leaves_it_out(sheet: str) -> None:
+    for hiding in ('style="display:none"', "hidden", 'style="visibility:hidden"'):
+        spliced = f"<p>Income was <span {hiding}>999</span> million.</p>"
+        html = f"<h1 {hiding}>Draft</h1><p {hiding}>Draft</p>{spliced}{_ROW}"
+        parsed = _parse(f"<style>{sheet}</style>{html}")
+        assert _texts(parsed) == ["Cash 12", "Income was", "million."]
+        assert _headings(parsed) == [ROOT_HEADING]
+
+
+def test_no_style_sheet_shows_what_an_important_style_hides() -> None:
+    sheet = (
+        "<style>@keyframes x{to{opacity:1;visibility:visible;font-size:9pt}}"
+        "p{display:block!important;all:unset!important}</style>"
+    )
+    for hiding in ("display:none", "opacity:0", "visibility:hidden", "font-size:0"):
+        assert _texts(_parse(f'{sheet}<p style="{hiding}">Up</p><p>On</p>')) == ["Up", "On"]
+        html = f'{sheet}<p style="{hiding}!important">Draft</p><p>On</p>'
+        assert _texts(_parse(html)) == ["On"]
+    # An element inside only inherits it.
+    inside = f'{sheet}<p style="visibility:hidden!important">Draft <b>up</b></p>'
+    assert _texts(_parse(inside)) == ["up"]
+    body = f'{sheet}<html><body style="display:none!important"><p>Draft</p>'
+    assert _texts(parse_filing(body.encode())) == []
+
+
+@pytest.mark.parametrize(
+    ("css", "shown"),
+    [
+        *(("visibility:visible;color:rgb(", True), ("color:red);visibility:visible", True)),
+        *(("color:rgb(;visibility:visible", False), ("visibility:visible;display:none;a:(", False)),
+        ("background:url(a(b);visibility:visible;font:(;", True),
+        ("visibility:visible;display:block);display:none", False),
+    ],
+)
+def test_a_bracket_without_a_partner_spoils_only_its_own_declaration(css: str, shown: bool) -> None:
+    around = '<div style="visibility:hidden"><p style="{}">Up</p></div><p>On</p>'
+    assert _texts(_parse(around.format(css))) == ["Up"] * shown + ["On"]
 
 
 def test_a_plain_rule_shows_only_what_an_attribute_hides() -> None:
@@ -1764,6 +1826,22 @@ def test_committed_sec_excerpts_verify(path: pathlib.Path) -> None:
     _verify(parse_filing(path.read_bytes()))
 
 
+def test_a_heading_left_open_takes_only_the_text_before_its_first_block() -> None:
+    blocks = "<div>Revenue grew.</div><div>Costs fell.</div>"
+    for html, titles in (
+        (f"<div><h2>Results{blocks}</div>", ["Results"]),
+        (f"<div><h2><div>Results</div>{blocks}</div>", ["Results"]),
+        ("<div><h2>Results<p>Revenue grew.</p><p>Costs fell.</p></div>", ["Results"]),
+        (f"<h2>Results{blocks}<h2>Costs</h2>", ["Results", "Costs"]),
+    ):
+        parsed = _parse(f"{html}<p>On</p>")
+        assert _texts(parsed) == ["Revenue grew.", "Costs fell.", "On"]
+        assert _headings(parsed) == [ROOT_HEADING, *titles]
+    parsed = _parse(f"<h2>Results{blocks}</h2><p>On</p>")
+    assert _texts(parsed) == ["On"]
+    assert _headings(parsed) == [ROOT_HEADING, "Results\nRevenue grew.\nCosts fell."]
+
+
 @pytest.mark.parametrize(
     ("html", "texts"),
     [
@@ -1797,8 +1875,49 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
     # Some filings hold everything in such a box. A word in it paints only behind itself.
     page = '<div style="position:absolute;top:0pt;width:100%"><div>Up <span style="{}">on</span>'
     assert _texts(_parse(page.format("background:#ffff00"))) == ["Up on"]
-    for wide in ("display:block", "float:left", "padding:99px"):
-        assert _texts(_parse(page.format(f"background:#ffff00;{wide}"))) == []
+    assert _texts(_parse(page.format("background:#ffff00;padding:99px"))) == []
+    assert (
+        _texts(_parse(f"{page.format('background:#ffff00;display:block')}</div></div>After")) == []
+    )
+
+
+@pytest.mark.parametrize(
+    "paint",
+    [
+        '<img style="background:white;height:99px">',
+        '<div style="border-top:99px solid white"></div>',
+        '<div style="background:url(a.png)"></div>',
+        '<div style="background-image:linear-gradient(white,white)"></div>',
+    ],
+)
+def test_other_paint_in_a_box_over_other_text_gives_no_new_passage(paint: str) -> None:
+    box = f'<div>Draft</div><div style="{{}}">{paint}</div><p>Up</p>'
+    assert _texts(_parse(box.format("position:absolute;top:0"))) == ["Up"]
+    assert "Draft" in _texts(_parse(box.format("margin:0")))
+
+
+def test_moves_and_shadows_that_may_cover_text_give_no_new_passage() -> None:
+    white = "background:white"
+    for html in (
+        f'<div style="margin-top:-15px"><div style="margin-top:-15px;{white}">over</div></div>',
+        '<div style="position:relative;top:15px"><div style="position:relative;top:15px">'
+        f'<div style="{white}">over</div></div></div>',
+        '<div style="box-shadow:0 0 0 99px white">over</div>',
+        '<div style="outline:99px solid white">over</div>',
+        f'<span style="padding:50px;{white}">over</span>',
+        f'<hr style="position:absolute;top:0;height:99px;{white}">',
+        f'<div style="margin-bottom:-99px">A</div><div style="position:relative;{white}">B</div>',
+        f'<div style="margin:0 0 -99px">A</div><div style="{white}">B</div>',
+    ):
+        assert _texts(_parse(f"<div>Draft</div>{html}<p>Up</p>")) == ["Up"]
+    for html in (
+        f'<div style="margin-top:-5px"><div style="margin-top:-5px;{white}">over</div></div>',
+        '<div style="box-shadow:0 4px 10px #00000033">over</div>',
+        '<img src="logo.png" style="position:absolute;top:0">',
+        f'<div style="margin-bottom:-2px">over</div><div style="{white}"></div>',
+        f'<div style="margin:-99px 0 0;visibility:visible">over</div><div style="{white}"></div>',
+    ):
+        assert "Up" in _texts(_parse(f"<div>Up</div>{html}"))
 
 
 def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
@@ -1807,6 +1926,14 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         assert _texts(_parse(line.format(inline))) == ["Net income was\n$50\nmillion.", "On"]
     for block in ("display:block", "display:inline;display:block", "color:navy"):
         assert _texts(_parse(line.format(block))) == ["Net income was", "million.", "On"]
+    for apart in ("float:left", "position:absolute", "position:fixed"):
+        columns = f'<div style="display:inline;{apart}">One</div>' * 2
+        assert _texts(_parse(columns)) == ["One", "One"]
+    for joined in ("display:inline;float:none", "display:contents;float:left"):
+        assert _texts(_parse(line.format(joined)))[0] == "Net income was\n$50\nmillion."
+    inline = '<div style="display:inline">'
+    assert _texts(_parse(f"<p>One.{inline}Two.</div> Three.")) == ["One.", "Two.\nThree."]
+    assert _texts(_parse(f"{inline}<p>One.</div> Two.")) == ["One.", "Two."]
     items = '<div style="display:inline">One</div><p>Two</p><li style="display:inline">Three</li>'
     assert _texts(_parse(f"{items} four")) == ["One", "Two", "Three\nfour"]
 
