@@ -1793,6 +1793,7 @@ class _FilingHTMLParser(HTMLParser):
         self._links: dict[str, _Rgb] = {"link": _LINK, "vlink": _VISITED}
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
+        self._reopened = ""  # The tag that is opened again, as its slash counts for nothing.
         self._grids_at: list[int] = []  # Those that may add a track that is too small.
         self._floats_at: list[int] = []
         self._inert_at: list[int] = []  # Those that show nothing at all.
@@ -2167,7 +2168,7 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
-        if style.cell and lays_at >= 0:
+        if style.cell and lays_at >= 0 and tag != self._reopened:
             grid = self._open[lays_at]
             grid.cells = grid.cells or set()
             # One of two elements in the same place may hide the other.
@@ -2816,8 +2817,10 @@ class _FilingHTMLParser(HTMLParser):
         super().handle_startendtag(tag, attrs)
         # HTML ignores the slash, so the element stays open.
         ends = tag in ("svg", "math") or self._in_drawing()
-        if ":" not in tag and not self._in_ix_header and not ends:
+        if ":" not in tag and not self._in_ix_header and not ends and tag not in _VOID_TAGS:
+            self._reopened = tag
             self._open_element(tag, dict(reversed(attrs)))
+            self._reopened = ""
 
     def handle_endtag(self, tag: str) -> None:
         if tag in ("body", "br", "html") and not self._reads_tags_as_text():

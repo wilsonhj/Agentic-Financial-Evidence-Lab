@@ -2778,6 +2778,18 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         assert _texts(_parse(grid.format(place, other))) == ["A", "B", "Up"]
     alone = '<div style="grid-column:1;grid-row:1;background:white">A</div><div>Up</div>'
     assert _texts(_parse(alone)) == ["A", "Up"]
+    # HTML ignores the slash of such a tag, which stands for one element all the same.
+    for first, name in (
+        *(
+            ('<img style="grid-area:1/1" src="a.png"/>', ""),
+            ('<div style="grid-area:1/1"/>Up', "div"),
+        ),
+        ('<b style="grid-area:1/1"/>Up', "b"),
+    ):
+        end, up = (f"</{name}>", ["Up"]) if name else ("", [])
+        for place, texts in (("1/2", [*up, "On"]), ("1/1", [])):
+            pair = f'{first}{end}<div style="grid-area:{place}">On</div>'
+            assert _texts(_parse(f'<div style="display:grid">{pair}</div>')) == texts, pair
     cells = '<div style="background:white">Up</div>' * 2
     assert _texts(_parse(f'<div style="display:grid;grid-row-gap:9px">{cells}</div>')) == ["Up"] * 2
     for style in ("position:relative;top:0.6em;background:black", "position:absolute;top:0"):
