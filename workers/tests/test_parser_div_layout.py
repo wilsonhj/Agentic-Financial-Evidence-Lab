@@ -297,6 +297,9 @@ def test_an_unclosed_hiding_tag_hides_what_follows(tag: str, hiding: str) -> Non
         ("<p>One<template><section>Secret</section></template>Two</p>", ["One", "Two"]),
         ("<ul><li>One<template><li>Secret</li></template>Two</ul>", ["One", "Two"]),
         ("<dl><dd hidden>Draft<dd>Shown</dl>", ["Shown"]),
+        ("<p>Cash <ruby>A<rp>(<rt>x<rp>)</ruby> grew.</p>", ["Cash A", "x", "grew."]),
+        ("<p><ruby><rtc hidden>a<rt>b<rb>Shown</ruby></p>", ["Shown"]),
+        ("<p>Cash <rp>(<rt>x<rp>)</p>", ["Cash"]),  # Outside a <ruby>, none ends another.
         ("<dl><dd hidden>Draft<dl><dt>Inner</dl>Tail<dt>Shown</dl>", ["Shown"]),
         ("<dl><dd hidden><table><tr><td><dt>Draft</td></tr></table>x<dt>Shown</dl>", ["Shown"]),
         ("<ul><li hidden><section><li>Draft</section>x<li>Shown</ul>", ["Shown"]),
@@ -362,6 +365,17 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
     ):
         texts = _texts(_parse(f"<div>Income was {start}21{end} million.</div><p>Seen.</p>"))
         assert not any("21" in text for text in texts) and texts[-1] == "Seen."
+    # In text that runs up or down, other moves count.
+    moved = "position:relative;inset-inline-start:0;right:40px"
+    for turned in (
+        "writing-mode:vertical-rl",
+        "-webkit-writing-mode:tb-rl",
+        "writing-mode:var(--w)",
+    ):
+        down = f'<span style="display:inline-block;{turned}"><b style="{moved}">10</b> 20</span>'
+        assert _texts(_parse(f"<div>Costs were {down} in all.</div>")) == ["Costs were", "in all."]
+    across = '<div style="writing-mode:horizontal-tb">Costs were 10 20 in all.</div>'
+    assert _texts(_parse(across)) == ["Costs were 10 20 in all."]
     # So is text whose parts a browser shows in another order.
     pair = '<div>Costs were <span style="{}"><b style="{}">10</b><b>20</b></span> in all.</div>'
     for box, first in (
@@ -452,6 +466,12 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
                 "transform:translateX(40px);transform:translate(0,0,0)",
                 *("translate:40px;translate:0 0 0 0", "translate:40px;translate:x"),
                 *("translate:40px!important;translate:0", "text-indent:-60px;text-indent:x"),
+                # One that a browser may ignore keeps out no later one, even if it is important.
+                "translate:0 0 0 0!important;translate:40px",
+                "transform:translate(0,0,0)!important;transform:translateX(40px)",
+                "text-indent:0 x!important;text-indent:-60px",
+                "margin-right:calc(x)!important;margin-right:-80px",
+                "transform:translateX(40px) rotate(0deg)!important;transform:none",
             )
         ),
         *((f"{near}:auto;right:40px", ""), (f"{near}:initial;right:40px", "")),

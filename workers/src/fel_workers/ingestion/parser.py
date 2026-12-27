@@ -140,6 +140,8 @@ _REOPENS = ("applet", "button", "marquee", "object", "xmp")
 _ENDED_FORM = "ended form"  # Stands for one that still holds open blocks.
 # Start tag -> the open elements of the same list or table that it ends.
 _ENDS_ITEM = {"li": ("li",), **dict.fromkeys(("dd", "dt"), ("dd", "dt"))}
+# What may be left open when another part of a <ruby> starts.
+_ENDS_RUBY_PART = ("dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt")
 _ENDS_TABLE_PART = {
     **dict.fromkeys(_CELLS, (*_CELLS, "caption", "colgroup")),
     "tr": ("tr", *_CELLS, "caption", "colgroup"),
@@ -244,6 +246,11 @@ _MAY_HIDE = {
     "content-visibility": re.compile(r"(?!(?:auto|visible)$).*"),
     "unicode-bidi": re.compile(r".*(?:override|\().*"),  # It turns the text around.
     "direction": re.compile(r".*(?:rtl|\().*"),
+    # Which way anything moves text that runs up or down is not worked out.
+    **dict.fromkeys(
+        ("writing-mode", "-webkit-writing-mode", "-epub-writing-mode"),
+        re.compile(r"(?:vertical|sideways|tb).*|.*\(.*"),
+    ),
     # More than one shadow may fill the gaps between the letters.
     "text-shadow": re.compile(r"(?!(?:(?:rgb|hsl)a?\([^()]*\)|[^(),])*+$).*"),
     **dict.fromkeys(
@@ -1235,6 +1242,26 @@ def _aside(name: str, value: str, unitless: bool) -> dict[str, float | None]:
     return moves
 
 
+@dataclass
+class _Move:
+    """How far declarations move an element over what is beside it, by the one that counts."""
+
+    far: float | None = None  # None is for auto.
+    important: bool = False
+    least: float = 0.0  # What an important one asks for that a browser may ignore.
+
+    def take(self, far: float | None, important: bool, sure: bool) -> None:
+        if not sure:
+            # It may count or not, so that it neither ends an earlier move nor keeps one out.
+            self.far = max(far or 0, self.far or 0)
+            self.least = max(self.least, far or 0) if important else self.least
+        elif important or not self.important:
+            self.far, self.important = far, important
+
+    def total(self) -> float | None:
+        return self.far if self.far is None and not self.least else max(self.far or 0, self.least)
+
+
 def _spills(name: str, value: str) -> bool:
     """Whether a border image may reach out of its box by a line or more."""
     if _UNTOLD.search(value):
@@ -1446,7 +1473,7 @@ def _style(
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
     strays: dict[str, float] = {}
     # The same to one side, by what sets it.
-    beside: dict[str, tuple[bool, float | None]] = {}
+    beside: defaultdict[str, _Move] = defaultdict(_Move)
     for declaration in declarations:
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
@@ -1481,11 +1508,7 @@ def _style(
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, both))
         if _BESIDE.fullmatch(name):
             for side, far in _aside(name, value, unitless).items():
-                kept, earlier = beside.get(side, (False, None))
-                if mark or not kept:
-                    # A browser may ignore a function after all.
-                    more = far is not None and "(" in value
-                    beside[side] = bool(mark), max(far or 0, earlier or 0) if more else far
+                beside[side].take(far, bool(mark), "(" not in value)
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1499,11 +1522,9 @@ def _style(
             offset = _offset(left, unitless and edge not in ("transform", "translate"))
             offsets[edge] = min(offsets.get(edge, math.inf), offset if edge != "right" else -offset)
             if edge in _SURE_MOVES:
-                kept, earlier = beside.get(edge, (False, None))
-                far = max(-offset, 0) if edge == "text-indent" else abs(offset)
-                if mark or not kept:
-                    valid = _SURE_MOVES[edge].fullmatch(value) is not None
-                    beside[edge] = bool(mark), far if valid else max(far, earlier or 0)
+                away = max(-offset, 0) if edge == "text-indent" else abs(offset)
+                valid = _SURE_MOVES[edge].fullmatch(value) is not None
+                beside[edge].take(away, bool(mark), valid)
         if rise := _UPWARD.get(name, ""):
             up = value.split(" ")[0]
             style.doubtful |= up == "inherit"
@@ -1860,7 +1881,7 @@ def _style(
     filled = (style.papers or {None}) != {None} and (box or widened or style.floats)
     style.paints = not style.contents and (filled or painted_over or casts)
     # As above, a position from a variable does not count, unless another may.
-    from_left, from_right = (beside.pop(side, (False, None))[1] for side in ("left", "right"))
+    from_left, from_right = (beside.pop(side, _Move()).total() for side in ("left", "right"))
     if place == "relative":  # Then the left one goes first.
         shifted = from_left if from_left is not None else from_right or 0
     elif place.endswith(("inherit", "sticky")) or (
@@ -1870,7 +1891,7 @@ def _style(
     else:
         shifted = 0
     # A part of a line that is no box of its own ignores the others.
-    moves = {"left": shifted, **{name: move or 0 for name, (_, move) in beside.items()}}
+    moves = {"left": shifted, **{name: move.total() or 0 for name, move in beside.items()}}
     style.beside_as_box = max(moves.values())
     style.beside = max(
         move for name, move in moves.items() if style.box or name.endswith(("left", "right"))
@@ -2109,6 +2130,12 @@ class _FilingHTMLParser(HTMLParser):
             self._close_from(bound)
         if tag in _HEADING_LEVELS and self._open and self._open[-1].tag in _HEADING_LEVELS:
             self._close_from(len(self._open) - 1)
+        if tag in ("rb", "rp", "rt", "rtc") and self._innermost("ruby") > max(
+            unseen, *map(self._innermost, ("table", *_SCOPES))
+        ):
+            ends = (*_ENDS_RUBY_PART, "rtc") if tag in ("rb", "rtc") else _ENDS_RUBY_PART
+            while self._open[-1].tag in ends:
+                self._close_from(len(self._open) - 1)
         if tag not in _HEAD_TAGS:
             self._end_head()
         if tag == "table" and in_table:
