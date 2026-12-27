@@ -173,6 +173,9 @@ _MAY_HIDE = {
                 "offset",
                 "offset-path",
                 "mix-blend-mode",
+                "-webkit-text-stroke",
+                "-webkit-text-stroke-color",
+                "-webkit-text-stroke-width",
                 "background-blend-mode",
                 "-webkit-mask",
                 "-webkit-mask-image",
@@ -223,7 +226,7 @@ _MAY_HIDE = {
             for part in ("", "-width")
         ),
         re.compile(
-            r"(?:.*[ )])?\+?(?:0*[1-9][0-9]{3}|[0-9.]++e[-+0-9]).*"
+            r"(?:.*(?:[ )]|(?<![0-9.])(?=[+.])))?\+?(?:0*[1-9][0-9]{3}|[0-9.]++e[-+0-9]).*"
             r"|.*(?<![a-z-])(?!(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color)\()[a-z-]++\(.*"
         ),
     ),
@@ -901,10 +904,11 @@ class _FilingHTMLParser(HTMLParser):
             self._close_from(len(self._open) - 1)
         if tag == "body" and self._open and self._open[-1].tag == "head":
             self._close_from(len(self._open) - 1)
-        if tag == "table" and self._innermost("table") > max(
-            unseen, *map(self._innermost, ("caption", *_CELLS))
-        ):
-            self._close_from(self._innermost("table"))  # Only a cell or caption holds another.
+        if self._innermost("table") > max(unseen, *map(self._innermost, ("caption", *_CELLS))):
+            if tag == "form":
+                return  # It ends at once and holds nothing.
+            if tag == "table":
+                self._close_from(self._innermost("table"))  # Only a cell or caption holds one.
         table = max(unseen, self._innermost("table"))
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
