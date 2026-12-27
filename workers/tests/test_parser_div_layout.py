@@ -378,11 +378,23 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         assert "10" not in texts and "20" not in texts and "Costs:" in texts, (down, up)
     for style in (
         *("top:18px", "position:static;top:18px", "transform:translateY(18px)"),
-        *(f"{near}top:4px", f"{near}top:0;bottom:18px", f"{near}top:18px;inset:auto"),
+        *(f"{near}top:3px", f"{near}top:0;bottom:18px", f"{near}top:18px;inset:auto"),
         *(f"{near}top:18px;top:0", f"{block}translate:0 18px;translate:none"),
     ):
         assert _texts(_parse(rows.format(style, ""))) == ["Revenue: 10 Costs: 20"], style
-    mark = f'<b style="{near}top:-3.5pt"><a style="{near}top:-3.5pt">(1)</a></b>'
+    # A share of the height of the box around it is nothing if that comes from what it holds.
+    share = '<div style="{}">Costs: <b>{}</b></div>'
+    for around, offset, texts in (
+        *(("", "top:40%", None), ("height:100px", "top:1%", None), ("height:0", "top:40%", None)),
+        *(("min-height:100px", "top:40%", None), ("height:100px;height:auto", "top:40%", None)),
+        *(("height:100px", "top:40%", ["Costs:"]), ("height:50%", "top:40%", ["Costs:"])),
+        *(("height:var(--h)", "bottom:-40%", ["Costs:"]), ("", "top:18px", ["Costs:"])),
+        *(("", "top:40%;top:18px", ["Costs:"]), ("", "top:18px;top:40%", None)),
+    ):
+        moved = f'<i style="{near}{offset}">10</i>'
+        assert _texts(_parse(share.format(around, moved))) == (texts or ["Costs: 10"]), offset
+    raised = f'style="{near}top:-3.5pt"'
+    mark = f"<b {raised}><a {raised}>(1)</a></b>"
     assert _texts(_parse(f"<div>Costs{mark} grew.</div>")) == ["Costs (1) grew."]
     steps = f'<b style="{near}top:3px">' * 4 + "10" + "</b>" * 4
     assert _texts(_parse(f"<div>Costs: {steps}</div>")) == ["Costs:"]
@@ -1097,15 +1109,47 @@ def test_a_style_hides_when_it_does_or_may_hide(style: str, hidden: bool) -> Non
 
 
 def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
+    box = '<div style="{}"><span style="{}">Draft.</span></div>'
+    column, row = "display:flex;flex-direction:column", "display:flex"
+    placed = "position:relative", "position:absolute;right:0"
     for around, style in (
-        ("display:flex;flex-direction:column", "align-self:flex-end"),
-        *(("", "float:right"), ("position:relative", "position:absolute;right:0")),
+        *((column, "align-self:flex-end"), ("", "float:right"), placed),
+        ("display:grid;grid-template-columns:0", "justify-self:end"),
     ):
-        html = f'<div style="{around};width:{{}}"><span style="{style}">Draft.</span></div>'
-        assert _texts(_parse(html.format("0"))) == [], style
-        assert _texts(_parse(html.format("90px"))) == ["Draft."], style
-    kept = '<div style="width:0"><span style="float:left">Draft.</span></div>'
-    assert _texts(_parse(kept)) == ["Draft."]
+        assert _texts(_parse(box.format(f"{around};width:0", style))) == [], style
+        # In a box that is only short, it stays on the page.
+        for size in ("width:90px", "height:0", "width:90px;height:0"):
+            if "columns" not in around:
+                texts = _texts(_parse(box.format(f"{around};{size}", style)))
+                assert texts == ["Draft."], (style, size)
+    # An alignment that does not apply there, or not to the end, moves nothing.
+    for around, style in (
+        *(("", "float:left"), ("", "align-self:end"), ("", "justify-self:end")),
+        *((row, "justify-self:end"), (row, "float:right"), (row, "align-self:end")),
+        *(("display:grid", "justify-self:end"), (column, "justify-self:end")),
+        (column, "align-self:flex-end;align-self:flex-start"),
+        (column, "align-self:auto!important;align-self:flex-end"),
+        *((f"{row};align-items:flex-end", ""), (f"{column};justify-content:end", "")),
+        (f"{row};justify-content:end;justify-content:start", ""),
+    ):
+        assert _texts(_parse(box.format(f"{around};width:0", style))) == ["Draft."], (around, style)
+    # In a short box, the other direction counts.
+    for around, style, texts in (
+        *((f"{row};justify-content:center", "", ["Draft."]), (f"{row};align-items:end", "", [])),
+        *((f"{column};justify-content:end", "", []), (row, "align-self:flex-end", [])),
+        *(
+            ("display:grid;align-content:end", "", []),
+            (f"{column};align-items:end", "", ["Draft."]),
+        ),
+        ("display:grid;place-content:start end", "", ["Draft."]),
+        ("display:grid;place-content:end start", "", []),
+        (f"{row};flex-wrap:wrap;align-content:end", "", []),
+    ):
+        assert _texts(_parse(box.format(f"{around};height:0", style))) == texts, (around, style)
+    inner = (
+        '<div style="width:0"><div style="width:90px"><b style="float:right">Seen.</b></div></div>'
+    )
+    assert _texts(_parse(inner)) == ["Seen."]
 
 
 @pytest.mark.parametrize(
@@ -1189,6 +1233,26 @@ def test_a_table_does_not_inherit_a_font_size_of_zero_without_a_doctype() -> Non
     html = '<div style="font-size:0"><table><tr><td>Cash</td></tr></table></div>'
     assert _texts(parse_filing(html.encode())) == ["Cash"]
     assert _texts(parse_filing(f"<!DOCTYPE html>{html}".encode())) == []
+
+
+def test_a_button_does_not_inherit_a_font_size_of_zero() -> None:
+    html = '<div style="font-size:0"><button{}><p>Net revenue grew.</p></button></div>'
+    for style, texts in (("", ["Net revenue grew."]), (' style="font-size:inherit"', [])):
+        for doctype in ("", "<!DOCTYPE html>"):
+            assert _texts(parse_filing((doctype + html.format(style)).encode())) == texts
+
+
+def test_a_hidden_element_that_ends_early_hides_the_block_in_it_so_far() -> None:
+    for hiding, showing in (
+        ("font-size:0", '<div style="font-size:12px">'),
+        ("font-size:0", "<button>"),
+        ("visibility:hidden", '<div style="visibility:visible">'),
+    ):
+        end = f"</{showing[1:].split(' ')[0].rstrip('>')}>"
+        early = f'<div><b style="{hiding}">x{showing}Draft</b>Up{end}</div><div>Later.</div>'
+        assert _texts(_parse(early)) == ["Later."], (hiding, showing)
+        late = f'<div><b style="{hiding}">x{showing}Seen{end}</b></div>'
+        assert _texts(_parse(late)) == ["Seen"], (hiding, showing)
 
 
 def test_text_can_be_visible_in_an_invisible_body() -> None:
@@ -2891,7 +2955,10 @@ def test_a_table_left_open_in_a_template_does_not_end_the_one_around_it() -> Non
             ["Up"],
         ),
         ("<div><div><b {}>Draft</div><marquee>999</marquee></b> Up</div>", ["Up"]),
-        ("<div><div><b {}>Draft</div><button>999</button></b> Up</div>", ["Up"]),
+        (
+            "<div><div><b {}>Draft</div><button style=font-size:inherit>999</button></b> Up</div>",
+            ["Up"],
+        ),
         # Only three that are alike open again, so none pushes out the hidden one.
         ("<div><div><b {}><b><b><b>Draft</div> 999</div>", []),
         ("<div><div><b {}><b><b><b>Draft</div></b></b></b> 999</b> Up</div>", ["Up"]),
@@ -3272,6 +3339,10 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         assert _texts(_parse(f"<div>{html}</div>")) == ["Revenue grew.", "Costs fell."]
     blocks = '<span style="display:block">Up</span><span style="display:block">On</span>'
     assert _texts(_parse(f"<div><b hidden>Draft<div></b>{blocks}</div></div>")) == ["Up", "On"]
+    # So does one that ends another with its name.
+    for tag, style in (("a", "display:block"), ("a", "float:left"), ("nobr", "display:block")):
+        again = f'<div><{tag}/>Revenue grew.<{tag} style="{style}">Costs fell.</{tag}></div>'
+        assert _texts(_parse(again)) == ["Revenue grew.", "Costs fell."], (tag, style)
     dashes = '<div>Tax <b>—</b> <b>—</b><span style="display:block">Costs fell.</span></div>'
     assert _texts(_parse(dashes)) == ["Tax — —", "Costs fell."]
     joined = f"<div><b>{span.replace('block', 'inline-block')}</b> Costs fell.</div>"

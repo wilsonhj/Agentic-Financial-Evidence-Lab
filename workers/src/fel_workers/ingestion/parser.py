@@ -500,6 +500,16 @@ _ALIGNS = re.compile(
 _PUSHES = re.compile(
     r"(?<![\w-])(?<!(?<!un)safe )(?:(?:flex-|self-)?end|center|right|last)(?![\w-])|\("
 )
+# One alignment, and those that a browser surely takes.
+_ALIGNMENT = re.compile(r"(?:(?:un)?safe |first |last )?[^ ]+")
+_SURE_ALIGNMENT = re.compile(
+    r"(?:(?:un)?safe )?(?:(?:flex-|self-)?(?:start|end)|center|left|right)"
+    r"|(?:first |last )?baseline|normal|stretch|auto|justify|space-(?:between|around|evenly)"
+    r"|initial|inherit|unset|revert(?:-layer)?"
+)
+# The properties that make a box narrow, and those that make it short.
+_WIDTHS = re.compile(r".*(?:width|inline-size|-columns)|grid(?:-template)?|text-indent")
+_HEIGHTS = re.compile(r"(?!line-).*(?:height|block-size|-rows)|grid(?:-template)?")
 _ABSOLUTE_UNITS = {
     **{"px": 1, "pt": 96 / 72, "pc": 16, "in": 96},
     **{"cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6},
@@ -817,9 +827,18 @@ class _Style:
     """The same as an item of a flex or a grid box."""
     aloft: tuple[float, float] = (0.0, 0.0)
     """How many pixels it moves up, and down, from its line."""
-    aloft_as_box: tuple[float, float] = (0.0, 0.0)
-    """The same as an item of a flex or a grid box."""
-    pushes: bool = False  # In a box too small for it, it goes out to the left or up.
+    hops: tuple[float, float] = (0.0, 0.0)
+    """The same by a transform, which moves only a box."""
+    by_height: bool = False  # Its offsets are shares of the height of the box around it.
+    height: float | None = None
+    """About how many pixels high its box is, if it does not take that from what it holds."""
+    narrow: bool = False  # Its box may be narrower than text,
+    wide: bool = False  # or is surely not,
+    short: bool = False  # or it may be lower.
+    pushes: bool = False  # In a box too narrow for it, it goes out to the left.
+    floats_right: bool = False  # So it does, unless it is an item of a flex or a grid box.
+    aligned: frozenset[str] = frozenset()  # How it is aligned to the end as such an item.
+    axis: str = ""  # What lays out the items in it: a grid, a row, a column, or it is not told.
 
     def changes(self) -> bool:
         """Whether it changes the size, the opacity or the place of its text."""
@@ -863,6 +882,8 @@ class _OpenElement:
         False  # It is an item of a flex or a grid box here, and hidden until it is found.
     )
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
+    narrow: bool = False  # The box around its text may be too narrow for that.
+    height: float | None = None  # That of the box around its text, as above.
     # How many pixels it and those around it move up, and down.
     aloft: tuple[float, float] = (0.0, 0.0)
     around: int = -1  # If it ended early, where to look for the element around it.
@@ -1282,6 +1303,17 @@ class _Move:
         return self.far if self.far is None and not self.least else max(self.far or 0, self.least)
 
 
+def _alignments(name: str, value: str) -> dict[str, tuple[bool, bool]]:
+    """What a declaration aligns, whether to the end, and whether a browser surely takes it."""
+    kind, _, what = name.removeprefix("-webkit-").partition("-")
+    parts = [value] if "(" in value else _ALIGNMENT.findall(value)
+    sure = len(parts) <= 1 + (kind == "place") and all(map(_SURE_ALIGNMENT.fullmatch, parts))
+    kinds = {"align": parts[0], "justify": parts[-1]} if kind == "place" else {kind: parts[0]}
+    return {
+        f"{one}-{what}": (_PUSHES.search(part) is not None, sure) for one, part in kinds.items()
+    }
+
+
 def _shifted(place: str, positions: set[str], first: _Move, last: _Move) -> float:
     """How far offsets from two sides move an element with this position."""
     near, far = first.total(), last.total()
@@ -1509,7 +1541,10 @@ def _style(
     beside: defaultdict[str, _Move] = defaultdict(_Move)
     rises: defaultdict[str, _Move] = defaultdict(_Move)  # The same up, and down.
     sinks: defaultdict[str, _Move] = defaultdict(_Move)
-    pushes = pushed = False
+    shares: dict[str, bool] = {}  # Whether they are shares of a height.
+    aligns: defaultdict[str, _Move] = defaultdict(_Move)  # What is aligned to the end.
+    tall, least = _Move(), 0.0
+    narrow = short = False
     for declaration in declarations:
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
@@ -1547,12 +1582,25 @@ def _style(
                 beside[side].take(far, bool(mark), "(" not in value)
         for side in _ALOFT.get(name, ()):
             for far in _aside("left", value, unitless).values():
+                if "(" not in value and (mark or not rises[side].important):
+                    shares[side] = value.endswith("%")
                 down = _offset(value, unitless) * (1 if side == "top" else -1)
                 told = far is not None and far < 1e6
                 for step, aloft in ((-down, rises), (down, sinks)):
                     aloft[side].take(max(step, 0) if told else far, bool(mark), "(" not in value)
-        if _ALIGNS.fullmatch(name) and _PUSHES.search(value):
-            pushes, pushed = pushes or not name.endswith("self"), pushed or name.endswith("self")
+        if _ALIGNS.fullmatch(name):
+            for aligned, (at_end, valid) in _alignments(name, value).items():
+                aligns[aligned].take(float(at_end), bool(mark), valid)
+        if name in ("height", "block-size", "min-height", "min-block-size"):
+            length = _SIZE.fullmatch(value)
+            told = length is not None and length[2] != "%"
+            pixels_high = _offset(value, unitless) if told else 1000.0  # As for a share.
+            if name.startswith("min"):
+                least = max(least, pixels_high if length or "(" in value else 0)
+            elif length or "(" in value:
+                tall.take(pixels_high, bool(mark), "(" not in value)
+            elif value in ("auto", "initial", "unset", "revert", "revert-layer"):
+                tall.take(None, bool(mark), True)
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1741,8 +1789,11 @@ def _style(
             tracks.setdefault(name[5:], []).append(value)
         if name in _BOX and not name.startswith("grid-auto-"):  # For those, see below.
             pixels = unitless and name != "line-height"
-            tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
-            tiny = tiny or (name.startswith("grid") and _starves(value))
+            small = any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
+            small = small or (name.startswith("grid") and _starves(value))
+            tiny = tiny or small
+            narrow = narrow or (small and _WIDTHS.fullmatch(name) is not None)
+            short = short or (small and _HEIGHTS.fullmatch(name) is not None)
         if name.endswith("gap"):  # A wide one moves what comes after it out of the box.
             tiny = tiny or "(" in value or any(_offset(gap, False) > 50 for gap in value.split())
         flat = flat or (name == "aspect-ratio" and value != "auto")
@@ -1752,6 +1803,7 @@ def _style(
     if tracks:
         itself, style.enough = _adds_small_tracks(tracks, pixels=unitless)
         limits, tiny = limits or itself, tiny or itself
+        narrow, short = narrow or itself, short or itself
     style.cuts = clips
     papers |= {None} if inside[1] else set()
     if tag == "mark" and not boxless:  # Browsers give it these colors.
@@ -1775,9 +1827,9 @@ def _style(
         style.needs = rows, columns
         style.placed = lines is None or not set(lines.values()) <= {"", "auto", "initial", "unset"}
     if flat and not (own_sizes.get("height") and own_sizes.get("width")):
-        limits = tiny = True  # It may be so flat that the text does not fit.
+        limits = tiny = narrow = short = True  # It may be so flat that the text does not fit.
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
-        limits = tiny = True
+        limits = tiny = narrow = short = True
     if left_open:  # The end of the style closes the bracket.
         name, _, value = left_open.partition(":")
         _unsettle(wins, (_unescaped(name, "[A-Za-z-]") or "").strip(), "!" in value)
@@ -1785,7 +1837,13 @@ def _style(
     # A box of its own height and width does not shrink around what it holds.
     style.clips = clips and (shrinks or not (own_sizes.get("height") and own_sizes.get("width")))
     # The parts of a table grow with what they hold.
-    style.tiny = tiny and tag not in ("table", "tr", *_CELLS)
+    grown = tag in ("table", "tr", *_CELLS)
+    style.tiny = tiny and not grown
+    style.narrow, style.short = narrow and not grown, short and not grown
+    style.wide = grown or (own_sizes.get("width", False) and not narrow)
+    style.height = None if tall.total() is None else max(tall.total() or 0, least)
+    if style.height is None and tag in _CELLS:
+        style.height = 1000  # It is as high as its row.
     # A formatting element may open again in every block, so its style stays small.
     if max(len(inks), len(papers)) > _MAX_COLORS:
         style.doubtful = True
@@ -1862,7 +1920,30 @@ def _style(
     if re.fullmatch("[+]?0*1", won.get("-webkit-box-ordinal-group", "")):
         turned.remove("-webkit-box-ordinal-group")
     style.doubtful |= style.lays and not turned <= _OF_AN_ITEM
-    style.doubtful |= style.lays and style.tiny and pushes
+    ends = frozenset(name for name, move in aligns.items() if move.total())
+    direction = won.get("flex-direction", "row")
+    across = down = False
+    if not style.lays:
+        pass
+    elif style.grid:
+        # A track grows with what it holds, unless it has a size of its own.
+        items = ends if tracks else frozenset()
+        across = "justify-content" in ends or "justify-items" in items
+        down = "align-content" in ends or "align-items" in items
+        style.axis = "sized grid" if tracks else "grid"
+    elif "-box" in display:
+        style.axis = "box"
+        across = down = not ends.isdisjoint(("box-pack", "box-align"))
+    else:
+        style.axis = {"initial": "row", "unset": "row", "revert": "row"}.get(direction, direction)
+        wraps = won.get("flex-wrap", "nowrap") not in ("nowrap", "initial", "unset", "revert")
+        across = "justify-content" in ends
+        down = "align-items" in ends or (wraps and "align-content" in ends)
+        if style.axis.startswith("column"):
+            across, down = down, across
+        elif not style.axis.startswith("row"):
+            across = down = across or down
+    style.doubtful |= (style.narrow and across) or (style.short and down)
     style.ordered = not turned.isdisjoint(_OF_AN_ITEM)
     style.folds = style.visibility == "collapse" and (
         display in ("", "?", "inherit", "revert", "revert-layer", "contents")
@@ -1931,15 +2012,19 @@ def _style(
     style.paints = not style.contents and (filled or painted_over or casts)
     from_left, from_right = (beside.pop(side, _Move()) for side in ("left", "right"))
     shifted = _shifted(place, positions, from_left, from_right)
-    style.pushes = pushed or side.startswith(("right", "inline-end", "?"))
     if place in ("absolute", "fixed"):
         style.pushes |= from_left.total() is None and from_right.total() is not None
+        style.height = 1000 if style.height is None else style.height  # Two offsets may set it.
+    style.floats_right = side.startswith(("right", "inline-end", "?"))
+    style.aligned = ends & {"align-self", "justify-self"}
     risen, sunk = (_shifted(place, positions, way["top"], way["bottom"]) for way in (rises, sinks))
-    style.aloft_as_box = (
-        risen + sum(rises[name].total() or 0 for name in ("transform", "translate")),
-        sunk + sum(sinks[name].total() or 0 for name in ("transform", "translate")),
+    style.aloft = risen, sunk
+    style.hops = (
+        sum(rises[name].total() or 0 for name in ("transform", "translate")),
+        sum(sinks[name].total() or 0 for name in ("transform", "translate")),
     )
-    style.aloft = style.aloft_as_box if style.box else (risen, sunk)
+    first = "top" if rises["top"].total() is not None else "bottom"
+    style.by_height = shares.get(first, False) if place == "relative" else any(shares.values())
     # A part of a line that is no box of its own ignores the others.
     moves = {"left": shifted, **{name: move.total() or 0 for name, move in beside.items()}}
     style.beside_as_box = max(moves.values())
@@ -2011,6 +2096,7 @@ class _FilingHTMLParser(HTMLParser):
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
         self._reopened = ""  # The tag that is opened again, as its slash counts for nothing.
+        self._pushed = ""  # The last tag that opened an element.
         self._grids_at: list[int] = []  # Those that may add a track that is too small.
         self._floats_at: list[int] = []
         self._inert_at: list[int] = []  # Those that show nothing at all.
@@ -2273,6 +2359,8 @@ class _FilingHTMLParser(HTMLParser):
                     )
             elif tag == "table" and style.size is None and not self._doctype:
                 style.size = "own"  # Without a doctype, a table does not inherit the font size.
+            elif tag == "button" and style.size is None:
+                style.size = "own"
             elif tag in ("tr", *_ROW_GROUPS):
                 # A collapsed row or row group does not even show its visible cells.
                 around = self._visibility()
@@ -2350,6 +2438,7 @@ class _FilingHTMLParser(HTMLParser):
         if style.inks is not None or style.papers is not None or boxed_in:
             crowded = self._set_colors(index, style)
         self._open_at[tag].append(index)
+        self._pushed = tag
         if tag in _BLOCKS:
             self._blocks_at.append(index)
             if tag not in ("address", "div", "p"):
@@ -2368,7 +2457,7 @@ class _FilingHTMLParser(HTMLParser):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
         boxed = crowded or bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
-        boxed |= style.pushes and bool(self._tiny_at)
+        boxed |= self._goes_out(style, outside, lays_at)
         if style.clips:
             self._clips_at.append(index)
         if style.tiny:
@@ -2421,10 +2510,21 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
+        in_box = style.box or lays_at >= 0
+        self._open[-1].narrow = (in_box and style.narrow) or (
+            outside is not None and outside.narrow and not (in_box and style.wide)
+        )
+        around_it = outside.height if outside is not None else None
+        self._open[-1].height = style.height if in_box else around_it
+        if lays_at >= 0 and style.height is None:
+            self._open[-1].height = 1000  # The box around it may stretch it.
         # A part of a line that moves may change places with another.
-        beside, (up, down) = style.beside, style.aloft
-        if lays_at >= 0:
-            beside, (up, down) = style.beside_as_box, style.aloft_as_box
+        beside = style.beside_as_box if lays_at >= 0 else style.beside
+        # A share of a height that comes from what the box holds is nothing.
+        share = (around_it or 0) / 1000 if style.by_height else 1
+        up, down = (far * share for far in style.aloft)
+        if in_box:
+            up, down = up + style.hops[0], down + style.hops[1]
         if (tag not in _BLOCKS or style.inline) and not self._breaks(index):
             # Small moves add up.
             if outside is not None:
@@ -2460,6 +2560,23 @@ class _FilingHTMLParser(HTMLParser):
         if tag == "annotation-xml":
             encoding = dict(attrs).get("encoding") or ""
             self._open[-1].holds_html = encoding.lower() in ("text/html", "application/xhtml+xml")
+
+    def _goes_out(self, style: _Style, outside: _OpenElement | None, lays_at: int) -> bool:
+        """Whether an element may leave a box that is too small for it to the left, or up."""
+        narrow = outside is not None and outside.narrow
+        if lays_at < 0:
+            return narrow and (style.pushes or style.floats_right)
+        box = self._open[lays_at].style
+        across, down = "justify-self" in style.aligned, "align-self" in style.aligned
+        if box.axis.startswith("row"):
+            across = False
+        elif box.axis.startswith("column"):
+            across, down = down, False
+        elif box.axis in ("grid", "box"):
+            across = down = False  # The tracks grow with what they hold.
+        elif box.axis != "sized grid":
+            across = down
+        return (narrow and (style.pushes or across)) or (box.short and down)
 
     def _is_unboxed(self, style: _Style, outside: _OpenElement | None) -> bool:
         """Whether an element with this style has no box inside this other one."""
@@ -2635,6 +2752,14 @@ class _FilingHTMLParser(HTMLParser):
         if len(self._blocks_at) - bisect_left(self._blocks_at, index) >= _UNENDED:
             # It opens the element again for the text that follows.
             self._root.doubtful |= self._open[index].style != _Style()
+        # It opens it once more around what the first of the blocks holds so far.
+        hides, block = (
+            self._open[index].style,
+            self._open[self._blocks_at[bisect_left(self._blocks_at, index)]],
+        )
+        block.boxed |= (hides.size == "zero" and block.style.size == "own") or (
+            hides.visibility in ("hidden", "collapse") and block.style.visibility == "visible"
+        )
         ended = [index]
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())
@@ -3003,11 +3128,12 @@ class _FilingHTMLParser(HTMLParser):
             self._newline()
         self._block_ended = False
         self._line_ended = False
-        opened = len(self._open_at[tag])
+        self._pushed = ""
         self._open_element(tag, attr_map)
+        opened = self._pushed == tag  # It may have ended another one with this name.
         if self._line_ended:
             self._end_run(before)
-        if tag in _TEXT_TAGS and len(self._open_at[tag]) > opened:
+        if tag in _TEXT_TAGS and opened:
             text = self.get_starttag_text() or ""
             if self._open[-1].foreign and text.endswith("/>"):  # In a drawing it ends at once.
                 self._text_end = self._offset()
@@ -3022,7 +3148,7 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _ENDS_PARAGRAPH:
             if not inline:
                 self._end_run(before)
-        elif len(self._open_at[tag]) > opened and self._breaks(len(self._open) - 1):
+        elif opened and self._breaks(len(self._open) - 1):
             self._end_run(before)
         self._end_heading_left_open(tag)
         if tag in _HEADING_LEVELS:
