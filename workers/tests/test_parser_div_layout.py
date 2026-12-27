@@ -636,6 +636,12 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("margin-left:-60px;position:relative;right:60px", True),
         ("position:absolute;right:99px;margin-left:-60px", False),
         ("margin-inline-start:-60px;translate:-60px", True),
+        ("text-indent:-290px;inset-inline-start:290px", True),
+        ("text-indent:-290px;position:bogus;left:290px", True),
+        ("text-indent:-290px;position:relative;left:290px", False),
+        ("text-indent:-290px;width:90px;translate:50%", True),
+        ("text-indent:-290px;width:90px;transform:translateX(50%)", True),
+        ("margin-left:-60px;position:bogus;position:absolute;right:60px", True),
         ("contain:paint;height:0", True),
         ("contain:content;height:0", True),
         ("content-visibility:auto;height:0", True),
@@ -1352,6 +1358,35 @@ def test_a_style_sheet_may_show_what_a_style_hides(sheet: str) -> None:
         html = f"<p {hiding}>Up</p><div {hiding}>Draft</div><script>Draft</script>"
         assert _texts(_parse(sheet + html)) == ["Up"]
         assert _texts(_parse(html + sheet)) == ["Up"]
+
+
+def test_a_style_sheet_may_show_what_an_element_inherits() -> None:
+    cell = '<td style="font-size:0"><span class="t">Cash</span></td>'
+    row = f"<table><tr>{cell}<td>12</td></tr></table>"
+    assert _texts(_parse(f"<style>.t{{font-size:10pt}}</style>{row}")) == ["Cash 12"]
+    around = '<div style="visibility:hidden"><p>Up</p>Draft</div>'
+    assert _texts(_parse(f"<style>p{{visibility:visible}}</style>{around}")) == ["Up"]
+    # Neither shows what is not displayed.
+    sheet = "<style>p{font-size:10pt;visibility:visible}</style>"
+    assert _texts(_parse(f'{sheet}<p style="display:none">Draft</p><p>Up</p>')) == ["Up"]
+
+
+def test_a_style_may_show_a_closed_dialog() -> None:
+    dialog = "<dialog {}><p>Up</p>Draft</dialog><p>After</p>"
+    assert _texts(_parse(dialog.format('style="display:block"'))) == ["Up", "After"]
+    for closed in ("", 'style="display:revert"', 'style="color:red"'):
+        assert _texts(_parse(dialog.format(closed))) == ["After"]
+
+
+def test_a_faint_color_adds_to_what_fades() -> None:
+    faint = "color:rgba(0,0,0,0.3)"
+    assert _texts(_parse(f'<div style="opacity:0.3;{faint}">Draft</div><p>Up</p>')) == ["Up"]
+    nested = '<div style="{}">One<div style="{}">Two</div></div>'
+    assert _texts(_parse(nested.format("opacity:0.3", faint))) == ["One"]
+    assert _texts(_parse(nested.format(faint, "opacity:0.3"))) == ["One"]
+    # A color replaces the one around it.
+    assert _texts(_parse(nested.format(faint, faint))) == ["One", "Two"]
+    assert _texts(_parse(nested.format(faint, "opacity:0.3;color:black"))) == ["One", "Two"]
 
 
 def test_another_style_sheet_shows_nothing_that_a_style_hides() -> None:
