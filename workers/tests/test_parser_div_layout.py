@@ -309,6 +309,51 @@ def test_optional_end_tags_bound_what_is_hidden(html: str, texts: list[str]) -> 
     assert _texts(_parse(html)) == texts
 
 
+def test_a_table_part_ends_what_is_open_beside_it() -> None:
+    hidden = ('<div style="display:none">', "<span hidden>", "<b hidden>", "<div hidden><i>")
+    for stray in hidden:
+        for start in ("<table>{}<tr><td>", "<table><tbody>{}<tr><td>", "<table><tr>{}<td>"):
+            parsed = _parse(f"{start.format(stray)}Cash</td><td>12</td></tr></table><p>On</p>")
+            assert [" ".join(text.split()) for text in _texts(parsed)][0] == "Cash 12", stray
+        parsed = _parse(f"<table><tr><td>Cash</td>{stray}<td>12</td></tr></table>")
+        assert [" ".join(text.split()) for text in _texts(parsed)] == ["Cash 12"], stray
+    row = "<tr><td>Cash</td><td>12</td></tr></table>"
+
+    def cited(html: str) -> list[str]:
+        return [" ".join(text.split()) for text in _texts(_parse(html))]
+
+    # It stands before the table and stays open after it only if it formats text.
+    assert cited(f"<table><b hidden>x{row}<div>Draft</div>") == ["Cash 12"]
+    assert cited(f"<table><div hidden>x{row}<div>On</div>") == ["Cash 12", "On"]
+    assert cited(f"<table><div hidden><i>x{row}") == ["Cash 12"]
+    # What stands in a cell ends with the cell only.
+    assert cited(f"<table><tr><td><div hidden>{row}") == ["Cash 12"]
+    assert "Draft 1" not in cited(
+        f"<table><tr><td><div hidden><table><tr><td>Draft<td>1</table>{row}"
+    )
+
+
+def test_the_old_name_of_an_image_holds_no_text() -> None:
+    for image in ("<image hidden>", "<image hidden/>", '<image style="display:none">'):
+        assert _texts(_parse(f"{image}<p>Revenue grew.</p><div>On</div>")) == [
+            *("Revenue grew.", "On")
+        ]
+
+
+def test_text_that_a_browser_turns_around_is_not_cited() -> None:
+    for start, end in (
+        ('<bdo dir="rtl">', "</bdo>"),
+        ('<span style="unicode-bidi:bidi-override;direction:rtl">', "</span>"),
+        ('<span style="unicode-bidi:isolate-override">', "</span>"),
+        ('<span style="unicode-bidi:var(--u)">', "</span>"),
+        *(("&#x202e;", "&#x202c;"),),
+    ):
+        texts = _texts(_parse(f"<div>Income was {start}21{end} million.</div><p>Seen.</p>"))
+        assert not any("21" in text for text in texts) and texts[-1] == "Seen."
+    usual = '<div>Income was <span style="unicode-bidi:embed" dir="ltr">21</span> in all.</div>'
+    assert _texts(_parse(usual)) == ["Income was 21 in all."]
+
+
 @pytest.mark.parametrize(
     "html",
     [
@@ -811,6 +856,11 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         # A style that is not plain could hide the text.
         (r"display:n\6f ne", True),
         ("--mode:none;display:var(--mode)", True),
+        ("text-shadow:1px 0,2px 0,3px 0,4px 0,5px 0", True),
+        ("text-shadow:var(--s)", True),
+        ("text-shadow:rgb(0,0,0) 1px 0,2px 0", True),
+        ("text-shadow:none", False),
+        ("text-shadow:1px 1px 2px rgba(0,0,0,.5)", False),
         ("--mode:none;position:var(--mode)", False),
         ("color:(a;display:block;b)", True),
         ("font-family:'a;color:red", True),
@@ -1458,10 +1508,42 @@ def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> 
         "grid-template-rows:1fr;grid-auto-rows:0;grid-auto-flow:column column",
     ):
         assert _texts(_parse(html.format(style))) == [], style
-    # One that clips only what it holds says nothing about the others.
+    # A cell that fits the template adds no column, even if it clips what it holds.
     beside = '<div style="grid-column:1;overflow:hidden">On</div>'
     apart = html.replace("overflow:hidden;", "").replace("</div></div>", f"</div>{beside}</div>")
-    assert _texts(_parse(apart.format("grid-template-columns:1fr;grid-auto-columns:0"))) == ["Up"]
+    parsed = _parse(apart.format("grid-template-columns:1fr;grid-auto-columns:0"))
+    assert _texts(parsed) == ["Up", "On"]
+    # A column that the grid adds for one cell may be where another one ends up.
+    first = '<div style="{}">Up</div><div style="{}">On</div>'.format
+    grid = "<div style='display:grid;grid-template-columns:1fr 1fr;grid-auto-columns:0'>{}</div>"
+    for edge in ("overflow:hidden", "background:#ddd"):
+        for lines in (
+            *("-4", "3", "2/4", "x", "0", "span 3", "-1", "2/span 2", "auto/1", "auto/-3"),
+            *("span 2/2", "span 2/-2", "1;grid-column:3", "var(--c)", "-2/span 2"),
+        ):
+            for cells in ((edge, f"grid-column:{lines}"), (f"grid-column:{lines}", edge)):
+                assert _texts(_parse(grid.format(first(*cells)))) == [], (edge, lines)
+        for lines in (
+            *(
+                "1",
+                "2",
+                "-3",
+                "1/3",
+                "1/-1",
+                "-2",
+                "-3/-1",
+                "span 2",
+                "1/span 2",
+                "auto/-1",
+                "auto",
+            ),
+            *("span 2/3", "span 2/-1", "2/2", "-3/span 2"),
+        ):
+            cells = grid.format(first(edge, f"grid-column:{lines}"))
+            assert _texts(_parse(cells)) == ["Up", "On"], (edge, lines)
+    # More backgrounds than are kept apart make the text doubtful.
+    many = ";".join(f"background:#{shade:06x}" for shade in range(1, 40))
+    assert _texts(_parse(grid.format(first(f"grid-column:3;{many}", "")))) == []
     # A cell may ask for a column that the template does not have.
     placed = html.replace("<div>Up", '<div style="grid-column:3">Up')
     assert _texts(_parse(placed.format(unused))) == []

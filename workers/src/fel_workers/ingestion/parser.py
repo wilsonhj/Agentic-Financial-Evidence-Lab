@@ -36,12 +36,13 @@ import colorsys
 import hashlib
 import itertools
 import math
+import operator
 import re
 import uuid
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
 from types import MappingProxyType
@@ -94,7 +95,9 @@ _SCRIPT_MARK = re.compile(r"<!--(?!-?>)|-->|<s(?=cript[ \t\n\r\f/>])", re.IGNORE
 # A browser shows something else, or nothing, in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
-_SELDOM_SEEN_TAGS = frozenset("datalist details fencedframe marquee object".split())
+_SELDOM_SEEN_TAGS = frozenset(
+    "bdo datalist details fencedframe marquee object".split()  # A <bdo> turns its text around.
+)
 # These paint a box of their own, whatever becomes of the text in them.
 _MEDIA_TAGS = frozenset("canvas embed iframe object video".split())
 _VOID_TAGS = frozenset(
@@ -233,6 +236,9 @@ _MAY_HIDE = {
         re.compile(r"(?!(?:auto|none|normal)$).*"),
     ),
     "content-visibility": re.compile(r"(?!(?:auto|visible)$).*"),
+    "unicode-bidi": re.compile(r".*(?:override|\().*"),  # It turns the text around.
+    # More than one shadow may fill the gaps between the letters.
+    "text-shadow": re.compile(r"(?!(?:(?:rgb|hsl)a?\([^()]*\)|[^(),])*+$).*"),
     **dict.fromkeys(
         ("transform", "-webkit-transform"),
         re.compile(
@@ -699,14 +705,16 @@ class _Style:
     breaks: bool = False  # It is a block, whatever its tag is.
     unboxed: bool = False  # Neither it nor what it holds has a box.
     cell: str = ""  # Where in a grid it puts itself.
-    asks: bool = False  # It may ask for a track that the grid does not have yet.
+    needs: tuple[float, float] = (0, 0)  # The rows and columns that a grid must have for it.
     seeks: bool = False  # As an item of a flex or a grid box it is hidden until it is found.
     folds: bool = False  # It is a table column that shows none of its cells.
     lays: bool = False  # It is a flex or a grid box, and each element in it is a box.
     spreads: bool = False  # It makes a block of each element in it, side by side perhaps.
     clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
     tiny: bool = False  # The box may be too small for text.
-    adds: str = ""  # Whether it clips, if a cell may get a track that is too small.
+    cuts: bool = False  # Text beyond the box is not shown, whatever its size.
+    enough: tuple[float, float] = (math.inf, math.inf)
+    """With more rows or columns than these, one of them may be too small for text."""
     """A browser shows nothing of it."""
     doubtful: bool = False
     """A reader may not see it: it may be clipped, moved away or transparent."""
@@ -765,6 +773,8 @@ class _OpenElement:
     boxed: bool = False
     changed: bool = False
     unboxed: bool = False  # It, or an element around it, has no box.
+    squeezes: bool = False  # It is a grid with a track that may be too small for text.
+    holds_edge: bool = False  # Something in it clips its text, or has a background.
     holds_html: bool = False
     foreign: bool = False  # It belongs to a drawing or a formula.
     covers: bool = False  # It, or a box in it, may hide the text that it lies over.
@@ -1049,30 +1059,34 @@ def _squeezes(tracks: str, *, pixels: bool) -> bool:
     )
 
 
-def _adds_small_tracks(tracks: Mapping[str, Sequence[str]], *, pixels: bool) -> tuple[bool, bool]:
-    """Whether a grid may add a track that is too small: by itself, and for a cell that asks.
+def _adds_small_tracks(
+    tracks: Mapping[str, Sequence[str]], *, pixels: bool
+) -> tuple[bool, tuple[float, float]]:
+    """Whether a grid adds a track that may be too small.
 
-    It fills the tracks of its template first, and then adds some in one direction only.
+    Otherwise, it does so for a cell that needs more rows or columns than these. A grid fills
+    the tracks of its template first, and then adds some in one direction only.
     """
     flow = " / ".join(tracks.get("auto-flow", ["row"]))
-    itself = asked = False
-    for way, across in (("rows", "column"), ("columns", "row")):
+    itself, enough = False, [math.inf, math.inf]
+    for index, (way, across) in enumerate((("rows", "column"), ("columns", "row"))):
         if added := tracks.get(f"auto-{way}"):
             template = tracks.get(f"template-{way}", ["none"])
             bare = template in (["none"], ["initial"])
             fixed = [] if bare else template
-            small = _squeezes(" ".join([*fixed, *added]), pixels=pixels)
+            if not _squeezes(" ".join([*fixed, *added]), pixels=pixels):
+                continue
             # Only then is it sure which tracks there are.
             sure = "template-areas" not in tracks and (
                 bare or (len(template) == 1 and _PLAIN_TRACKS.fullmatch(template[0]))
             )
             if sure and re.fullmatch(rf"(?:dense )?{across}(?: dense)?", flow):
-                asked |= small
+                enough[index] = 1 if bare else len(template[0].split())
                 firsts = (sizes.split(" ")[0] for sizes in added)
                 itself |= bare and any(_squeezes(size, pixels=pixels) for size in firsts)
             else:
-                itself |= small
-    return itself, asked
+                itself = True
+    return itself, (enough[0], enough[1])
 
 
 def _escaped(found: re.Match[str]) -> str:
@@ -1149,28 +1163,37 @@ def _spills(name: str, value: str) -> bool:
 
 
 _LINE = re.compile("[+]?0*[1-9][0-9]{0,2}")  # Of a grid. A browser may limit larger ones.
+_ANY_LINE = re.compile("[-+]?0*[1-9][0-9]{0,2}")
+_SPAN = re.compile("span ([1-9][0-9]{0,2})|([1-9][0-9]{0,2}) span")
 _FREE_LINE = re.compile("|auto|initial|unset|span .*|.* span")
 
 
-def _cell(places: Mapping[str, set[str]]) -> str:
-    """The cell of a grid that it puts itself in, or "?" if that takes more to tell.
-
-    Without a row and a column of its own it gets a free place, and this is empty.
-    """
+def _lines(places: Mapping[str, set[str]]) -> dict[str, str] | None:
+    """The lines of a grid between which it puts itself, or None if that takes more to tell."""
     lines: dict[str, str] = {}
     for name, values in places.items():
         parts = re.split(" ?/ ?", " / ".join(values))
         if name == "grid-area":
             names = ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"]
             if len(parts) == 1 and not (_LINE.match(parts[0]) or _FREE_LINE.fullmatch(parts[0])):
-                return "?"  # One name stands for all four lines.
+                return None  # One name stands for all four lines.
         else:
             names = (
                 [name] if name.endswith(("-start", "-end")) else [f"{name}-start", f"{name}-end"]
             )
         if len(values) > 1 or "(" in "".join(values) or not lines.keys().isdisjoint(names):
-            return "?"
+            return None
         lines.update(zip(names, parts, strict=False))
+    return lines
+
+
+def _cell(lines: Mapping[str, str] | None) -> str:
+    """The cell of a grid between these lines, or "?" if that takes more to tell.
+
+    Without a row and a column of its own it gets a free place, and this is empty.
+    """
+    if lines is None:
+        return "?"
     cell = []
     for way in ("grid-row", "grid-column"):
         start, end = lines.get(f"{way}-start", ""), lines.get(f"{way}-end", "")
@@ -1179,6 +1202,27 @@ def _cell(places: Mapping[str, set[str]]) -> str:
         simple = _LINE.fullmatch(start) and end in ("", "auto")
         cell.append(str(int(start)) if simple else "?")
     return "?" if "?" in cell else "/".join(cell)
+
+
+def _reach(start: str, end: str) -> float:
+    """How many tracks a grid needs so that it adds none for what stands between these lines."""
+    end = "" if end == start else end
+    first, last = (int(line) if _ANY_LINE.fullmatch(line) else 0 for line in (start, end))
+    spans = [_SPAN.fullmatch(line) for line in (start, end)]
+    for line, number, span in zip((start, end), (first, last), spans, strict=True):
+        if not (number or span or line in ("", "auto", "initial", "unset")):
+            return math.inf
+    across = next((int(span[1] or span[2]) for span in spans if span), 1)
+    if first and last:
+        across = 1
+    needs: list[float] = [across]
+    if first:  # A negative number counts from the last line.
+        needs.append(first + across - 1 if first > 0 else -first - 1)
+        needs.append(math.inf if 0 < -first <= across else 0)
+    if last:
+        needs.append(last - 1 if last > 0 else -last + across - 1)
+        needs.append(math.inf if 0 < last <= across else 0)
+    return max(needs)
 
 
 def _pulls(name: str, value: str, unitless: bool) -> bool:
@@ -1509,9 +1553,10 @@ def _style(
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
         limits = limits or tiny or (name == "text-indent" and "-" in value)
-    itself, asked = _adds_small_tracks(tracks, pixels=unitless) if tracks else (False, False)
-    limits, tiny = limits or itself, tiny or itself
-    style.adds = ("clips" if clips else "grows") if asked else ""
+    if tracks:
+        itself, style.enough = _adds_small_tracks(tracks, pixels=unitless)
+        limits, tiny = limits or itself, tiny or itself
+    style.cuts = clips
     papers |= {None} if inside[1] else set()
     if tag == "mark" and not boxless:  # Browsers give it these colors.
         inks = inks or {_BLACK}
@@ -1520,8 +1565,18 @@ def _style(
     elif tag == "mark":
         inks = inks or {_BLACK}
     style.doubtful |= clipped[1]
-    style.cell = _cell(places) if places else ""
-    style.asks = any(value not in ("auto", "initial") for set_ in places.values() for value in set_)
+    if places:
+        lines = _lines(places)
+        style.cell = _cell(lines)
+        rows, columns = (
+            (
+                math.inf
+                if lines is None
+                else _reach(lines.get(f"{way}-start", ""), lines.get(f"{way}-end", ""))
+            )
+            for way in ("grid-row", "grid-column")
+        )
+        style.needs = rows, columns
     if flat and not (own_sizes.get("height") and own_sizes.get("width")):
         limits = tiny = True  # It may be so flat that the text does not fit.
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
@@ -1726,6 +1781,7 @@ class _FilingHTMLParser(HTMLParser):
         self._links: dict[str, _Rgb] = {"link": _LINK, "vlink": _VISITED}
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
+        self._grids_at: list[int] = []  # Those that may add a track that is too small.
         self._floats_at: list[int] = []
         self._inert_at: list[int] = []  # Those that show nothing at all.
         # What is left of the opacity and size, and of the font size, in each open element
@@ -1895,6 +1951,16 @@ class _FilingHTMLParser(HTMLParser):
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
                 self._close_from(self._innermost(name))
+        if tag in ("col", *_TABLE_PARTS):
+            # A browser puts anything else that is open there in front of the table.
+            holders = [self._innermost("table")]
+            if tag in ("tr", *_CELLS):
+                holders += map(self._innermost, _ROW_GROUPS)
+            if tag in _CELLS:
+                holders.append(self._innermost("tr"))
+            held = max(unseen, *map(self._innermost, ("caption", *_CELLS)))
+            if held < holders[0] and max(holders) + 1 < len(self._open):
+                self._close_from(max(holders) + 1, implied=True)
         # A void tag never closes, and </body> does not close what is still open.
         if tag in _VOID_TAGS:
             # It may cover text.
@@ -2017,12 +2083,8 @@ class _FilingHTMLParser(HTMLParser):
         unboxed = style.unboxed or (
             outside is not None and (outside.unboxed or outside.style.unseen)
         )
-        small = style.tiny or (style.asks and lays_at >= 0 and bool(self._open[lays_at].style.adds))
         if style.inks is not None or style.papers is not None or boxed_in:
-            colored = style
-            if small and not style.tiny and style.papers:  # The text goes on beyond the box.
-                colored = replace(style, papers=style.papers | {None})
-            self._set_colors(index, colored)
+            self._set_colors(index, style)
         self._open_at[tag].append(index)
         if tag in _BLOCKS:
             self._blocks_at.append(index)
@@ -2035,15 +2097,25 @@ class _FilingHTMLParser(HTMLParser):
         if style.size in ("zero", "own"):
             self._sized_at.append(index)
         # A box takes its size from the one inside it, or from the one around it.
-        for boxes in (self._clips_at, self._tiny_at, self._floats_at, self._inert_at):
+        for boxes in (
+            *(self._clips_at, self._tiny_at, self._grids_at),
+            *(self._floats_at, self._inert_at),
+        ):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
-        clipped = bool(self._clips_at)
-        boxed = (small and clipped) or (style.clips and (bool(self._tiny_at) or small))
+        boxed = bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
         if style.clips:
             self._clips_at.append(index)
-        if small:
+        if style.tiny:
             self._tiny_at.append(index)
+        if style.clips or (style.papers or {None}) != {None}:
+            for at in reversed(self._grids_at):
+                if self._open[at].holds_edge:
+                    break  # And so do those around it.
+                self._open[at].holds_edge = True
+                self._open[at].boxed |= self._open[at].squeezes
+        if min(style.enough) < math.inf:
+            self._grids_at.append(index)
         changed = self._set_change(index, style)
         strayed = self._changed[-1][-1] if style.strays and self._changed else 0
         if style.floats or strayed >= 20:  # Filers move notes and rules by less than a line.
@@ -2063,10 +2135,13 @@ class _FilingHTMLParser(HTMLParser):
             self._note_link(self._colors_here()[2])
         outer = self._open[index - 1].lays_at if index and style.contents else -1
         self._open[-1].lays_at = index if style.lays else outer
-        if style.asks and lays_at >= 0:
+        # The track that a grid adds for one element may be where another ends up.
+        if lays_at >= 0 and any(map(operator.gt, style.needs, self._open[lays_at].style.enough)):
             grid = self._open[lays_at]
-            if grid.style.adds == "clips" or (grid.style.adds and clipped):
-                grid.style.doubtful = True
+            grid.squeezes = True
+            grid.boxed |= (
+                grid.holds_edge or grid.style.cuts or min(self._clips_at, default=index) < lays_at
+            )
         if style.cell and lays_at >= 0:
             grid = self._open[lays_at]
             grid.cells = grid.cells or set()
@@ -2288,8 +2363,8 @@ class _FilingHTMLParser(HTMLParser):
                 element.start, element.changed = self._pos, not element.changed
         self._track_visibility()
 
-    def _close_from(self, index: int) -> None:
-        """Close this element and all inside it."""
+    def _close_from(self, index: int, *, implied: bool = False) -> None:
+        """Close this element and all inside it. Its own end tag did so, unless it is implied."""
         target = index
         while index and self._open[index - 1].tag in (_ENDED_FORM, ""):
             index -= 1
@@ -2306,6 +2381,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._sized_at,
                 self._clips_at,
                 self._tiny_at,
+                self._grids_at,
                 self._floats_at,
                 self._inert_at,
                 self._inline_at,
@@ -2319,7 +2395,7 @@ class _FilingHTMLParser(HTMLParser):
             self._block_ended |= element.tag in _ENDS_PARAGRAPH and not element.style.inline
             if element.tag in _MARKERS:
                 unclosed.clear()
-            elif element.tag in _FORMATTING_TAGS and len(self._open) > target:
+            elif element.tag in _FORMATTING_TAGS and len(self._open) > target - implied:
                 unclosed.append(element)
         while self._colors and self._colors[-1][0] >= index:
             self._colors.pop()
@@ -2567,6 +2643,7 @@ class _FilingHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
+        tag = self._usual(tag)
         if tag in _TEXT_TAGS and (self._in_drawing() or self._open_at["select"]):
             self._root.doubtful = True  # There a browser reads the tags in it.
         template = self._innermost("template")
@@ -2696,7 +2773,12 @@ class _FilingHTMLParser(HTMLParser):
         line, column = self.getpos()
         return self._lines[line - 1] + column
 
+    def _usual(self, tag: str) -> str:
+        """The name of this start tag, as HTML has another one for images."""
+        return "img" if tag == "image" and not self._in_drawing() else tag
+
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = self._usual(tag)
         if tag in ("template", *_TEXT_TAGS) and not self._in_ix_header and not self._in_drawing():
             self.handle_starttag(tag, attrs)  # An element holds only one <template> that shows.
             return
@@ -2806,6 +2888,7 @@ class _FilingHTMLParser(HTMLParser):
             if self._capture_kind is not None:
                 self._capture_parts.append(data)
             return
+        self._root.doubtful |= "\u202e" in data  # It turns around what follows.
         if self._table_stack and self._table_stack[-1].cell_parts is not None:
             cell_parts = self._table_stack[-1].cell_parts
             normalized = " ".join(data.split())
