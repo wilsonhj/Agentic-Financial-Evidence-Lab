@@ -354,6 +354,14 @@ _SIDEWAYS = {
     **dict.fromkeys(("margin-inline", "margin-inline-start", "-webkit-margin-start"), "start"),
     **dict.fromkeys(("inset-inline", "inset-inline-start"), "inset"),
 }
+# The same for those that move it up.
+_UPWARD = {
+    **{name: name for name in ("top", "bottom", "margin", "translate")},
+    **{"margin-top": "margin"},
+    **dict.fromkeys(("transform", "-webkit-transform"), "transform"),
+    **dict.fromkeys(("margin-block", "margin-block-start", "-webkit-margin-before"), "before"),
+    **dict.fromkeys(("inset-block", "inset-block-start"), "inset"),
+}
 _START = re.compile(r"(?:-webkit-)?(?:margin|padding)-(?:inline|start)")
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
 _TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
@@ -583,12 +591,14 @@ class _Style:
     """About how many pixels it moves its text to the left, as a negative number."""
     indent: float | None = None
     """The same for the first line, if it sets an indent."""
+    lifted: float = 0.0
+    """The same for a move up."""
 
     def changes(self) -> bool:
         """Whether it changes the size, the opacity or the place of its text."""
         return (
             self.shrink < 1
-            or self.moved < 0
+            or min(self.moved, self.lifted) < 0
             or ((self.size, self.indent, self.ink) != (None, None, None))
         )
 
@@ -867,6 +877,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     own_sizes: dict[str, bool] = {}
     shrinking: dict[str, float] = {}
     offsets: dict[str, float] = {}  # The least that each may be.
+    lifts: dict[str, float] = {}
     positions: set[str] = set()
     unsure = False  # Whether they may not count.
     for declaration in _DECLARATION.findall(css) if readable else ():
@@ -911,6 +922,18 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             style.doubtful |= left == "inherit" and edge != "text-indent"  # As above.
             offset = _offset(left, unitless and edge not in ("transform", "translate"))
             offsets[edge] = min(offsets.get(edge, math.inf), offset if edge != "right" else -offset)
+        if rise := _UPWARD.get(name, ""):
+            up = value.split(" ")[0]
+            style.doubtful |= up == "inherit"
+            if rise == "translate":
+                up = value.split(" ")[1] if " " in value else "0"
+            elif rise == "transform":
+                move = re.search(r"translate(?:y\(|(?:3d)?\([^(),]*,) ?([^(), ]*)", value)
+                up = move[1] if move else "0"
+            lift = _offset(up, unitless and rise not in ("transform", "translate"))
+            if rise in ("transform", "translate") and up.endswith("%"):
+                lift /= 50  # Of its own height, which is that of a line or more.
+            lifts[rise] = min(lifts.get(rise, 0), lift if rise != "bottom" else -lift)
         # These may replace the left margin or padding, and such a box may have none.
         unsure = unsure or _START.match(name) is not None
         unsure = unsure or (name == "display" and re.match("table-|contents", value) is not None)
@@ -953,9 +976,12 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         resets = untold or (name == "all" and value in ("initial", *_INHERITS))
         for changed in _VALID if resets else (name,):
             # Without a fallback, the variable leaves what is inherited.
-            new = value if not untold else "inherit" if changed == "visibility" else "?"
+            inherits = untold and "," not in value
+            new = (
+                value if not untold else "inherit" if inherits and changed == "visibility" else "?"
+            )
             if resets and changed == "font-size":
-                new = "own" if value == "initial" else "relative"
+                new = "own" if value == "initial" or (untold and not inherits) else "relative"
             if changed in _VALID and _VALID[changed].fullmatch(new):
                 if mark or not wins.get(changed, (False, ""))[0]:
                     wins[changed] = (bool(mark), new)
@@ -1031,6 +1057,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     moved = sum(offsets.values())
     style.moved = min(moved, 0)
     style.indent = None if indent is None else min(indent + max(moved, 0), 0)
+    if positions <= {"absolute", "fixed"}:  # Only a relative one moves up from its place.
+        lifts.pop("bottom", None)
+    style.lifted = sum(lifts.values())
     style.shrink = math.prod(shrinking.values(), start=min(max(seen, 0), 1))
     return style
 
@@ -1086,9 +1115,9 @@ class _FilingHTMLParser(HTMLParser):
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
         # What is left of the opacity and size, and of the font size, in each open element
-        # that changes them, how far the text and its first line are moved, and the opacity
-        # of the text color.
-        self._changed: list[tuple[int, float, float, float, float, float]] = []
+        # that changes them, how far the text and its first line are moved, the opacity of
+        # the text color, and how far the text is moved up.
+        self._changed: list[tuple[int, float, float, float, float, float, float]] = []
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
         self._form: int | None = None
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
@@ -1234,7 +1263,7 @@ class _FilingHTMLParser(HTMLParser):
                     self._root.doubtful |= style.clips or style.tiny
                     self._root.doubtful |= min(style.shrink, style.ink or 1) < 1
                     self._root.doubtful |= style.font < (1 if style.size == "relative" else 0.5)
-                    self._root.doubtful |= style.moved + (style.indent or 0) < 0
+                    self._root.doubtful |= style.moved + style.lifted + (style.indent or 0) < 0
                     # Filers often set the colors that a browser starts with. They change
                     # nothing unless an earlier tag set others.
                     self._root.doubtful |= any(map(attrs.get, self._links)) or (
@@ -1322,19 +1351,22 @@ class _FilingHTMLParser(HTMLParser):
         """
         if not style.changes():
             return False
-        around = self._changed[-1][1:] if self._changed else (1.0, 1.0, 0.0, 0.0, 1.0)
-        left, font, moved, indent, ink = around
+        around = self._changed[-1][1:] if self._changed else (1.0, 1.0, 0.0, 0.0, 1.0, 0.0)
+        left, font, moved, indent, ink, lifted = around
         left *= style.shrink
         if style.size is not None:
             font = font * style.font if style.size == "relative" else style.font
         moved += style.moved
+        lifted += style.lifted
         indent = indent if style.indent is None else style.indent
         if style.ink is not None:
             ink = min(ink, style.ink) if None in (style.inks or ()) else style.ink
-        self._changed.append((index, left, font, moved, indent, ink))
+        self._changed.append((index, left, font, moved, indent, ink, lifted))
         # Filers set tiny sizes of their own around text with another one.
         shrinks = min(style.shrink, ink) < 1 or (style.size == "relative" and style.font < 1)
-        return (shrinks and left * min(font, 1) * ink < 0.1) or moved + indent <= -100
+        faint = shrinks and left * min(font, 1) * ink < 0.1
+        # Filers lift page numbers by a few points.
+        return faint or moved + indent <= -100 or lifted <= -20
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))

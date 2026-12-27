@@ -589,6 +589,17 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("margin-left:200vmax", True),
         ("position:relative;left:0vw", False),
         ("position:absolute;top:-99em", True),
+        ("position:absolute;top:-99px", True),
+        ("position:relative;top:-15pt", True),
+        ("position:relative;top:-4.69pt;margin-top:-3pt", False),
+        ("position:relative;top:-12px;margin-top:-12px", True),
+        ("top:-12px;transform:translate(0,-12px)", True),
+        ("margin:-12px 0 0 0;translate:0 -12px", True),
+        ("margin-block-start:-12px;transform:translateY(-12px)", True),
+        ("position:relative;bottom:30px", True),
+        ("position:absolute;bottom:30px", False),
+        ("position:absolute;top:50%;transform:translate(0,-50%)", False),
+        ("position:absolute;top:inherit", True),
         ("margin:-99in 0 0", True),
         ("text-indent:-99em", True),
         ("letter-spacing:-9em", True),
@@ -1248,6 +1259,10 @@ def test_a_body_in_a_template_does_not_hide_the_filing() -> None:
 
 
 def test_a_reset_with_a_variable_may_show_a_hidden_paragraph() -> None:
+    for hiding in ("visibility:hidden", "font-size:0"):
+        for reset in ("var(--reset,initial)", "var(--reset, unset)"):
+            texts = f'<p style="all:{reset}">Up</p><div style="all:{reset}">Draft</div>'
+            assert _texts(_parse(f'<div style="{hiding}">{texts}</div>')) == ["Up"]
     for hiding in ("display:none", "visibility:hidden", "opacity:0", "font-size:0"):
         style = f'style="{hiding};all:var(--reset, initial)"'
         assert _texts(_parse(f"<p {style}>Up</p><div {style}>Draft</div>")) == ["Up"]
@@ -1434,6 +1449,12 @@ def test_nested_elements_add_up_their_moves() -> None:
     ]
     indent = '<div style="text-indent:-90px">Up<div style="margin-left:-90px">Draft</div></div>'
     assert _texts(_parse(indent)) == ["Up"]
+
+
+def test_nested_elements_add_up_their_moves_up() -> None:
+    up = '<div style="position:relative;top:-9px">'
+    assert _texts(_parse(f"{up}One{up}Two{up}Draft</div></div></div>")) == ["One", "Two"]
+    assert _texts(_parse(f"{up}One</div>" * 5)) == ["One"] * 5
 
 
 def test_a_body_that_fades_or_shrinks_the_page_hides_what_it_holds() -> None:
