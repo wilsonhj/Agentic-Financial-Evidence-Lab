@@ -1419,6 +1419,24 @@ def test_an_old_doctype_is_none(doctype: str, texts: list[str]) -> None:
     assert _texts(parse_filing(f"<!DOCTYPE {doctype}>{html}".encode())) == texts
 
 
+@pytest.mark.parametrize(
+    ("before", "texts"),
+    [
+        *((" \n<!-- x -->", []), ("\ufeff", []), ("<?xml version='1.0'?>", []), ("&#32;", [])),
+        *(("Exhibit 99.1 ", ["Cash"]), ("&nbsp;", ["Cash"]), ("</p>", ["Cash"])),
+        *(("<p></p>", ["Cash"]), ("<meta>", ["Cash"])),
+        *(('<!DOCTYPE html PUBLIC "HTML">', ["Cash"]), ("<!DOCTYPE html>", [])),
+    ],
+)
+def test_only_a_doctype_at_the_start_counts(before: str, texts: list[str]) -> None:
+    html = '<div style="font-size:0"><table><tr><td>Cash</td></tr></table></div>'
+    found = _texts(parse_filing(f"{before}<!DOCTYPE html>{html}".encode()))
+    assert [text for text in found if text != "Exhibit 99.1"] == texts
+    if texts == []:  # Nor does a later one.
+        old = '<!DOCTYPE html PUBLIC "HTML">'
+        assert _texts(parse_filing(f"{before}<!DOCTYPE html>{old}{html}".encode())) == []
+
+
 def test_a_size_without_a_unit_is_in_pixels_where_there_is_no_doctype() -> None:
     def texts(style: str, doctype: str = "") -> list[str]:
         html = f'{doctype}<div style="{style}">Text.</div><p>Seen.</p>'
@@ -2362,11 +2380,25 @@ def test_the_words_of_a_display_may_stand_in_any_order(display: str) -> None:
 
 
 def test_a_word_next_to_a_variable_in_a_reset_may_count() -> None:
-    page = '<div style="font-size:0;visibility:hidden">x<p style="all:{}">Cash</p></div><p>Up</p>'
-    for value in ("var(--x) initial", "initial var(--x)", "var(--x, initial)"):
-        assert _texts(_parse(page.format(value))) == ["Cash", "Up"], value
-    # A variable cannot hold such a word.
-    assert _texts(_parse(page.format("var(--x)"))) == ["Up"]
+    page = (
+        '{}<div style="{};font-size:0;visibility:hidden">x<p style="all:{}">Cash</p></div><p>Up</p>'
+    )
+    for sheet, around, value in (
+        *(("", "--x:", "var(--x) initial"), ("", "--x:", "initial var(--x)")),
+        *(("", "--X :", "var(--X) initial"), ("", "--\\78 :", "var(--x) initial")),
+        *(("", "", "var(--x, initial)"), ("", "", "var(--x) initial;--x:")),
+        ("<style>:root { --x: }</style>", "", "var(--x) initial"),
+    ):
+        assert _texts(_parse(page.format(sheet, around, value))) == ["Cash", "Up"], (around, value)
+        # It may not count either, so that nothing new is cited for it.
+        new = page.replace("<p", "<div").replace("</p", "</div").format(sheet, around, value)
+        assert "Cash" not in _texts(_parse(new)), (around, value)
+    # Nothing sets the variable, or it is alone: it cannot hold such a word.
+    for around, value in (
+        *(("", "var(--x) initial"), ("--y:", "initial var(--x)"), ("--x:", "var(--x)")),
+        *(("--x:", "var(--x) var(--y) initial"), ("color:var(--x)", "var(--x) initial")),
+    ):
+        assert _texts(_parse(page.format("", around, value))) == ["Up"], (around, value)
 
 
 def test_a_later_value_settles_one_that_is_too_long() -> None:
@@ -3121,12 +3153,16 @@ def test_a_line_height_size_restores_text_but_is_doubtful() -> None:
         "Revenue grew in every région this year.<br><br>" * 400,
         "Revenue grew in every région this year. " * 400,
         "é" * 9000,
+        "Costs " + '<div style="display:inline">$12345</div>' * 2000,
     ],
 )
 def test_a_long_block_is_split_into_passages_that_can_be_embedded(block: str) -> None:
     parsed = _parse(f"<div>{block}</div>")
     texts = _texts(parsed)
     assert len(texts) > 1 and all(0 < len(text.encode()) <= 8192 for text in texts)
+    if "$" in block:
+        assert " ".join(texts).split() == ["Costs", *["$12345"] * 2000]
+        return
     assert "".join("".join(texts).split()) == "".join(block.replace("<br>", "").split())
     if " " in block:  # Only between words.
         assert " ".join(texts).split() == block.replace("<br>", " ").split()

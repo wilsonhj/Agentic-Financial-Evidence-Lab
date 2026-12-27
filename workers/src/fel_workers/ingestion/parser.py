@@ -566,6 +566,8 @@ _FONT_LOOK = re.compile(
 _UNTOLD = re.compile(r"(?<![a-z-])(?:var|env|attr)\(")
 _HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
 _VARIABLE = re.compile(rf"(?<![a-z-])(?:var|env|attr){_HELD}")
+_TAKES_VARIABLE = re.compile(r"(?<![a-z-])var\( ?(--[^ (),]*+)")
+_SETS_VARIABLE = re.compile(r"(?<![^\s;{}])(--[^\s:;(){},]*+)\s*+:")
 _COLOR_FUNCTION = re.compile(
     rf"(?<![a-z-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark){_HELD}"
 )
@@ -1554,12 +1556,18 @@ def _unsettle(wins: dict[str, tuple[bool, str]], name: str, important: bool) -> 
 
 
 def _style(
-    tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False, boxless: bool = False
+    tag: str,
+    attrs: Mapping[str, str | None],
+    variables: set[str],
+    *,
+    unitless: bool = False,
+    boxless: bool = False,
 ) -> _Style:
     """Judge an element by its tag, its attributes and its own CSS.
 
     Without a doctype, a browser takes a size without a unit for pixels. An element
-    without a box ignores what its style says about one.
+    without a box ignores what its style says about one. The variables are all those that
+    may be set so far, with "?" for any. This adds its own.
     """
     style = _Style(unseen=tag in _UNSEEN_TAGS | _REPLACED_TAGS)
     # A style may show these all the same.
@@ -1567,6 +1575,7 @@ def _style(
     style.doubtful = tag in _SELDOM_SEEN_TAGS or hidden or "popover" in attrs
     style.doubtful |= (attrs.get("dir") or "").lower() == "rtl"  # Numbers may change places.
     css = _plain_css(attrs.get("style") or "")
+    variables.update(_SETS_VARIABLE.findall(css), "?" if "\\" in css else "")
     declarations, left_open, odd = _declarations(css)
     if boxless:
         declarations = [text for text in declarations if not _OF_A_BOX.match(text)]
@@ -1823,11 +1832,16 @@ def _style(
             value += "px"
         # A variable may stand for any of these values.
         untold = name == "all" and _UNTOLD.search(value) is not None
+        taken = _TAKES_VARIABLE.findall(value) if untold else []
         resets = untold or (name == "all" and value in ("initial", *_INHERITS))
         for changed in _VALID if resets else (name,):
             # Without a fallback, a variable alone leaves what is inherited: it cannot hold one
-            # of the words for this. It can be empty, so that a word next to it counts.
-            inherits = untold and "," not in value and _VARIABLE.fullmatch(value) is not None
+            # of the words for this. It can be empty, so that a word next to it counts, unless
+            # nothing sets it.
+            inherits = (untold and "," not in value) and (
+                _VARIABLE.fullmatch(value) is not None
+                or ("?" not in variables and not variables.issuperset(taken))
+            )
             new = (
                 value if not untold else "inherit" if inherits and changed == "visibility" else "?"
             )
@@ -2030,7 +2044,7 @@ def _style(
     )
     style.contents = display == "contents"
     if style.contents and not boxless:
-        return _style(tag, attrs, unitless=unitless, boxless=True)
+        return _style(tag, attrs, variables, unitless=unitless, boxless=True)
     unseen = style.unseen and tag not in _MUTE_TAGS and display == ""  # As browsers have it.
     style.unboxed = dropped or unseen or (by_attribute and not until)
     style.alone = display in ("", "block") and tag in _BLOCKS and tag not in ("applet", "object")
@@ -2212,7 +2226,9 @@ class _FilingHTMLParser(HTMLParser):
         self._text_end = -1  # Where a browser ends the tag that makes tags mere text.
         self._sheet: list[str] = []  # The latest, which may be in a <template>.
         self._shown: set[str] = set()
+        self._variables: set[str] = set()
         self._doctype = False
+        self._starts = True  # Nothing but comments and white space before here.
         self._doubtful_ranges: list[tuple[int, int]] = []
         self._may_be_frameset = True  # Nothing before here rules it out.
         self._in_body = False
@@ -2361,7 +2377,7 @@ class _FilingHTMLParser(HTMLParser):
                 self.tables.append(self._table_stack.pop())
         table = max(unseen, self._innermost("table"))
         if in_table and tag in ("col", "colgroup"):
-            if _style(tag, attrs, unitless=not self._doctype).folds:
+            if _style(tag, attrs, self._variables, unitless=not self._doctype).folds:
                 # Which cells it hides is not worked out, so that the whole table is left out.
                 style = self._open[table].style
                 style.left_out, style.hidden_by = True, style.hidden_by or "style"
@@ -2384,7 +2400,7 @@ class _FilingHTMLParser(HTMLParser):
             # It may cover text.
             shown = tag != "input" or (attrs.get("type") or "").lower() != "hidden"
             if tag == "embed" or (tag in ("hr", "img", "input") and shown and "style" in attrs):
-                style = _style(tag, attrs, unitless=not self._doctype)
+                style = _style(tag, attrs, self._variables, unitless=not self._doctype)
                 self._push(tag, style, frozenset(attrs.items()))
                 self._close_from(len(self._open) - 1)
         else:
@@ -2393,7 +2409,7 @@ class _FilingHTMLParser(HTMLParser):
                 # Such a tag adds only the attributes that no earlier one has set.
                 attrs = {k: v for k, v in attrs.items() if k not in self._root_attrs[tag]}
                 self._root_attrs[tag].update(attrs)
-            style = _style(tag, attrs, unitless=not self._doctype)
+            style = _style(tag, attrs, self._variables, unitless=not self._doctype)
             if tag == "body":
                 # Even in a line it colors the whole page, unless <html> has a color.
                 html = self._innermost("html")
@@ -3175,6 +3191,7 @@ class _FilingHTMLParser(HTMLParser):
     # -- HTMLParser hooks --------------------------------------------------------
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._starts = False
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
         tag = self._usual(tag)
         if tag in _TEXT_TAGS and (self._in_drawing() or self._open_at["select"]):
@@ -3291,7 +3308,7 @@ class _FilingHTMLParser(HTMLParser):
     def handle_decl(self, decl: str) -> None:
         """Browsers read a page with an old doctype, or with none, by other rules."""
         found = _DOCTYPE.fullmatch(decl.lower())
-        if found and not self._open:
+        if found and self._starts:
             public, system = (found[1] or "")[1:-1], found[2]
             old = (system or "")[1:-1] == _QUIRKS_SYSTEM or _QUIRKS.match(public)
             old = old or (
@@ -3300,10 +3317,13 @@ class _FilingHTMLParser(HTMLParser):
                     ("-//w3c//dtd html 4.01 transitional//", "-//w3c//dtd html 4.01 frameset//")
                 )
             )
-            self._doctype = self._doctype or not old
+            self._doctype = not old
+        self._starts = False
 
     def feed(self, data: str) -> None:
         self._source = data  # It comes in one piece.
+        if re.search(r"<(?:style|link)\b", data, re.IGNORECASE):
+            self._variables.add("?")
         super().feed(data)
 
     def _offset(self) -> int:
@@ -3331,6 +3351,7 @@ class _FilingHTMLParser(HTMLParser):
             self._reopened = ""
 
     def handle_endtag(self, tag: str) -> None:
+        self._starts = False
         if tag in ("body", "br", "html") and not self._reads_tags_as_text():
             self._end_head()
             self._in_body |= self._innermost("template") < 0
@@ -3431,6 +3452,8 @@ class _FilingHTMLParser(HTMLParser):
             block.boxed = True
 
     def handle_data(self, data: str) -> None:
+        # A browser takes a byte order mark off.
+        self._starts &= not data.strip(" \t\r\n\f\ufeff")
         if data.strip(" \t\r\n\f\0"):  # A browser takes a non-breaking space for text.
             self._end_head()
             # The rules of HTML take a <title> for part of the head, but not one in a drawing.
@@ -3660,7 +3683,7 @@ def _split_long(text: str, start: int, end: int) -> list[tuple[int, int]]:
         if cut >= end:
             return [*pieces, (start, end)]
         if not text[cut].isspace():
-            space = text.rfind(" ", start, cut)
+            space = max(text.rfind(" ", start, cut), text.rfind("\n", start, cut))
             cut = space if space > start else cut
         pieces.append((start, cut))
         start = cut
