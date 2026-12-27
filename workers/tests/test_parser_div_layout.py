@@ -506,9 +506,15 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("transform:scale(1%)", True),
         ("contain:strict", True),
         ("content:url(a.png)", True),
+        ("mix-blend-mode:screen", True),
+        ("mix-blend-mode:normal", False),
         ("border-top:9999px solid white", True),
         ("border-left:99in solid white", True),
         ("border:1px solid #000000", False),
+        ("border:1px solid rgb(0,0,0)", False),
+        ("border-top:solid rgb(0,0,0)9999px", True),
+        ("border-top:max(9999px,1px) solid", True),
+        ("border-top-width:var(--x)", True),
         ("offset-path:path('M-9999 0L0 0')", True),
         ("offset-path:none", False),
         ("zoom:1E-2", True),
@@ -891,6 +897,14 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
         ("<div><form></div></form><form hidden>Draft</form><div>Up</div>", ["Up"]),
         ("<template><form></template><form hidden>Draft</form><div>Up</div>", ["Up"]),
         ("<noscript><p hidden>Draft</p></noscript><p>Up</p>", ["Up"]),
+        (
+            '<div style="font-size:0"><form><b style="font-size:9pt">Up</form></b>999</div>',
+            ["Up"],
+        ),
+        (
+            "<form hidden><table><tr><td></form></td></tr></table></form>Draft</div>",
+            [],
+        ),
         # No tag in a button ends a paragraph around it, and no button holds another.
         ("<p hidden>Draft<button><div>999</div></button></p><div>Up</div>", ["Up"]),
         ("<div><button hidden>Draft<button>Up</button></div>", ["Up"]),
@@ -905,8 +919,16 @@ def test_tags_end_and_open_elements_as_in_a_browser(html: str, texts: list[str])
     assert _texts(_parse(html)) == texts
 
 
-@pytest.mark.parametrize("tag", ["math", "svg"])
-def test_no_new_passage_comes_from_a_filing_with_a_formula_or_drawing(tag: str) -> None:
+def test_a_table_directly_inside_a_hidden_one_ends_it() -> None:
+    cash = "<table><tr><td>Cash 12</td></tr></table>"
+    parsed = _parse(f"<table hidden><tr><td>Draft</td></tr>{cash}<p>Later.</p>")
+    assert _texts(parsed) == ["Cash 12", "Later."]
+    within = _parse(f"<table hidden><tr><td>Draft{cash}</td></tr></table><p>Later.</p>")
+    assert _texts(within) == ["Later."]
+
+
+@pytest.mark.parametrize("tag", ["math", "select", "svg"])
+def test_no_new_passage_comes_from_a_filing_with_a_formula_drawing_or_list(tag: str) -> None:
     # A browser shows only some of the text in one, and other tags end it.
     parsed = _parse(f"<div>Revenue was <{tag}>999</{tag}> 10.</div><p>Up</p>")
     assert _texts(parsed) == ["Up"]

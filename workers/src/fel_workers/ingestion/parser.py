@@ -172,6 +172,8 @@ _MAY_HIDE = {
                 "inset-inline",
                 "offset",
                 "offset-path",
+                "mix-blend-mode",
+                "background-blend-mode",
                 "-webkit-mask",
                 "-webkit-mask-image",
                 "-webkit-filter",
@@ -220,7 +222,10 @@ _MAY_HIDE = {
             )
             for part in ("", "-width")
         ),
-        re.compile(r"(?:.* )?\+?(?:0*[1-9][0-9]{3}|[0-9.]++e[-+0-9]).*"),
+        re.compile(
+            r"(?:.*[ )])?\+?(?:0*[1-9][0-9]{3}|[0-9.]++e[-+0-9]).*"
+            r"|.*(?<![a-z-])(?!(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color)\()[a-z-]++\(.*"
+        ),
     ),
     "line-height": re.compile(rf".*(?:\(|{_FAR}).*|[0-9]{{3,}}(?:\.[0-9]*)?"),
     # A tenth to a hundred times. Browsers take zero for one, and filers fit a page to the window.
@@ -883,7 +888,7 @@ class _FilingHTMLParser(HTMLParser):
             return  # A browser ignores it.
         self._in_form |= tag == "form" and template < 0
         # Other rules tell what these show and what ends them. No filing seen has one.
-        self._root.doubtful |= tag in ("math", "svg")
+        self._root.doubtful |= tag in ("math", "select", "svg")
         # By the older rules, a table stays inside the paragraph.
         ends_paragraph = tag in _ENDS_PARAGRAPH and (tag != "table" or self._doctype)
         if ends_paragraph and self._innermost("p") > unseen:
@@ -896,6 +901,10 @@ class _FilingHTMLParser(HTMLParser):
             self._close_from(len(self._open) - 1)
         if tag == "body" and self._open and self._open[-1].tag == "head":
             self._close_from(len(self._open) - 1)
+        if tag == "table" and self._innermost("table") > max(
+            unseen, *map(self._innermost, ("caption", *_CELLS))
+        ):
+            self._close_from(self._innermost("table"))  # Only a cell or caption holds another.
         table = max(unseen, self._innermost("table"))
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
@@ -995,6 +1004,8 @@ class _FilingHTMLParser(HTMLParser):
             if ended is not None:
                 return
         if tag == "form" and self._innermost("template") < 0:
+            if not self._in_form:
+                return  # An earlier end tag counted, even if it could not end the form.
             self._in_form = False
         if index < 0:
             return
@@ -1065,6 +1076,7 @@ class _FilingHTMLParser(HTMLParser):
 
     def _close_from(self, index: int) -> None:
         """Close this element and all inside it."""
+        target = index
         while index and self._open[index - 1].tag == _ENDED_FORM:
             index -= 1
         unclosed: list[_OpenElement] = []
@@ -1083,7 +1095,7 @@ class _FilingHTMLParser(HTMLParser):
             self._record_hidden(element)
             if element.tag in _MARKERS:
                 unclosed.clear()
-            elif element.tag in _FORMATTING_TAGS and len(self._open) > index:
+            elif element.tag in _FORMATTING_TAGS and len(self._open) > target:
                 unclosed.append(element)
         while self._colors and self._colors[-1][0] >= index:
             self._colors.pop()
