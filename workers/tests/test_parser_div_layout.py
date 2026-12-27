@@ -1120,6 +1120,10 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
     for around, style in (
         *((column, "align-self:flex-end"), ("", "float:right"), placed),
         ("display:grid;grid-template-columns:0", "justify-self:end"),
+        *(
+            (f"display:grid;grid-template-columns:0;justify-items:start;place-items:{items}", "")
+            for items in ("start legacy right", "start right legacy", "start end")
+        ),
     ):
         assert _texts(_parse(box.format(f"{around};width:0", style))) == [], style
         # In a box that is only short, it stays on the page.
@@ -1147,6 +1151,8 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
         *((f"{column};width:0;align-items:end", "left"), ("width:0", "space-between")),
         (f"{row};width:0;justify-content:end", "baseline"),
         (f"{row};width:0;place-content:end", "start auto"),
+        (f"{row};height:0;align-items:start;place-items:end legacy right", "left"),
+        (f"{row};height:0;align-items:start;place-items:end right legacy", "left"),
     ):
         prop = around.split(";")[-1].split(":")[0]
         texts = _texts(_parse(box.format(f"{around};{prop}:{ignored}", "")))
@@ -2348,6 +2354,14 @@ def test_nested_elements_multiply_what_they_shrink() -> None:
         assert _texts(_parse(around.format("Draft"))) == ["Once", "Again"]
         ended = f'<div style="{style}">Once</div><div style="opacity:0.3">Up</div>'
         assert _texts(_parse(ended)) == ["Once", "Up"]
+    # A perspective makes what lies deep small.
+    for deep in ("transform:translate3d(0,0,-99px)", "translate:0 0 -99px"):
+        for style, texts in (
+            *(("perspective:1px", ["Up"]), ("-webkit-perspective:1px", ["Up"])),
+            ("perspective:none", ["Draft", "Up"]),
+        ):
+            html = f'<div style="{style}"><div style="{deep}">Draft</div></div><div>Up</div>'
+            assert _texts(_parse(html)) == texts, (style, deep)
 
 
 @pytest.mark.parametrize(

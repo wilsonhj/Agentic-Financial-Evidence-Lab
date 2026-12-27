@@ -229,6 +229,8 @@ _MAY_HIDE = {
                 "offset",
                 "offset-path",
                 "mix-blend-mode",
+                "perspective",  # It makes what lies deep small.
+                "-webkit-perspective",
                 "-webkit-text-stroke",
                 "-webkit-text-stroke-color",
                 "-webkit-text-stroke-width",
@@ -502,7 +504,10 @@ _PUSHES = re.compile(
     r"(?:(?:flex-|self-)?end|(?:anchor-)?center|right|last)(?![\w-])|\("
 )
 # One alignment, those that a browser takes for each property, and all that it knows.
-_ALIGNMENT = re.compile(r"(?:(?:un)?safe |first |last )?[^ ]+")
+_ALIGNMENT = re.compile(
+    r"legacy (?:left|right|center)|(?:left|right|center) legacy"
+    r"|(?:(?:un)?safe |first |last )?[^ ]+"
+)
 _EDGES = r"(?:(?:un)?safe )?(?:(?:flex-)?(?:start|end)|center"
 _SPREADS = r"normal|stretch|space-(?:between|around|evenly)"
 _BASELINE = r"(?:first |last )?baseline"
@@ -1320,11 +1325,13 @@ class _Move:
     least: float = 0.0  # What an important one asks for that a browser may ignore.
 
     def take(self, far: float | None, important: bool, sure: bool) -> None:
+        if self.important and not important:
+            return  # Another one counts, whatever this one is.
         if not sure:
             # It may count or not, so that it neither ends an earlier move nor keeps one out.
             self.far = max(far or 0, self.far or 0)
             self.least = max(self.least, far or 0) if important else self.least
-        elif important or not self.important:
+        else:
             self.far, self.important = far, important
 
     def total(self) -> float | None:
@@ -1623,7 +1630,9 @@ def _style(
                 beside[side].take(far, bool(mark), "(" not in value)
         for side in _ALOFT.get(name, ()):
             for far in _aside("left", value, unitless).values():
-                if "(" not in value and (mark or not rises[side].important):
+                if rises[side].important and not mark:
+                    continue
+                if "(" not in value:
                     shares[side] = value.endswith("%")
                 down = _offset(value, unitless) * (1 if side == "top" else -1)
                 told = far is not None and far < 1e6
