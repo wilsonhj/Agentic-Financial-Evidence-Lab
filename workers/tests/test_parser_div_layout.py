@@ -365,6 +365,27 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
     ):
         texts = _texts(_parse(f"<div>Income was {start}21{end} million.</div><p>Seen.</p>"))
         assert not any("21" in text for text in texts) and texts[-1] == "Seen."
+    # Two figures in lines of their own change places if they move up and down.
+    rows = '<div>Revenue: <i style="{}">10</i><br>Costs: <i style="{}">20</i></div>'
+    near, block = "position:relative;", "display:inline-block;"
+    for down, up in (
+        *((f"{near}top:18px", f"{near}top:-18px"), (f"{near}bottom:-1em", f"{near}bottom:1em")),
+        (f"{near}inset-block-start:18px", f"{near}top:-18px;top:-18x"),
+        (f"{block}transform:translateY(18px)", f"{block}transform:translate(0,-18px)"),
+        (f"{block}translate:0 18px", f"{block}translate:0 -100%"),
+    ):
+        texts = " ".join(_texts(_parse(rows.format(down, up))))
+        assert "10" not in texts and "20" not in texts and "Costs:" in texts, (down, up)
+    for style in (
+        *("top:18px", "position:static;top:18px", "transform:translateY(18px)"),
+        *(f"{near}top:4px", f"{near}top:0;bottom:18px", f"{near}top:18px;inset:auto"),
+        *(f"{near}top:18px;top:0", f"{block}translate:0 18px;translate:none"),
+    ):
+        assert _texts(_parse(rows.format(style, ""))) == ["Revenue: 10 Costs: 20"], style
+    mark = f'<b style="{near}top:-3.5pt"><a style="{near}top:-3.5pt">(1)</a></b>'
+    assert _texts(_parse(f"<div>Costs{mark} grew.</div>")) == ["Costs (1) grew."]
+    steps = f'<b style="{near}top:3px">' * 4 + "10" + "</b>" * 4
+    assert _texts(_parse(f"<div>Costs: {steps}</div>")) == ["Costs:"]
     # In text that runs up or down, other moves count.
     moved = "position:relative;inset-inline-start:0;right:40px"
     for turned in (
@@ -1050,6 +1071,20 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("text-shadow:none", False),
         ("text-shadow:1px 1px 2px rgba(0,0,0,.5)", False),
         ("--mode:none;position:var(--mode)", False),
+        # The text goes out of the box, over the left edge of the page.
+        *(
+            (f"width:0;display:{pushed}", True)
+            for pushed in (
+                *("flex;justify-content:flex-end", "flex;justify-content:unsafe center"),
+                *("flex;justify-content:var(--j)", "grid;justify-content:end"),
+                *("grid;place-content:safe end right", "-webkit-box;-webkit-box-pack:end"),
+                "flex;flex-direction:column;align-items:flex-end",
+            )
+        ),
+        ("display:flex;justify-content:flex-end", False),
+        ("display:flex;justify-content:safe center;width:0", False),
+        ("display:flex;justify-content:flex-start;width:0", False),
+        ("display:block;justify-content:end;width:0", False),
         ("color:(a;display:block;b)", True),
         ("font-family:'a;color:red", True),
         ("font-family:'a\\';display:none;x:b'", False),
@@ -1059,6 +1094,18 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
 def test_a_style_hides_when_it_does_or_may_hide(style: str, hidden: bool) -> None:
     html = f'<div style="{style}">Text.</div><p>Seen.</p>'
     assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
+
+
+def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
+    for around, style in (
+        ("display:flex;flex-direction:column", "align-self:flex-end"),
+        *(("", "float:right"), ("position:relative", "position:absolute;right:0")),
+    ):
+        html = f'<div style="{around};width:{{}}"><span style="{style}">Draft.</span></div>'
+        assert _texts(_parse(html.format("0"))) == [], style
+        assert _texts(_parse(html.format("90px"))) == ["Draft."], style
+    kept = '<div style="width:0"><span style="float:left">Draft.</span></div>'
+    assert _texts(_parse(kept)) == ["Draft."]
 
 
 @pytest.mark.parametrize(

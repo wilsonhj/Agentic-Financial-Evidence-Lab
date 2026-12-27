@@ -487,6 +487,19 @@ _UPWARD = {
     **dict.fromkeys(("margin-block", "margin-block-start", "-webkit-margin-before"), "before"),
     **dict.fromkeys(("inset-block", "inset-block-start"), "inset"),
 }
+# What moves a part of a line up or down, by the side that it is measured from.
+_ALOFT = {
+    **dict.fromkeys(("top", "inset-block-start"), ("top",)),
+    **dict.fromkeys(("bottom", "inset-block-end"), ("bottom",)),
+    **dict.fromkeys(("inset", "inset-block"), ("top", "bottom")),
+}
+# These may push text out of a box that is too small for it, to the left or up.
+_ALIGNS = re.compile(
+    r"(?:-webkit-)?(?:align|justify|place)-(?:content|items|self)|-webkit-box-(?:align|pack)"
+)
+_PUSHES = re.compile(
+    r"(?<![\w-])(?<!(?<!un)safe )(?:(?:flex-|self-)?end|center|right|last)(?![\w-])|\("
+)
 _ABSOLUTE_UNITS = {
     **{"px": 1, "pt": 96 / 72, "pc": 16, "in": 96},
     **{"cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6},
@@ -802,6 +815,11 @@ class _Style:
     """How many pixels it moves over what is beside it in a line."""
     beside_as_box: float = 0.0
     """The same as an item of a flex or a grid box."""
+    aloft: tuple[float, float] = (0.0, 0.0)
+    """How many pixels it moves up, and down, from its line."""
+    aloft_as_box: tuple[float, float] = (0.0, 0.0)
+    """The same as an item of a flex or a grid box."""
+    pushes: bool = False  # In a box too small for it, it goes out to the left or up.
 
     def changes(self) -> bool:
         """Whether it changes the size, the opacity or the place of its text."""
@@ -845,6 +863,8 @@ class _OpenElement:
         False  # It is an item of a flex or a grid box here, and hidden until it is found.
     )
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
+    # How many pixels it and those around it move up, and down.
+    aloft: tuple[float, float] = (0.0, 0.0)
     around: int = -1  # If it ended early, where to look for the element around it.
     cells: set[str] | None = None  # The places in it that are taken.
 
@@ -1262,6 +1282,19 @@ class _Move:
         return self.far if self.far is None and not self.least else max(self.far or 0, self.least)
 
 
+def _shifted(place: str, positions: set[str], first: _Move, last: _Move) -> float:
+    """How far offsets from two sides move an element with this position."""
+    near, far = first.total(), last.total()
+    if place == "relative":  # Then the first one goes first.
+        return near if near is not None else far or 0
+    # A position from a variable does not count, unless another may.
+    if place.endswith(("inherit", "sticky")) or (
+        place == "?" and not positions.isdisjoint(("relative", "sticky", "-webkit-sticky"))
+    ):
+        return max(near or 0, far or 0)
+    return 0
+
+
 def _spills(name: str, value: str) -> bool:
     """Whether a border image may reach out of its box by a line or more."""
     if _UNTOLD.search(value):
@@ -1474,6 +1507,9 @@ def _style(
     strays: dict[str, float] = {}
     # The same to one side, by what sets it.
     beside: defaultdict[str, _Move] = defaultdict(_Move)
+    rises: defaultdict[str, _Move] = defaultdict(_Move)  # The same up, and down.
+    sinks: defaultdict[str, _Move] = defaultdict(_Move)
+    pushes = pushed = False
     for declaration in declarations:
         if "\\" in declaration:
             before, _, after = declaration.partition(":")
@@ -1509,6 +1545,14 @@ def _style(
         if _BESIDE.fullmatch(name):
             for side, far in _aside(name, value, unitless).items():
                 beside[side].take(far, bool(mark), "(" not in value)
+        for side in _ALOFT.get(name, ()):
+            for far in _aside("left", value, unitless).values():
+                down = _offset(value, unitless) * (1 if side == "top" else -1)
+                told = far is not None and far < 1e6
+                for step, aloft in ((-down, rises), (down, sinks)):
+                    aloft[side].take(max(step, 0) if told else far, bool(mark), "(" not in value)
+        if _ALIGNS.fullmatch(name) and _PUSHES.search(value):
+            pushes, pushed = pushes or not name.endswith("self"), pushed or name.endswith("self")
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1537,6 +1581,10 @@ def _style(
             if rise in ("transform", "translate") and up.endswith("%"):
                 lift /= 50  # Of its own height, which is that of a line or more.
             lifts[rise] = min(lifts.get(rise, 0), lift if rise != "bottom" else -lift)
+            if rise in ("transform", "translate"):
+                valid = _SURE_MOVES[rise].fullmatch(value) is not None
+                rises[rise].take(max(-lift, 0), bool(mark), valid)
+                sinks[rise].take(max(lift, 0), bool(mark), valid)
         if name in ("right", "bottom", "inset-inline-end", "inset-block-end"):
             # From the far edge, so that the near one may be off the page.
             style.doubtful |= _offset(value, unitless) >= (1000 if value.endswith("%") else 500)
@@ -1814,6 +1862,7 @@ def _style(
     if re.fullmatch("[+]?0*1", won.get("-webkit-box-ordinal-group", "")):
         turned.remove("-webkit-box-ordinal-group")
     style.doubtful |= style.lays and not turned <= _OF_AN_ITEM
+    style.doubtful |= style.lays and style.tiny and pushes
     style.ordered = not turned.isdisjoint(_OF_AN_ITEM)
     style.folds = style.visibility == "collapse" and (
         display in ("", "?", "inherit", "revert", "revert-layer", "contents")
@@ -1880,16 +1929,17 @@ def _style(
     # The background of a word lies behind that word only.
     filled = (style.papers or {None}) != {None} and (box or widened or style.floats)
     style.paints = not style.contents and (filled or painted_over or casts)
-    # As above, a position from a variable does not count, unless another may.
-    from_left, from_right = (beside.pop(side, _Move()).total() for side in ("left", "right"))
-    if place == "relative":  # Then the left one goes first.
-        shifted = from_left if from_left is not None else from_right or 0
-    elif place.endswith(("inherit", "sticky")) or (
-        place == "?" and not positions.isdisjoint(("relative", "sticky", "-webkit-sticky"))
-    ):
-        shifted = max(from_left or 0, from_right or 0)
-    else:
-        shifted = 0
+    from_left, from_right = (beside.pop(side, _Move()) for side in ("left", "right"))
+    shifted = _shifted(place, positions, from_left, from_right)
+    style.pushes = pushed or side.startswith(("right", "inline-end", "?"))
+    if place in ("absolute", "fixed"):
+        style.pushes |= from_left.total() is None and from_right.total() is not None
+    risen, sunk = (_shifted(place, positions, way["top"], way["bottom"]) for way in (rises, sinks))
+    style.aloft_as_box = (
+        risen + sum(rises[name].total() or 0 for name in ("transform", "translate")),
+        sunk + sum(sinks[name].total() or 0 for name in ("transform", "translate")),
+    )
+    style.aloft = style.aloft_as_box if style.box else (risen, sunk)
     # A part of a line that is no box of its own ignores the others.
     moves = {"left": shifted, **{name: move.total() or 0 for name, move in beside.items()}}
     style.beside_as_box = max(moves.values())
@@ -2318,6 +2368,7 @@ class _FilingHTMLParser(HTMLParser):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
         boxed = crowded or bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
+        boxed |= style.pushes and bool(self._tiny_at)
         if style.clips:
             self._clips_at.append(index)
         if style.tiny:
@@ -2370,11 +2421,18 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
-        # A part of a line that moves aside may change places with another.
-        beside = style.beside_as_box if lays_at >= 0 else style.beside
-        self._open[-1].boxed |= (
-            beside > 5 and (tag not in _BLOCKS or style.inline) and not self._breaks(index)
-        )
+        # A part of a line that moves may change places with another.
+        beside, (up, down) = style.beside, style.aloft
+        if lays_at >= 0:
+            beside, (up, down) = style.beside_as_box, style.aloft_as_box
+        if (tag not in _BLOCKS or style.inline) and not self._breaks(index):
+            # Small moves add up.
+            if outside is not None:
+                up, down = up + outside.aloft[0], down + outside.aloft[1]
+            self._open[-1].aloft = up, down
+            # Two lines change places only if one of them goes down. Filers move footnote
+            # marks up, by some 6 pixels and again in a link.
+            self._open[-1].boxed |= beside > 5 or up >= 14 or down > 5
         # In a line, one with a place of its own may stand before what comes first.
         self._open[-1].boxed |= in_grid and style.placed and not parent.style.spreads
         # How a box that copies the one around it orders what it holds is not looked into.
