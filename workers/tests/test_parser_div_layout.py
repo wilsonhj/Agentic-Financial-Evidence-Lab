@@ -992,6 +992,16 @@ def test_a_table_directly_inside_another_leaves_no_table_open() -> None:
             "</div>",
             [],
         ),
+        (
+            '<div style="display:flex"><div style="flex:0 0 0px;overflow:hidden">Draft</div></div>',
+            [],
+        ),
+        ('<div style="flex:0 0 0;overflow:hidden">Draft</div>', []),
+        ('<div style="flex-basis:0;overflow:hidden">Draft</div>', []),
+        ('<div style="flex:1;overflow:hidden">Up</div>', ["Up"]),
+        ('<div style="flex:1 1 0px;overflow:hidden">Up</div>', ["Up"]),
+        ('<div style="flex-basis:0;flex-grow:1;overflow:hidden">Up</div>', ["Up"]),
+        ('<div style="flex:none;overflow:hidden">Up</div>', ["Up"]),
         # A box with a size of its own does not shrink around the one inside.
         (
             '<div style="overflow:hidden;height:11in;width:8in"><span style="width:1pt">Up</span>'
@@ -1022,11 +1032,32 @@ def test_a_reset_with_a_variable_keeps_a_size_of_zero_from_around_it() -> None:
         assert _texts(_parse(f'<div style="font-size:0">{draft}</div><p>Up</p>')) == ["Up"]
 
 
+@pytest.mark.parametrize(
+    ("html", "texts"),
+    [
+        ('<body link="#ffffff" vlink="#ffffff"><div><a href="x">Draft</a></div>', []),
+        ('<body link="white"><div><a href="x">Draft</a> <a name="x">Up</a></div>', ["Up"]),
+        ('<body link="white"><div><a href="x" style="color:black">Up</a></div>', ["Up"]),
+        ('<div style="color:white"><a href="x">Up</a></div>', ["Up"]),
+        (
+            '<div style="background-color:#0000ee;color:white"><a href="x">Draft</a> Up</div>',
+            ["Up"],
+        ),
+    ],
+)
+def test_a_link_has_a_color_of_its_own(html: str, texts: list[str]) -> None:
+    assert _texts(_parse(html)) == texts
+
+
 def test_a_late_body_with_the_usual_colors_hides_nothing() -> None:
     assert _texts(_parse('<div><body bgcolor="white" text="#000000">Up</div>')) == ["Up"]
 
 
 def test_a_late_body_that_may_hide_gives_no_new_passage() -> None:
+    dark = '<html style="background:black"><body text="white"><div><body bgcolor="white">'
+    assert _texts(_parse(f"{dark}Draft</div><p>Up</p>")) == ["Up"]
+    link = '<div><a href="x">Draft</a><body link="white"></div><p>Up</p>'
+    assert _texts(_parse(link)) == ["Up"]
     assert _texts(_parse('<div><body text="white">Draft</div><p>Up</p>')) == ["Up"]
     draft = '<div style="overflow:hidden;height:100%">Draft</div>'
     assert _texts(_parse(f'<div><body style="height:0">{draft}</div><p>Up</p>')) == ["Up"]

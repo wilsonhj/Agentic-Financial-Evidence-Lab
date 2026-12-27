@@ -327,6 +327,8 @@ _QUIRKS = re.compile(
 _Rgb = tuple[float, float, float]
 _BLACK: _Rgb = (0, 0, 0)
 _WHITE: _Rgb = (255, 255, 255)
+_LINK: _Rgb = (0, 0, 238)
+_VISITED: _Rgb = (85, 26, 139)
 _NAMES = """
 aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc
 bisque ffe4c4 black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a
@@ -671,6 +673,17 @@ def _is_tiny(size: str) -> bool:
     return "(" in size or (known is not None and float(known[1]) * _PIXELS.get(known[2], 0) < 3)
 
 
+def _flex(value: str) -> tuple[float, str]:
+    """How a flex shorthand lets a box grow, and the size that it starts from."""
+    words = value.split(" ")
+    numbers = [float(word) for word in words if (size := _SIZE.fullmatch(word)) and not size[2]]
+    sizes = [word for word in words if "(" in word or ((s := _SIZE.fullmatch(word)) and s[2])]
+    if not numbers and not sizes:
+        return 0, "auto"  # Or a keyword, which starts from the size of the text.
+    grow = numbers[0] if numbers else 1
+    return grow, sizes[0] if sizes else str(numbers[2]) if len(numbers) > 2 else "0px"
+
+
 def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
     """Judge an element by its tag, its attributes and its own CSS.
 
@@ -704,6 +717,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         wins["font-size"] = (False, "own")
     limits = tiny = clips = lined = shrinks = False
     struck = tag in ("del", "s", "strike")
+    grow, basis = 0.0, "auto"
     own_sizes: dict[str, bool] = {}
     for declaration in css.split(";") if readable else ():
         name, _, value = declaration.partition(":")
@@ -761,6 +775,12 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             if name in ("height", "width"):
                 own_sizes[name] = told and own_sizes.get(name, True)
             shrinks = shrinks or not (told or name in ("height", "width") or value == "none")
+        if name in ("flex", "-webkit-flex"):
+            grow, basis = _flex(value)
+        elif name in ("flex-basis", "-webkit-flex-basis"):
+            basis = value
+        elif name in ("flex-grow", "-webkit-flex-grow") and re.fullmatch(_NUMBER, value):
+            grow = float(value)
         if name.removeprefix("-webkit-").startswith("text-decoration"):
             struck = struck or re.search(r"line-through|\(|inherit|revert", value) is not None
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
@@ -770,6 +790,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
         # filings lay out every page in such a box, so the text in one is not doubtful.
         tiny = tiny or (name in _BOX and any(map(_is_tiny, re.split("[ /]+", value))))
         limits = limits or tiny or (name == "text-indent" and "-" in value)
+    if grow < 0.1 and _is_tiny(basis):
+        limits = tiny = True
     style.doubtful |= (clips and limits) or (struck and lined)
     # A box of its own height and width does not shrink around what it holds.
     style.clips = clips and (shrinks or not (own_sizes.get("height") and own_sizes.get("width")))
@@ -841,6 +863,9 @@ class _FilingHTMLParser(HTMLParser):
         # Those that set a color, with the text colors and backgrounds that apply in them,
         # and whether a reader could take one for the other.
         self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool]] = []
+        self._root_colored = False  # Whether <html> or <body> set an unusual color.
+        # The colors of links, which <body> may change.
+        self._links: dict[str, _Rgb] = {"link": _LINK, "vlink": _VISITED}
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
@@ -951,18 +976,28 @@ class _FilingHTMLParser(HTMLParser):
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS:
             style = _style(tag, attrs, unitless=not self._doctype)
+            if tag == "body":
+                self._links |= {
+                    name: _html_color(color) for name in self._links if (color := attrs.get(name))
+                }
+            elif tag == "a" and "href" in attrs and style.inks is None:
+                style.inks = frozenset(self._links.values())
             if tag in ("html", "body"):
                 self._root.left_out |= style.left_out
                 self._root.doubtful |= style.doubtful
+                self._root_colored |= not (
+                    (style.inks or set()) <= {_BLACK} and (style.papers or set()) <= {_WHITE}
+                )
                 # Sizes in units of the root are then zero too.
                 self._root.doubtful |= tag == "html" and style.size == "zero"
                 if len(self._open) > len(self._open_at["html"]) + len(self._open_at["body"]):
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
                     self._root.doubtful |= style.clips or style.tiny
-                    # Filers often set the colors that a browser starts with.
-                    self._root.doubtful |= not (
-                        (style.inks or set()) <= {_BLACK} and (style.papers or set()) <= {_WHITE}
+                    # Filers often set the colors that a browser starts with. They change
+                    # nothing unless an earlier tag set others.
+                    self._root.doubtful |= any(map(attrs.get, self._links)) or (
+                        bool(style.inks or style.papers) and self._root_colored
                     )
                     style = _Style()
             elif tag == "table" and style.size is None and not self._doctype:
