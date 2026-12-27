@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import tracemalloc
 import uuid
 from collections.abc import Iterator
 
@@ -1670,6 +1671,18 @@ def test_an_element_that_ends_at_once_looks_for_no_end_tag(monkeypatch: pytest.M
     drawing = f"<svg>{'<title/><script/>' * 50}</svg>"
     assert _texts(_parse(f"{drawing}<p>Up</p>")) == ["Up"]
     assert searches == []
+
+
+def test_an_element_after_a_list_marker_does_not_copy_the_long_text_before_it() -> None:
+    parser = parser_module._FilingHTMLParser()
+    parser.feed(f"<div>{'word ' * 400_000}</div>\u2022<b>")
+    tracemalloc.start()
+    try:
+        parser.feed('<b style="float:left"></b>' * 50)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000  # Of the two million characters.
 
 
 def test_a_link_does_not_add_the_style_sheet_before_it_again() -> None:

@@ -1945,7 +1945,9 @@ class _FilingHTMLParser(HTMLParser):
             return False
         # Filers set the marker of a list item next to its text this way.
         start = self._pos if self._run_start is None else self._run_start
-        near = "".join(self._parts[-4:])[start - self._pos :] if 0 < self._pos - start < 13 else ""
+        near = ""
+        if 0 < self._pos - start < 13:  # A part may be long, so take no more than its end.
+            near = "".join(part[-12:] for part in self._parts[-4:])[start - self._pos :]
         return _LIST_MARKER.fullmatch(near) is None
 
     def _end_run(self, end: int) -> None:
