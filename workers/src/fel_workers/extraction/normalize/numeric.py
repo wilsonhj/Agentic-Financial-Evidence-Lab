@@ -305,8 +305,11 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
             opens_range = joined or _TO_WORD_RE.search(gap) is not None
         if suffix:
             scale = _SCALE_SUFFIX[suffix.lower()]
-        elif not joined or Decimal(match.group("body").replace(",", "")) >= 1000 * Decimal(
-            following.group("body").replace(",", "")
+        elif (
+            following is None
+            or not joined
+            or Decimal(match.group("body").replace(",", ""))
+            >= 1000 * Decimal(following.group("body").replace(",", ""))
         ):
             # '$900,000 to $1.2 million': the first figure is already in full.
             scale = 0
