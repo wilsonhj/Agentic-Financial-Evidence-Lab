@@ -390,7 +390,7 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("visibility:visible", False),
         ("opacity:0.5;font-size:10pt", False),
         ("background:url('a;b')", False),
-        ("visibility:hidden;visibility:initial", True),
+        ("visibility:hidden;visibility:initial", False),
         ("color:#1a2b3c;text-indent:-4.895%;height:12pt;width:0.5%", False),
         ("border-top:0;margin:0 0 0 24pt;min-width:0", False),
         ("-sec-ix-hidden:F_a--b", False),
@@ -466,6 +466,8 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("font-size:calc(10pt * .0)", True),
         ("scale:0 1", True),
         ("scale:1 0", True),
+        ("rotate:90deg", False),
+        ("rotate:x 90deg", True),
         ("transform:scale(1, 0.001)", True),
         ("left:-9e3px", True),
         ("color:rgb(0 0 0 / 1%)", True),
@@ -483,9 +485,14 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("all:initial", True),
         ("filter:opacity(0)", True),
         # One declaration that hides is enough, whatever the others say.
-        ("display:none;display:block", True),
+        ("display:none;display:block", False),
+        ("display:none!important;display:block", True),
+        ("opacity:0;opacity:1", False),
+        ("opacity:+0e0", True),
+        ("font-size:0;font:10pt Arial", False),
+        ("font-size:10pt!important;font-size:0", False),
         ("display:none;display:bogus", True),
-        ("visibility:hidden;visibility:inherit", True),
+        ("visibility:hidden;visibility:inherit", False),
         ("visibility:visible;visibility:hidden", True),
         # A style that is not plain could hide the text.
         (r"display:n\6f ne", True),
@@ -561,7 +568,14 @@ def test_text_with_its_own_size_shows_inside_a_size_of_zero(zero: str) -> None:
     assert _texts(table) == ["Cash 5"]
     inside = f'<div style="{zero}">Draft<span style="{{}}">Cash</span></div>'
     assert _texts(_parse(inside.format("font-size:10pt"))) == ["Cash"]
-    for unset in ("font-size:100%", "font-size:2em", "font-weight:bold", "visibility:visible"):
+    for unset in (
+        "font-size:calc(100%)",
+        "font-size:min(1em,10pt)",
+        "font-size:100%",
+        "font-size:2em",
+        "font-weight:bold",
+        "visibility:visible",
+    ):
         assert _texts(_parse(inside.format(unset))) == []
     assert _texts(_parse(inside.format("font-size:10pt;visibility:hidden"))) == []
     after = inside.format("font:100% / 12pt Arial")
@@ -616,8 +630,33 @@ def test_a_declaration_that_a_browser_ignores_shows_nothing() -> None:
         assert _texts(_parse(f'<div style="{hidden}">{inner}</div>')) == []
 
 
+@pytest.mark.parametrize("size", ["10", "+10pt", "1vw", "1rem", "medium"])
+def test_every_size_of_its_own_shows_text_without_a_doctype(size: str) -> None:
+    html = f'<p style="font-size:0"><span style="font-size:{size}">Cash</span></p>'
+    assert _texts(parse_filing(html.encode())) == ["Cash"]
+    table = '<table style="mso-bidi-font-size:0"><tr><td>Debt</td></tr></table>'
+    assert _texts(parse_filing(f'<div style="font-size:0">{table}</div>'.encode())) == ["Debt"]
+
+
+def test_an_important_declaration_wins_whatever_follows() -> None:
+    html = '<div style="visibility:hidden"><i style="{}!important;{}">Net</i></div>'
+    visible, inherit = "visibility:visible", "visibility:inherit"
+    assert _texts(_parse(html.format(visible, inherit))) == ["Net"]
+    assert _texts(_parse(html.format(inherit, visible))) == []
+
+
+def test_a_body_after_an_unclosed_head_still_hides() -> None:
+    html = '<!DOCTYPE html><head><title>T</title><body style="visibility:hidden"><div>Draft</div>'
+    assert _texts(parse_filing(html.encode())) == []
+
+
+@pytest.mark.parametrize("html", ["<section>{}</section><section>{}</section>", "{}<hr>{}"])
+def test_every_block_is_its_own_passage(html: str) -> None:
+    assert _texts(_parse(f"<div>{html.format('Sales', 'Costs')}</div>")) == ["Sales", "Costs"]
+
+
 def test_the_hidden_attribute_hides_whatever_the_style_says() -> None:
-    html = '<p hidden style="display:block">Draft.</p><p>Seen.</p>'
+    html = '<p hidden style="color:red">Draft.</p><p>Seen.</p>'
     assert _texts(_parse(html)) == ["Seen."]
 
 

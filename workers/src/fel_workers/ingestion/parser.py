@@ -124,15 +124,8 @@ _FAR = (
 # A scale of a tenth or more and a move that stays near.
 _FACTOR = r" ?(?:0*+[1-9][0-9]*+(?:\.[0-9]*+)?|0*+\.[1-9][0-9]*+)%? ?"
 _SHIFT = r" ?-?[0-9]{1,2}(?:\.[0-9]*+)?(?:pt|px|%)? ?"
-# The CSS values that surely hide all inside the element.
-_LEAVES_OUT = {
-    "display": re.compile("none"),
-    "visibility": re.compile("collapse"),
-    "content-visibility": re.compile("hidden"),
-    "opacity": re.compile(r"-.*|0*(?:\.0*)?%?"),
-}
-# The other CSS properties that can hide text, with the values that may do so. A value
-# that cannot be judged counts. Browsers ignore properties that CSS does not define.
+# The CSS properties that can hide text, with the values that may do so. A value that
+# cannot be judged counts. Browsers ignore properties that CSS does not define.
 _MAY_HIDE = {
     **dict.fromkeys(
         (
@@ -158,9 +151,10 @@ _MAY_HIDE = {
             rf"|translate(?:x|y|3d)?\({_SHIFT}(?:,{_SHIFT}){{0,2}}\)) ?)+)$).*"
         ),
     ),
+    "rotate": re.compile(r"(?!(?:z )?[-+0-9.a-z]+(?: z)?$).*"),
     "scale": re.compile(rf"(?!(?:none|{_FACTOR}(?: {_FACTOR}){{0,2}})$).*"),
     "translate": re.compile(rf"(?!(?:none|{_SHIFT}(?: {_SHIFT}){{0,2}})$).*"),
-    "opacity": re.compile(rf"{_ZERO.pattern}|.*[(-].*"),
+    **dict.fromkeys(("opacity", "display", "visibility"), re.compile(r".*\(.*")),
     # Four or eight digits, or a fourth number, are an opacity.
     **dict.fromkeys(
         ("color", "-webkit-text-fill-color"),
@@ -171,7 +165,6 @@ _MAY_HIDE = {
         ),
     ),
     "font-size-adjust": _ZERO,
-    "display": re.compile(r"(?![a-z -]+$).*|(?:.* )?none(?: .*)?"),
     # Moved off the page. Filers lift page numbers by small negative tops.
     **dict.fromkeys(
         ("top", "bottom", "margin", *(f"margin-{side}" for side in _SIDES)),
@@ -191,20 +184,32 @@ _MAY_HIDE = {
     "text-indent": re.compile(
         rf".*(?:\(|-[3-9][0-9]{{2}}|(?<![.0-9])[0-9]{{3}}(?:\.[0-9]*)?%|{_FAR}).*"
     ),
-    "visibility": re.compile(r"(?!(?:visible|hidden|initial|inherit|unset|revert(?:-layer)?)$).*"),
     "z-index": re.compile(r".*-.*"),
 }
 _BOX = ("height", "max-height", "width", "max-width", "block-size", "inline-size", "line-height")
 _TINY = re.compile(r"[0-2]?(?:\.[0-9]*)?(?:pt|px)")
 _CLIPS = re.compile(r".*(?:hidden|clip).*")
-# A size that does not depend on the size around it.
-_LENGTH = r"[0-9.]++(?:pt|px|pc|in|cm|mm|rem)|(?:xx?-|xxx-)?(?:small|large)|medium"
-_OWN_SIZE = {
-    "font-size": re.compile(rf"{_LENGTH}|initial"),
-    "font": re.compile(rf"(?:.* )?(?:{_LENGTH}) .+"),
+# A valid value of each of these can only make the element surely hidden or visible.
+_VISIBILITY = {"visible": "visible", "initial": "visible", "hidden": "hidden", "collapse": "hidden"}
+_DISPLAY = re.compile(
+    r"none|contents|(?:inline |block )?(?:flow|flow-root|flex|grid|table|ruby)|list-item|run-in"
+    r"|block|inline(?:-block|-flex|-grid|-table)?|table-[a-z-]+|ruby-[a-z-]+"
+    r"|(?:-webkit-|-ms-)(?:inline-)?(?:box|flex|flexbox)|initial|inherit|unset|revert(?:-layer)?"
+)
+_NUMBER = r"[-+]?(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:e[-+]?[0-9]++)?"
+_OPACITY = re.compile(rf"({_NUMBER})%?")
+_SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
+_OWN_UNITS = frozenset("pt px pc in cm mm q rem vw vh vmin vmax".split())
+_OWN_SIZES = re.compile(r"(?:xx?-|xxx-)?(?:small|large)|medium|initial")
+_FONT_NAMES = frozenset("caption icon menu message-box small-caption status-bar initial".split())
+_INHERITS = ("inherit", "unset", "revert", "revert-layer")
+_VALID = {
+    "display": _DISPLAY,
+    "opacity": _OPACITY,
+    "visibility": re.compile("|".join((*_VISIBILITY, *_INHERITS))),
+    "font-size": re.compile("zero|own|relative"),
 }
 _MAY_BE_ZERO = re.compile(r"var|-|(?<![.0-9])[.0]++(?![0-9])")
-_SETS_SIZE = re.compile(r"\bfont(?:-size)?\s*:", re.IGNORECASE)
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
@@ -350,8 +355,8 @@ class _Style:
     """A reader may not see it: it may be clipped, moved away or transparent."""
     visibility: str | None = None
     """The CSS visibility that it sets: visible, hidden or none."""
-    sized: bool | None = None
-    """Whether its text has a font size above zero, if it sets one."""
+    size: str | None = None
+    """Its font size, if it sets one: zero, own, or relative to that around it."""
 
 
 @dataclass
@@ -379,50 +384,67 @@ def _unpaired(css: str) -> bool:
     return bool(held)
 
 
-def _style(tag: str, attrs: Mapping[str, str | None]) -> _Style:
-    """Judge an element by its tag, its attributes and its own CSS."""
-    style = _Style(
-        left_out=tag in _UNSEEN_TAGS
-        or "hidden" in attrs
-        or (tag == "dialog" and "open" not in attrs),
-        doubtful=tag in _SELDOM_SEEN_TAGS,
-    )
+def _font_size(name: str, value: str, unitless: bool) -> str:
+    """Whether a CSS size is zero, own or relative, or nothing if a browser ignores it."""
+    if "(" in value:
+        return "relative" if re.search(r"[0-9.](?:em|ex|ch|%)", value) else "own"
+    words = [value]
+    if name == "font":
+        words = re.sub(" ?/ ?[^ ]+", "", value).split()  # Without the height of its lines.
+        if len(words) == 1:
+            return "own" if value in _FONT_NAMES else "relative" if value in _INHERITS else ""
+        words.pop()  # The font family comes last.
+    for word in words:
+        if size := _SIZE.fullmatch(word):
+            if (number := float(size[1])) < 0:
+                return ""
+            if number == 0:
+                return "zero"
+            if size[2] in _OWN_UNITS or (not size[2] and unitless and name == "font-size"):
+                return "own"
+            if size[2]:
+                return "relative"
+        elif _OWN_SIZES.fullmatch(word) and (word != "initial" or name == "font-size"):
+            return "own"
+        elif word in ("smaller", "larger") or (word in _INHERITS and name == "font-size"):
+            return "relative"
+    return ""
+
+
+def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False) -> _Style:
+    """Judge an element by its tag, its attributes and its own CSS.
+
+    Without a doctype, a browser takes a unitless font size for pixels.
+    """
+    style = _Style(left_out=tag in _UNSEEN_TAGS or (tag == "dialog" and "open" not in attrs))
+    style.doubtful = tag in _SELDOM_SEEN_TAGS
     css = _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
         lambda found: "\\" if found[1] and not found[2] else " " if found[0][0] == "/" else " '' ",
         attrs.get("style") or "",
     ).lower()
-    if _unpaired(css):
-        style.doubtful = True
-        return style
-    if "\\" in css:  # An escape or an open string.
-        style.doubtful = True
+    readable = not _unpaired(css)
+    # An escape, an open string or a bracket around a ";" cannot be read here.
+    style.doubtful |= not readable or "\\" in css
+    # The last valid declaration of a property counts, but an important one goes first.
+    wins = {"display": (False, "none")} if "hidden" in attrs else {}
     limits = clips = False
     tiny: set[str] = set()
-    for declaration in css.split(";"):
+    for declaration in css.split(";") if readable else ():
         name, _, value = declaration.partition(":")
         value, mark, priority = value.partition("!")
         name, value = name.strip(), " ".join(value.split())
         if not value or priority.strip() != ("important" if mark else ""):
             continue  # A browser ignores it.
-        if name in _LEAVES_OUT and _LEAVES_OUT[name].fullmatch(value):
-            style.left_out = True
-        elif name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
+        if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
-        elif name == "visibility" and style.visibility != "hidden":
-            style.visibility = {"visible": "visible", "initial": "visible", "hidden": "hidden"}.get(
-                value
-            )
-        elif name in ("font", "font-size"):
-            if name == "font":
-                value = re.sub(" ?/ ?[^ ]+", "", value)  # The height of its lines.
-            if "(" in value:
-                style.sized = style.sized is not False
-                style.doubtful |= _MAY_BE_ZERO.search(value) is not None
-            elif _ZERO.fullmatch(value):
-                style.sized = False
-            elif style.sized is None and _OWN_SIZE[name].fullmatch(value):
-                style.sized = True
+        if name in ("font", "font-size"):
+            size = _font_size(name, value, unitless)
+            style.doubtful |= "(" in value and _MAY_BE_ZERO.search(value) is not None
+            name, value = "font-size", size
+        if name in _VALID and _VALID[name].fullmatch(value):
+            if mark or not wins.get(name, (False, ""))[0]:
+                wins[name] = (bool(mark), value)
         elif name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
         if name in ("height", "width") and _TINY.fullmatch(value):
@@ -433,6 +455,19 @@ def _style(tag: str, attrs: Mapping[str, str | None]) -> _Style:
             or (name == "text-indent" and "-" in value)
         )
     style.doubtful |= clips and (limits or len(tiny) == 2)
+    won = {name: value for name, (_, value) in wins.items()}
+    style.size = won.get("font-size")
+    style.visibility = _VISIBILITY.get(won.get("visibility", ""))
+    display = won.get("display", "")
+    in_table = tag in ("table", "tr", *_ROW_GROUPS) or display.startswith("table-")
+    collapsed = won.get("visibility") == "collapse"
+    style.left_out |= (
+        display == "none"
+        or float(won.get("opacity", "1").rstrip("%")) <= 0
+        # A collapsed row does not even show its visible cells.
+        or (collapsed and in_table)
+    )
+    style.doubtful |= collapsed  # A table inside may inherit it.
     return style
 
 
@@ -554,22 +589,24 @@ class _FilingHTMLParser(HTMLParser):
             self._close_from(bound)
         if tag in _HEADING_LEVELS and self._open and self._open[-1].tag in _HEADING_LEVELS:
             self._close_from(len(self._open) - 1)
+        if tag == "body" and self._open and self._open[-1].tag == "head":
+            self._close_from(len(self._open) - 1)
         table = max(unseen, self._innermost("table"))
         for name in _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
                 self._close_from(self._innermost(name))
         # A void tag never closes, and </body> does not close what is still open.
         if tag not in _VOID_TAGS:
-            css = attrs.get("style") or ""
-            style = _style(tag, attrs)
+            style = _style(tag, attrs, unitless=not self._doctype)
             if tag in ("html", "body"):
                 self._root.left_out |= style.left_out
                 self._root.doubtful |= style.doubtful
-                if any(element.tag not in ("html", "body") for element in self._open):
+                if len(self._open) > len(self._open_at["html"]) + len(self._open_at["body"]):
                     # A late tag adds to the root and shows nothing that is hidden here.
+                    self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
                     style = _Style()
-            elif tag == "table" and not self._doctype and not _SETS_SIZE.search(css):
-                style.sized = True  # Without a doctype, a table does not inherit the font size.
+            elif tag == "table" and style.size is None and not self._doctype:
+                style.size = "own"  # Without a doctype, a table does not inherit the font size.
             index = len(self._open)
             self._open_at[tag].append(index)
             if tag in _BLOCKS:
@@ -582,7 +619,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._styled_at.append(index)
             if style.visibility is not None:
                 self._visibility_at.append(index)
-            if style.sized is not None:
+            if style.size in ("zero", "own"):
                 self._sized_at.append(index)
             self._open.append(_OpenElement(tag, self._pos, style))
             self._track_visibility()
@@ -668,12 +705,12 @@ class _FilingHTMLParser(HTMLParser):
         # The elements that ended early set nothing any more.
         while self._visibility_at and self._open[self._visibility_at[-1]].style.visibility is None:
             self._visibility_at.pop()
-        while self._sized_at and self._open[self._sized_at[-1]].style.sized is None:
+        while self._sized_at and self._open[self._sized_at[-1]].style.size is None:
             self._sized_at.pop()
         return (
             not self._visibility_at
             or self._open[self._visibility_at[-1]].style.visibility == "visible"
-        ) and (not self._sized_at or self._open[self._sized_at[-1]].style.sized is True)
+        ) and (not self._sized_at or self._open[self._sized_at[-1]].style.size == "own")
 
     def _track_visibility(self) -> None:
         """Start or end a hidden range where the text turns invisible or visible."""
@@ -762,8 +799,9 @@ class _FilingHTMLParser(HTMLParser):
         if self._in_ix_header:
             self._start_header_tag(tag, attr_map)
             return
-        if tag in _BLOCK_TAGS:
+        if tag in _ENDS_PARAGRAPH:
             self._end_run()
+        if tag in _BLOCK_TAGS:
             self._newline()
         self._open_element(tag, attr_map)
         if tag in _HEADING_LEVELS:
@@ -823,7 +861,7 @@ class _FilingHTMLParser(HTMLParser):
         if self._in_ix_header:
             self._end_header_tag(tag)
             return
-        if tag in _BLOCK_TAGS:
+        if tag in _ENDS_PARAGRAPH:
             self._end_run()
         self._close_element(tag)
         if tag in _HEADING_LEVELS and self._heading_start is not None:
