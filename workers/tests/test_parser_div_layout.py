@@ -1057,6 +1057,9 @@ def test_white_text_shows_on_the_background_around_it() -> None:
             "black 1.2.3px 0",
             "black .px",
             "black repeat-x space",
+            "black content-box",
+            "black border-box content-box",
+            "black;background-clip:content-box",
             "black center / cover center",
             "black left center top",
             "black 5px left",
@@ -1073,6 +1076,7 @@ def test_white_text_shows_on_the_background_around_it() -> None:
         *("black url(a.png) repeat-x", "url(a.png) black"),
         *("rgb(0, 0, 0) no-repeat center top", "#000 left / cover", "none repeat 0 0 black"),
         *("#123456 center no-repeat", "center black no-repeat", "black repeat space"),
+        "black content-box border-box",
         *("black left 5px top 5px / cover fixed", "black -5px 0", "black bottom right"),
         *("no-repeat center / 5px auto black", "black padding-box", "black .5px 1.5em/contain"),
     ):
@@ -1414,12 +1418,37 @@ def test_a_tiny_box_in_one_that_clips_is_doubtful(html: str, texts: list[str]) -
     assert _texts(_parse(html)) == texts
 
 
+def test_a_share_of_a_grid_may_be_small_next_to_one_that_another_rule_sets() -> None:
+    html = '<div style="display:grid;overflow:hidden;height:9in;width:6in;{}"><div>Up</div></div>'
+    for style in (
+        "grid-template-rows:9999fr;grid-auto-rows:1fr",
+        "grid-template-columns:100%;grid-auto-columns:1fr;grid-auto-flow:column",
+        "grid-template-columns:100%;grid-auto-columns:1fr;grid-auto-flow:var(--f)",
+        "grid-template:9999fr/1fr;grid-auto-rows:1fr",
+        "grid-auto-columns:0 1fr",
+        "grid-template-rows:0.1fr",
+    ):
+        assert _texts(_parse(html.format(style))) == [], style
+    unused = "grid-template-columns:1fr 1fr;grid-auto-columns:100% 1fr"
+    for style in (
+        *("grid-template-rows:1fr 2fr", "grid-template-columns:1fr 1fr;grid-auto-rows:1fr"),
+        *(unused, "grid-template-columns:1fr;grid-auto-columns:0;grid-auto-flow:row dense"),
+        "grid-template-rows:1fr;grid-auto-rows:0;grid-auto-flow:column",
+    ):
+        assert _texts(_parse(html.format(style))) == ["Up"], style
+    # A cell may ask for a column that the template does not have.
+    placed = html.replace("<div>Up", '<div style="grid-column:3">Up')
+    assert _texts(_parse(placed.format(unused))) == []
+    assert _texts(_parse(placed.replace("overflow:hidden", "").format(unused))) == ["Up"]
+    assert _texts(_parse(placed.format("grid-template-columns:1fr 1fr 1fr"))) == ["Up"]
+
+
 def test_a_wide_gap_moves_text_out_of_a_box_that_clips() -> None:
     html = '<div style="display:grid;grid-template-columns:1fr 1fr;{}"><div>Up</div></div>'
     for gap in ("gap:900px", "column-gap:100%", "grid-gap:1em 600px", "gap:calc(100%)"):
         assert _texts(_parse(html.format(f"overflow:hidden;{gap}"))) == []
         assert _texts(_parse(html.format(gap))) == ["Up"]
-    for gap in ("gap:1em", "gap:12pt 20px", "column-gap:normal"):
+    for gap in ("gap:1em", "gap:12pt 20px", "column-gap:normal", "--card-gap:90rem"):
         assert _texts(_parse(html.format(f"overflow:hidden;{gap}"))) == ["Up"]
 
 
@@ -2162,7 +2191,14 @@ def test_a_style_sheet_may_come_after_the_end_of_mere_text(text: str) -> None:
 def test_a_script_in_a_comment_in_a_script_has_an_end_of_its_own() -> None:
     html = "<p>Up</p><script>{}<script></script><div>Draft</div>--></script>"
     assert _texts(_parse(html.format("<!--"))) == ["Up"]
-    assert _texts(_parse("<script><!-- x --></script><div>Up</div>")) == ["Up"]
+    for held in ("<!-- a --> <!-- -- <SCRIPT/", "<!--\n<script "):
+        assert _texts(_parse(f"<p>Up</p><script>{held}</script><div>Draft</div>--></script>")) == [
+            "Up"
+        ]
+    for held in ("<!-- x -->", "<!-- x --> <script>", "<!--> <script>", "<!---> <script>"):
+        assert _texts(_parse(f"<script>{held}</script><div>Up</div>")) == ["Up"]
+    for held in ("<script>", "<!-- <scripts>"):
+        assert _texts(_parse(f"<script>{held}</script><div>Up</div>")) == ["Up"]
 
 
 def test_a_style_sheet_in_text_that_ends_as_in_a_browser_changes_nothing() -> None:
@@ -2465,6 +2501,14 @@ def test_committed_sec_excerpts_verify(path: pathlib.Path) -> None:
     _verify(parse_filing(path.read_bytes()))
 
 
+def test_a_heading_left_open_at_the_end_of_the_filing_has_a_section() -> None:
+    for end in ("", "</body></html>"):
+        parsed = _parse(f"<h1>Risk Factors</h1><p>x</p><h2>Results<div>Revenue grew.</div>{end}")
+        assert [section.heading for section in parsed.sections][1:] == ["Risk Factors", "Results"]
+        (span,) = (span for span in parsed.spans if span.text == "Revenue grew.")
+        assert span.section_id == parsed.sections[-1].id
+
+
 def test_a_heading_left_open_takes_only_the_text_before_its_first_block() -> None:
     blocks = "<div>Revenue grew.</div><div>Costs fell.</div>"
     for html, titles in (
@@ -2699,6 +2743,21 @@ def test_a_block_inside_a_line_does_not_split_the_passage() -> None:
         assert _texts(_parse(f"<div>{html}</div>")) == ["Revenue grew.", "Costs fell."]
     joined = f"<div><b>{span.replace('block', 'inline-block')}</b> Costs fell.</div>"
     assert _texts(_parse(joined)) == ["Revenue grew. Costs fell."]
+    # What has no box, or a place of its own beside the text, ends no line.
+    for beside in (
+        *('<img src="a" style="display:none;position:absolute">', '<img style="float:left">'),
+        *(
+            '<input type="Hidden" style="display:block">',
+            '<span hidden style="float:left">x</span>',
+        ),
+        '<span style="display:none"><b style="display:block">x</b></span>',
+        '<template><img style="display:block"></template>',
+    ):
+        amount = "".join(_texts(_parse(f"<div>Net revenue was {beside} $10,000</div>")))
+        assert amount.startswith("Net revenue was") and amount.endswith("$10,000"), beside
+    for between in ("display:block", "display:block;visibility:hidden"):
+        parsed = _parse(f'<div>Net revenue <img style="{between}"> Costs</div>')
+        assert _texts(parsed) == ["Net revenue", "Costs"]
     bullet = '<div><b><span style="display:block">•</b> One.</div>'
     assert _texts(_parse(bullet)) == ["• One."]
     for apart in ("float:left", "position:absolute", "position:fixed"):

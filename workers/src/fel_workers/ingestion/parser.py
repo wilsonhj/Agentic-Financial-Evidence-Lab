@@ -90,6 +90,7 @@ _TEXT_TAGS = tuple(
     "title iframe noembed noframes noscript plaintext script style textarea xmp".split()
 )
 _TEXT_ENDS = {tag: re.compile(rf"</{tag}(?=[ \t\n\r\f/>])", re.IGNORECASE) for tag in _TEXT_TAGS}
+_SCRIPT_MARK = re.compile(r"<!--(?!-?>)|-->|<s(?=cript[ \t\n\r\f/>])", re.IGNORECASE)
 # A browser shows something else, or nothing, in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
@@ -534,6 +535,8 @@ _PAPER_PART = re.compile(
     rf"|(?:top|center|bottom) (?:left|center|right)|left|center|right|top|bottom|{_PLACE})"
     rf"(?: ?/ ?(?:cover|contain|(?:auto|(?!-){_PLACE})(?: (?:auto|(?!-){_PLACE}))?))?))(?: |$)"
 )
+# The last one tells where its color ends: before the padding, if it is the content.
+_BOXES = re.compile(r"(?<![\w-])(border|padding|content)-box(?![\w-])")
 _PLAIN_PAPER = re.compile(
     rf"none|initial|#(?:[0-9a-f]{{3,4}}|[0-9a-f]{{6}}|[0-9a-f]{{8}})|{'|'.join(_NAMED_COLORS)}"
 )
@@ -690,13 +693,16 @@ class _Style:
     inline: bool = False  # It is a block that a style puts inside a line of text.
     box: bool = False  # It is no part of a line, or a box of its own in one.
     breaks: bool = False  # It is a block, whatever its tag is.
+    unboxed: bool = False  # It has no box, and neither has what it holds.
     cell: str = ""  # Where in a grid it puts itself.
+    asks: bool = False  # It may ask for a track that the grid does not have yet.
     seeks: bool = False  # As an item of a flex or a grid box it is hidden until it is found.
     folds: bool = False  # It is a table column that shows none of its cells.
     lays: bool = False  # It is a flex or a grid box, and each element in it is a box.
     spreads: bool = False  # It makes a block of each element in it, side by side perhaps.
     clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
     tiny: bool = False  # The box may be too small for text.
+    adds: str = ""  # Whether it clips, if a cell may get a track that is too small.
     """A browser shows nothing of it."""
     doubtful: bool = False
     """A reader may not see it: it may be clipped, moved away or transparent."""
@@ -1010,13 +1016,54 @@ def _is_tiny(size: str, *, pixels: bool = False) -> bool:
     return float(known[1]) * unit < 3
 
 
+def _holds_script(script: str) -> bool:
+    """Whether a script has another in an open comment, whose end tag does not end both."""
+    commented = False
+    for mark in _SCRIPT_MARK.findall(script):
+        if commented and mark in ("<s", "<S"):
+            return True
+        commented = mark == "<!--" or (commented and mark != "-->")
+    return False
+
+
 def _starves(tracks: str) -> bool:
     """Whether a track of a grid may get too small a share of the space that others leave."""
     for sizes in (axis.split() for axis in tracks.split("/")):
         shares = [float(size[:-2]) for size in sizes if re.fullmatch(rf"{_NUMBER}fr", size)]
-        if shares and (len(shares) < len(sizes) or min(shares) < 0.05 * max(sum(shares), 1)):
+        if shares and (len(shares) < len(sizes) or min(shares) < 0.05 * sum(shares)):
+            return True
+        # Others may be added to these.
+        if shares and not 0.5 <= min(shares) <= max(shares) <= 10:
             return True
     return False
+
+
+def _squeezes(tracks: str, *, pixels: bool) -> bool:
+    """Whether a track of a grid may be too small for text."""
+    return _starves(tracks) or any(
+        _is_tiny(size, pixels=pixels) for size in re.split("[ /]+", tracks)
+    )
+
+
+def _adds_small_tracks(tracks: Mapping[str, str], *, pixels: bool) -> tuple[bool, bool]:
+    """Whether a grid may add a track that is too small: by itself, and for a cell that asks.
+
+    It fills the tracks of its template first, and then adds some in one direction only.
+    """
+    flow, plain = tracks.get("auto-flow", ""), "auto-flow" not in "".join(tracks.values())
+    itself = asked = False
+    for way, across in (("rows", "column"), ("columns", "row")):
+        if added := tracks.get(f"auto-{way}", ""):
+            words = tracks.get(f"template-{way}", "").split()
+            fixed = " ".join(word for word in words if word not in ("none", "initial"))
+            small = _squeezes(f"{fixed} {added}".strip(), pixels=pixels)
+            only = re.fullmatch(rf"(?: |dense|{across})+", flow) and across in flow
+            if plain and (only or (across == "row" and not flow)):
+                asked |= small
+                itself |= not fixed and _squeezes(added.split()[0], pixels=pixels)
+            else:
+                itself |= small
+    return itself, asked
 
 
 def _escaped(found: re.Match[str]) -> str:
@@ -1234,6 +1281,7 @@ def _style(
     floated = widened = casts = flat = False
     clipped = (False, False)  # Whether that is important, and paint may be in the letters only.
     places: dict[str, set[str]] = {}  # In a grid.
+    tracks: dict[str, str] = {}  # All that are set for one, by the rest of the name.
     # Filers place logos and charts this way, so an image does not count.
     painted_over = tag in _MEDIA_TAGS
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
@@ -1257,6 +1305,8 @@ def _style(
         )
         if value in ("", "?") or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
+        if name.startswith("--"):
+            continue  # A variable does nothing by itself.
         name = "opacity" if name == "-webkit-opacity" else name
         if len(value) > _MAX_VALUE and (zero := _LONG_ZERO.fullmatch(value)):
             value = f"0{zero[1]}"
@@ -1323,6 +1373,7 @@ def _style(
             painted_over = painted_over or re.search("\"\"|''|gradient|image", value) is not None
             # Only a value that is surely valid resets how the paint is clipped.
             clip = re.search(r"(?<![\w-])(?:text|border-area)(?![\w-])", value) is not None
+            papers |= {None} if _BOXES.findall(value)[-1:] == ["content"] else set()
             if clip or (name == "background" and _PLAIN_PAPER.fullmatch(value)):
                 clipped = (bool(mark), clip) if mark or not clipped[0] else clipped
         elif name.startswith("padding") and not name.endswith(("left", "right")):
@@ -1330,6 +1381,7 @@ def _style(
         elif name.endswith("background-clip"):  # The paint may be inside the letters only.
             clip = re.search(r"text|border-area|\(", value) is not None
             known = name in ("background-clip", "-webkit-background-clip")
+            papers |= {None} if known and value == "content-box" else set()
             if clip or (known and re.fullmatch("(?:border|padding|content)-box|initial", value)):
                 clipped = (bool(mark), clip) if mark or not clipped[0] else clipped
         elif name.startswith(("grid-area", "grid-row", "grid-column")):
@@ -1426,16 +1478,24 @@ def _style(
             clips = clips or re.search("paint|content|auto", value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
-        if name in _BOX:
+        if name in ("grid", "grid-template"):
+            for way, sizes in zip(("rows", "columns"), value.split("/"), strict=False):
+                tracks[f"template-{way}"] = f"{tracks.get(f'template-{way}', '')} {sizes}"
+        elif name.startswith(("grid-auto-", "grid-template-")):
+            tracks[name[5:]] = f"{tracks.get(name[5:], '')} {value}".strip()
+        if name in _BOX and not name.startswith("grid-auto-"):  # For those, see below.
             pixels = unitless and name != "line-height"
             tiny = tiny or any(_is_tiny(size, pixels=pixels) for size in re.split("[ /]+", value))
-        tiny = tiny or (name.startswith("grid") and name in _BOX and _starves(value))
+            tiny = tiny or (name.startswith("grid") and _starves(value))
         if name.endswith("gap"):  # A wide one moves what comes after it out of the box.
             tiny = tiny or "(" in value or any(_offset(gap, False) > 50 for gap in value.split())
         flat = flat or (name == "aspect-ratio" and value != "auto")
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
         limits = limits or tiny or (name == "text-indent" and "-" in value)
+    itself, asked = _adds_small_tracks(tracks, pixels=unitless) if tracks else (False, False)
+    limits, tiny = limits or itself, tiny or itself
+    style.adds = ("clips" if clips else "grows") if asked else ""
     if tag == "mark" and not boxless:  # Browsers give it these colors.
         inks = inks or {_BLACK}
         papers |= {_rgb("yellow")[0]} if papers <= {None} else set()
@@ -1444,6 +1504,7 @@ def _style(
         inks = inks or {_BLACK}
     style.doubtful |= clipped[1]
     style.cell = _cell(places) if places else ""
+    style.asks = any(value not in ("auto", "initial") for set_ in places.values() for value in set_)
     if flat and not (own_sizes.get("height") and own_sizes.get("width")):
         limits = tiny = True  # It may be so flat that the text does not fit.
     if starts_tiny and min(grows, default=0) < 0.1:  # Any of them may be the one that counts.
@@ -1529,7 +1590,10 @@ def _style(
     style.contents = display == "contents"
     if style.contents and not boxless:
         return _style(tag, attrs, unitless=unitless, boxless=True)
-    style.breaks = not style.contents and (
+    style.unboxed = dropped or (by_attribute and not until)
+    # The line goes on beside an image with a place of its own.
+    aside = apart and tag in _VOID_TAGS
+    style.breaks = not (style.contents or aside) and (
         apart
         or (_BLOCK_DISPLAY.search(display) is not None and not in_line)
         or (tag == "legend" and display in ("", "?"))
@@ -1740,7 +1804,7 @@ class _FilingHTMLParser(HTMLParser):
         """Whether a style makes this open element a block that ends the passage."""
         style = self._open[index].style
         spread = index > 0 and self._open[index - 1].style.spreads and not style.contents
-        if not (style.breaks or spread):
+        if style.unboxed or not (style.breaks or spread):
             return False
         # Filers set the marker of a list item next to its text this way.
         start = self._pos if self._run_start is None else self._run_start
@@ -1817,7 +1881,8 @@ class _FilingHTMLParser(HTMLParser):
         # A void tag never closes, and </body> does not close what is still open.
         if tag in _VOID_TAGS:
             # It may cover text.
-            if tag == "embed" or (tag in ("hr", "img", "input") and "style" in attrs):
+            shown = tag != "input" or (attrs.get("type") or "").lower() != "hidden"
+            if tag == "embed" or (tag in ("hr", "img", "input") and shown and "style" in attrs):
                 style = _style(tag, attrs, unitless=not self._doctype)
                 self._push(tag, style, frozenset(attrs.items()))
                 self._close_from(len(self._open) - 1)
@@ -1930,6 +1995,9 @@ class _FilingHTMLParser(HTMLParser):
         index, foreign = len(self._open), self._in_drawing()
         lays_at = self._open[index - 1].lays_at if index and not style.contents else -1
         boxed_in = (style.box or lays_at >= 0) and self._colors_here()[4]
+        if index:
+            around = self._open[index - 1].style
+            style.unboxed |= around.unboxed or around.unseen
         if style.inks is not None or style.papers is not None or boxed_in:
             self._set_colors(index, style)
         self._open_at[tag].append(index)
@@ -1969,8 +2037,12 @@ class _FilingHTMLParser(HTMLParser):
         self._open[-1].foreign = foreign
         if tag == "a" and any(name == "href" for name, _ in attrs):
             self._note_link(self._colors_here()[2])
-        around = self._open[index - 1].lays_at if index and style.contents else -1
-        self._open[-1].lays_at = index if style.lays else around
+        outer = self._open[index - 1].lays_at if index and style.contents else -1
+        self._open[-1].lays_at = index if style.lays else outer
+        if style.asks and lays_at >= 0:
+            grid = self._open[lays_at]
+            if grid.style.adds == "clips" or (grid.style.adds and self._clips_at):
+                grid.style.doubtful = True
         if style.cell and lays_at >= 0:
             grid = self._open[lays_at]
             grid.cells = grid.cells or set()
@@ -2460,6 +2532,8 @@ class _FilingHTMLParser(HTMLParser):
     def close(self) -> None:
         super().close()
         self._end_run(self._pos)
+        if self._heading_start is not None:  # No tag ended it.
+            self._close_heading()
         self._merge_hidden_ranges()
         self._skip_hidden_titles()
         self._cut_hidden_text()
@@ -2514,9 +2588,8 @@ class _FilingHTMLParser(HTMLParser):
             after = self._offset() + len(self.get_starttag_text() or "")
             end = _TEXT_ENDS[tag].search(self._source, after)
             self._text_end = end.start() if end else -1
-            if tag == "script":  # One in a comment in it has an end tag of its own.
-                held = self._source[after : self._text_end if end else None].lower()
-                self._root.doubtful |= "<!--" in held and "<script" in held
+            if tag == "script":
+                self._root.doubtful |= _holds_script(self._source[after : end and end.start()])
         inline = self._continues_line(len(self._open) - 1, tag) and not self._block_ended
         if tag in _ENDS_PARAGRAPH:
             if not inline:
