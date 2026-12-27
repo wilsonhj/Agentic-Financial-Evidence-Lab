@@ -191,14 +191,13 @@ _BOX = (
     *("block-size", "max-block-size", "inline-size", "max-inline-size"),
 )
 _TINY = re.compile(r"[0-2]?(?:\.[0-9]*)?(?:pt|px)")
-_CLIPS = re.compile(r".*(?:hidden|clip).*")
+_CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
 _INHERITS = ("inherit", "unset", "revert", "revert-layer")
 _VISIBILITY = {
     **{value: value for value in ("visible", "hidden", "collapse")},
     "initial": "visible",
-    "?": "visible",
 }
 _NUMBER = r"[-+]?(?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:e[-+]?[0-9]++)?"
 _VALID = {
@@ -216,13 +215,15 @@ _VALID = {
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|[sld]?v(?:w|h|i|b|min|max)"
 _RELATIVE_UNIT = r"em|ex|ch|ic|cap|lh|%"
-_OWN_SIZES = re.compile(r"(?:xx?-|xxx-)?(?:small|large)|medium")
+_OWN_SIZES = re.compile(r"(?:xx?-)?small|medium|(?:x{1,3}-)?large")
 _FONT_NAMES = frozenset("caption icon menu message-box small-caption status-bar initial".split())
 # What may stand before the size in the font shorthand.
 _FONT_LOOK = re.compile(
-    r"normal|italic|oblique|small-caps|bold(?:er)?|lighter|[0-9.]+|-?[0-9.]+deg"
+    r"normal|italic|oblique|small-caps|bold(?:er)?|lighter|[1-9][0-9.]*|-?[0-9.]+deg"
     r"|(?:(?:ultra|extra|semi)-)?(?:condensed|expanded)"
 )
+# These put in a value from elsewhere.
+_UNTOLD = re.compile(r"(?<![a-z-])(?:var|env|attr)\(")
 _LINE_HEIGHT = re.compile(r" ?/ ?(?:[a-z]+\([^()]*\)|[^ ()]+)")
 _MAY_BE_ZERO = re.compile(r"var|-|min|clamp|(?<![.0-9])[.0]++(?![0-9])")
 # These public identifiers make a browser treat a page as one without a doctype.
@@ -420,13 +421,14 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
     if "(" in value:
         known = name == "font-size" and re.match(r"(?:calc|min|max|clamp)\(", value)
         relative = re.search(rf"[0-9.](?:{_RELATIVE_UNIT})(?![a-z])", value)
-        if known and relative and not re.search(rf"[0-9.](?:{_OWN_UNIT})(?![a-z])", value):
-            return "relative", False
+        absolute = re.search(rf"[0-9.](?:{_OWN_UNIT})(?![a-z])|{_UNTOLD.pattern}", value)
+        if known and relative and not absolute:
+            return "relative", _MAY_BE_ZERO.search(value) is not None
         return "own", not known or _MAY_BE_ZERO.search(value) is not None
     if name == "font":  # The font family comes last.
         words = value.split(" ")
         look = 0
-        while look < len(words) and _FONT_LOOK.fullmatch(words[look]) and words[look] != "0":
+        while look < len(words) and _FONT_LOOK.fullmatch(words[look]):
             look += 1
         if look > len(words) - 2 or re.match("[-+.]?[0-9]", words[look + 1]):
             return "", False
@@ -479,7 +481,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             " ".join(filter(None, re.split(r"[ \t\r\n\f]", text)))  # No other space counts.
             for text in (name, value, priority)
         )
-        if not value or priority != ("important" if mark else ""):
+        if not value or "?" in value or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
         if name in _MAY_HIDE and _MAY_HIDE[name].fullmatch(value):
             style.doubtful = True
@@ -491,13 +493,15 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             value, doubtful = _font_size(name, value, unitless)
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
-            value = "?"
-        for changed in _VALID if name == "all" else (name,):
-            settled = "?" if name == "all" and changed != "font-size" else value
-            settled = "own" if name == "all" and changed == "font-size" else settled
-            if changed in _VALID and _VALID[changed].fullmatch(settled):
+            math = name == "opacity" and re.match(r"(?:calc|min|max|clamp)\(", value)
+            value = "?" if math or _UNTOLD.search(value) else ""
+        for changed in _VALID if name == "all" and value in ("initial", *_INHERITS) else (name,):
+            new = value
+            if name == "all" and changed == "font-size":
+                new = "own" if value == "initial" else "relative"
+            if changed in _VALID and _VALID[changed].fullmatch(new):
                 if mark or not wins.get(changed, (False, ""))[0]:
-                    wins[changed] = (bool(mark), settled)
+                    wins[changed] = (bool(mark), new)
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
         if name in ("height", "width") and _TINY.fullmatch(value):

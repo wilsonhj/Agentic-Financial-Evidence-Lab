@@ -501,6 +501,14 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("opacity:+0e0", True),
         ("opacity:0;opacity:initial", False),
         ("opacity:0.01", True),
+        ("font-size:calc(1em * 0)", True),
+        ("font-size:calc(1em - 1em)", True),
+        ("font:0.0/0 Arial", True),
+        ("font-size:0;font-size:xxx-small", True),
+        ("height:0;overflow:auto", True),
+        ("display:none;all:bogus", True),
+        ("display:none;display:garbage()", True),
+        ("display:none;display:?", True),
         ("font-size:0.01pt", True),
         ("font-size:12px;font-size:0bogus", False),
         ("font-size:0;font-size:12pts!important", True),
@@ -676,6 +684,14 @@ def test_a_body_after_an_unclosed_head_still_hides() -> None:
 @pytest.mark.parametrize("html", ["<section>{}</section><section>{}</section>", "{}<hr>{}"])
 def test_every_block_is_its_own_passage(html: str) -> None:
     assert _texts(_parse(f"<div>{html.format('Sales', 'Costs')}</div>")) == ["Sales", "Costs"]
+
+
+@pytest.mark.parametrize("hidden", ["visibility:hidden", "font-size:0"])
+def test_a_reset_keeps_what_the_text_inherits(hidden: str) -> None:
+    html = f'<div style="{hidden}"><p style="all:{{}}">Draft.</p></div>'
+    for value in ("unset", "inherit", "revert", "revert-layer"):
+        assert _texts(_parse(html.format(value))) == []
+    assert _texts(_parse(html.format("initial"))) == ["Draft."]
 
 
 @pytest.mark.parametrize(
