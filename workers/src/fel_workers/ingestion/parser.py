@@ -104,7 +104,8 @@ _SELDOM_SEEN_TAGS = frozenset(
 # These paint a box of their own, whatever becomes of the text in them.
 _MEDIA_TAGS = frozenset("canvas embed iframe object video".split())
 _VOID_TAGS = frozenset(
-    "area base br col embed hr img input link meta param source track wbr".split()
+    "area base basefont bgsound br col embed hr img input keygen link meta param source track"
+    " wbr".split()
 )
 # A browser ends an open <p> at any of these, whether or not </p> follows.
 _ENDS_PARAGRAPH = _BLOCK_TAGS | frozenset(

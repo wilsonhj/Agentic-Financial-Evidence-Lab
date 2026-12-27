@@ -194,6 +194,9 @@ def test_inline_xbrl_header_text_is_not_prose() -> None:
         "<br hidden>",
         '<img style="display:none">',
         "<br hidden/>",
+        '<keygen style="display:none">',
+        "<basefont hidden>",
+        "<bgsound hidden/>",
         '<table><tr><td style="display:none"/></tr></table>',
         "<p hidden>",
         "<div><span hidden></div>",
@@ -202,6 +205,8 @@ def test_inline_xbrl_header_text_is_not_prose() -> None:
 )
 def test_a_hiding_tag_that_ends_does_not_hide_the_rest_of_the_filing(stray: str) -> None:
     assert _texts(_parse(f"{stray}<div>Seen.</div><p>Also.</p>")) == ["Seen.", "Also."]
+    row = "<h2>Assets</h2><table><tr><td>Cash</td><td>12</td></tr></table>"
+    assert _texts(_parse(stray + row)) == _texts(_parse(row)) != []
 
 
 def test_a_visible_style_or_an_invisible_character_does_not_cut_prose() -> None:
