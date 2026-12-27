@@ -625,7 +625,21 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("transform:translateX(-99%)", True),
         ("translate:-99%", True),
         ("transform:translate(0,-50%)", False),
-        ("translate:-50.0% 5px", False),
+        ("translate:0 -50.0%", False),
+        ("translate:-50%", True),
+        ("font-size:calc(1em * 0.01)", True),
+        ("font-size:calc(1em / 100)", True),
+        ("font-size:calc(1em + 1px)", False),
+        ("position:absolute;left:50%;transform:translate(-50%,0)", False),
+        ("left:50%;transform:translate(-50%,0)", True),
+        ("margin-left:-99px;transform:translateX(-99px)", True),
+        ("margin-left:-60px;position:relative;right:60px", True),
+        ("position:absolute;right:99px;margin-left:-60px", False),
+        ("margin-inline-start:-60px;translate:-60px", True),
+        ("contain:paint;height:0", True),
+        ("contain:content;height:0", True),
+        ("content-visibility:auto;height:0", True),
+        ("contain:paint;height:20px;width:90px", False),
         ("transform:scale(0.2);opacity:0.2", True),
         ("transform:scale(0.5);-webkit-transform:scale(0.5);zoom:50%", False),
         ("aspect-ratio:1000/1;overflow:hidden", True),
@@ -1014,6 +1028,11 @@ def test_a_table_stays_in_a_hidden_paragraph_without_a_doctype() -> None:
             for tag in ("noscript", "textarea", "xmp")
         ),
         ("<div hidden>Draft<plaintext></div></plaintext> 999", []),
+        # A slash does not end one of them.
+        *(
+            (f"<div><{tag}/></div><div>Draft</div></{tag}><div>Up</div>", ["Up"])
+            for tag in ("script", "title")
+        ),
         # So they open no table and no heading either.
         ("<noscript><table><tr><td>Draft</noscript><div>Up</div>", ["Up"]),
         ("<noscript><h2>Draft</noscript><div>Up</div>", ["Up"]),
@@ -1301,6 +1320,8 @@ def test_nested_font_sizes_multiply() -> None:
         f"{small.format('0.2em')}{small.format('10pt')}{small.format('0.5em')}Up</div></div></div>"
     )
     assert _texts(_parse(own)) == ["Up"]
+    tiny = f"{small.format('1pt')}Up{small.format('0.5em')}Draft</div>{small.format('9pt')}On"
+    assert _texts(_parse(tiny)) == ["Up", "On"]
     larger = f"{small.format('200%')}{small.format('0.3em')}{small.format('0.3em')}Up"
     assert _texts(_parse(larger)) == ["Up"]
 
@@ -1334,8 +1355,20 @@ def test_a_style_sheet_may_show_what_a_style_hides(sheet: str) -> None:
 
 
 def test_another_style_sheet_shows_nothing_that_a_style_hides() -> None:
-    sheet = "<style>p { margin: 0 }</style>"
+    sheet = '<style><!-- p { margin: 0 } --></style><a rel="stylesheet"></a>'
     assert _texts(_parse(f'{sheet}<p style="display:none">Draft</p><p>Up</p>')) == ["Up"]
+
+
+def test_nested_elements_add_up_their_moves() -> None:
+    left = '<div style="margin-left:-40px">'
+    assert _texts(_parse(f"{left}One{left}Two{left}Draft</div></div></div>")) == ["One", "Two"]
+    assert _texts(_parse(f"{left}One</div>" * 5)) == ["One"] * 5
+    hanging = '<div style="margin-left:90px;text-indent:-90px">'
+    assert _texts(_parse(f"{hanging}One{hanging}Two{hanging}Up</div></div></div>")) == [
+        *("One", "Two", "Up")
+    ]
+    indent = '<div style="text-indent:-90px">Up<div style="margin-left:-90px">Draft</div></div>'
+    assert _texts(_parse(indent)) == ["Up"]
 
 
 def test_a_body_that_fades_or_shrinks_the_page_hides_what_it_holds() -> None:

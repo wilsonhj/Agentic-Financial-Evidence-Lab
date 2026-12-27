@@ -86,7 +86,9 @@ _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_L
 # Their text reaches the canonical rendering, but no reader sees it as prose.
 _UNSEEN_TAGS = frozenset("title style script template iframe noembed noframes".split())
 # In these a browser reads every tag but the end tag as text.
-_TEXT_TAGS = tuple("title iframe noembed noframes noscript plaintext textarea xmp".split())
+_TEXT_TAGS = tuple(
+    "title iframe noembed noframes noscript plaintext script style textarea xmp".split()
+)
 # A browser shows something else, or nothing, in place of what these hold.
 _REPLACED_TAGS = frozenset("audio canvas meter noscript progress rp video".split())
 # A browser shows their text only in some cases.
@@ -297,7 +299,7 @@ _PLAIN_LINE = re.compile(
 _ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^0-9a-f\r\n\f]))")
 _DECLARATION = re.compile(r"(?:[^;\\]|\\[^\r\n\f]?)++")  # An escaped ";" ends none.
 # What in a style sheet may show text that a style or an attribute hides.
-_MAY_SHOW = re.compile(r"!|\\|@import|display", re.IGNORECASE)
+_MAY_SHOW = re.compile(r"!(?!--)|\\|@import|display", re.IGNORECASE)
 _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
@@ -334,6 +336,14 @@ _VALID = {
 }
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _SIDE = re.compile(rf"0|auto|{_NUMBER}(?:p[txc]|in|cm|mm|q|r?em|ex|ch|%)")
+# The CSS properties that move text to the left or right, by what they move.
+_SIDEWAYS = {
+    **{name: name for name in ("text-indent", "margin", "padding", "left", "right", "translate")},
+    **{"margin-left": "margin", "padding-left": "padding"},
+    **dict.fromkeys(("transform", "-webkit-transform"), "transform"),
+    **dict.fromkeys(("margin-inline", "margin-inline-start", "-webkit-margin-start"), "start"),
+    **dict.fromkeys(("inset-inline", "inset-inline-start"), "inset"),
+}
 _START = re.compile(r"(?:-webkit-)?(?:margin|padding)-(?:inline|start)")
 _OWN_UNIT = r"p[txc]|in|cm|mm|q|r(?:em|ex|ch|ic|cap|lh)|(?:[sld]?v|cq)(?:w|h|i|b|min|max)"
 _TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
@@ -555,7 +565,15 @@ class _Style:
     size: str | None = None
     """Its font size, if it sets one: zero, own, or relative to that around it."""
     font: float = 1.0
-    """How large a relative one is, at least."""
+    """How large that is, next to the size around it or to the usual one."""
+    moved: float = 0.0
+    """About how many pixels it moves its text to the left, as a negative number."""
+    indent: float | None = None
+    """The same for the first line, if it sets an indent."""
+
+    def changes(self) -> bool:
+        """Whether it changes the size, the opacity or the place of its text."""
+        return self.shrink < 1 or self.moved < 0 or (self.size, self.indent) != (None, None)
 
 
 @dataclass
@@ -566,7 +584,7 @@ class _OpenElement:
     attrs: frozenset[tuple[str, str | None]] = frozenset()
     # What makes the text doubtful together with the elements around this one.
     boxed: bool = False
-    faded: bool = False
+    changed: bool = False
 
 
 def _is_nil(attrs: Mapping[str, str | None]) -> bool:
@@ -701,10 +719,13 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
     return "", False
 
 
-def _font_factor(value: str) -> float:
-    """How large a relative font size is, at least."""
+def _font_factor(value: str, *, own: bool) -> float:
+    """How large a font size is, at least: next to that around it, or else to the usual one."""
+    if own:
+        size = re.search(rf"(?<![a-z0-9.])({_NUMBER})({_OWN_UNIT}|$)(?![a-z])", value)
+        return min(float(size[1]) * _PIXELS[size[2]] / 16, 1) if size and "(" not in value else 1
     if "(" in value and re.search("[*/]", value):
-        return 0.3  # It is not worked out here, so that one is fine and two are doubtful.
+        return 0  # It is not worked out here.
     found = re.findall(rf"({_NUMBER})({_RELATIVE_UNIT})(?![a-z])", _LINE_HEIGHT.sub("", value))
     sizes = [float(n) * {"em": 1, "%": 0.01}.get(unit, 0.5) for n, unit in found]
     return min(sizes, default=0.8 if value == "smaller" else 1)
@@ -818,11 +839,12 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     limits = tiny = clips = lined = shrinks = False
     struck = tag in ("del", "s", "strike")
     grows: list[float] = []
-    fonts: list[float] = []
+    fonts: dict[str, float] = {}
     starts_tiny = False
     own_sizes: dict[str, bool] = {}
     shrinking: dict[str, float] = {}
     offsets: dict[str, float] = {}  # The least that each may be.
+    positions: set[str] = set()
     unsure = False  # Whether they may not count.
     for declaration in _DECLARATION.findall(css) if readable else ():
         if "\\" in declaration:
@@ -854,20 +876,22 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             # A zoom is no length, but may be worked out from some.
             sizes = value if name == "zoom" else _LENGTH.sub(_in_pixels, value)
             style.doubtful |= any(map(_MAY_HIDE[name].fullmatch, (value, sizes)))
+        edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
             left = sides[3] if len(sides) == 4 else sides[1] if len(sides) > 1 else value
             unsure = unsure or len(sides) > 4 or not all(map(_SIDE.fullmatch, sides))
-        else:
-            left = value if name in ("text-indent", "margin-left", "padding-left") else ""
-            # These may replace the left margin or padding, and such a box may have none.
-            unsure = unsure or _START.match(name) is not None
-            unsure = unsure or (
-                name == "display" and re.match("table-|contents", value) is not None
-            )
-        if left:
-            edge = name.removesuffix("-left")
-            offsets[edge] = min(offsets.get(edge, math.inf), _offset(left, unitless))
+        elif edge == "transform":
+            move = re.search(r"translate(?:x|3d)?\( ?([^(), ]*)", value)
+            left = move[1] if move else "0"
+        if edge:
+            offset = _offset(left, unitless and edge not in ("transform", "translate"))
+            offsets[edge] = min(offsets.get(edge, math.inf), offset if edge != "right" else -offset)
+        # These may replace the left margin or padding, and such a box may have none.
+        unsure = unsure or _START.match(name) is not None
+        unsure = unsure or (name == "display" and re.match("table-|contents", value) is not None)
+        if name == "position":
+            positions.add(value)
         if name in ("scale", "zoom"):
             shrinking[name] = min(shrinking.get(name, 1), _factor(value))
         elif name in ("transform", "-webkit-transform"):
@@ -890,8 +914,9 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             painted = True
         if name in ("font", "font-size"):
             size, doubtful = _font_size(name, value, unitless)
-            if size == "relative":
-                fonts.append(_font_factor(value))
+            if size in ("own", "relative"):
+                factor = _font_factor(value, own=size == "own")
+                fonts[size] = min(fonts.get(size, math.inf), factor)
             value = size
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
@@ -927,6 +952,8 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
+        elif name in ("contain", "content-visibility"):
+            clips = clips or re.search("paint|content|auto", value) is not None
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
         if name in _BOX:
@@ -945,7 +972,7 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     style.papers = frozenset(papers) if painted else None
     won = {name: value for name, (_, value) in wins.items()}
     style.size = won.get("font-size")
-    style.font = min(fonts, default=1)
+    style.font = fonts.get(style.size or "", 1)
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
     display = won.get("display", "")
     if display.startswith("revert") and "hidden" in attrs:
@@ -963,8 +990,15 @@ def _style(tag: str, attrs: Mapping[str, str | None], *, unitless: bool = False)
     style.doubtful |= style.visibility == "collapse"
     if unsure or tag in _TABLE_PARTS:
         offsets = {name: min(offset, 0) for name, offset in offsets.items()}
-    # The first line may start off the page.
-    style.doubtful |= offsets.get("text-indent", 0) < 0 and sum(offsets.values()) <= -100
+    if not positions or "static" in positions:
+        offsets["left"] = min(offsets.get("left", 0), 0)
+    # From the right edge of the page, it moves nothing off the left one.
+    if positions & {"absolute", "fixed"} or offsets.get("right", 0) > 0:
+        offsets.pop("right", None)
+    indent = offsets.pop("text-indent", None)
+    moved = sum(offsets.values())
+    style.moved = min(moved, 0)
+    style.indent = None if indent is None else min(indent + max(moved, 0), 0)
     style.shrink = math.prod(shrinking.values(), start=min(max(seen, 0), 1))
     return style
 
@@ -1020,8 +1054,8 @@ class _FilingHTMLParser(HTMLParser):
         self._clips_at: list[int] = []
         self._tiny_at: list[int] = []
         # What is left of the opacity and size, and of the font size, in each open element
-        # that changes them.
-        self._shrunk: list[tuple[int, float, float]] = []
+        # that changes them, and how far the text and its first line are moved.
+        self._changed: list[tuple[int, float, float, float, float]] = []
         # The index of the form that the next </form> ends, or -1 for one that ended at once.
         self._form: int | None = None
         self._inline_at: list[int] = []  # Those in neither _BLOCKS nor _FORMATTING_TAGS.
@@ -1158,7 +1192,9 @@ class _FilingHTMLParser(HTMLParser):
                     # A late tag adds to the root and shows nothing that is hidden here.
                     self._root.doubtful |= style.visibility == "hidden" or style.size == "zero"
                     self._root.doubtful |= style.clips or style.tiny
-                    self._root.doubtful |= style.shrink < 1 or style.font < 1
+                    self._root.doubtful |= style.shrink < 1
+                    self._root.doubtful |= style.font < (1 if style.size == "relative" else 0.5)
+                    self._root.doubtful |= style.moved + (style.indent or 0) < 0
                     # Filers often set the colors that a browser starts with. They change
                     # nothing unless an earlier tag set others.
                     self._root.doubtful |= any(map(attrs.get, self._links)) or (
@@ -1233,19 +1269,27 @@ class _FilingHTMLParser(HTMLParser):
             self._clips_at.append(index)
         if style.tiny:
             self._tiny_at.append(index)
-        faded = self._set_shrunk(index, style)
-        self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, faded))
+        changed = self._set_change(index, style)
+        self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed))
 
-    def _set_shrunk(self, index: int, style: _Style) -> bool:
-        """Note how small and faint an element makes its text. Return whether that is too much."""
-        if style.shrink == 1 and style.size is None:
+    def _set_change(self, index: int, style: _Style) -> bool:
+        """Note how small, faint and far off an element makes its text.
+
+        Return whether that is too much for a reader.
+        """
+        if not style.changes():
             return False
-        left, font = self._shrunk[-1][1:] if self._shrunk else (1.0, 1.0)
+        around = self._changed[-1][1:] if self._changed else (1.0, 1.0, 0.0, 0.0)
+        left, font, moved, indent = around
         left *= style.shrink
         if style.size is not None:
-            font = font * style.font if style.size == "relative" else 1
-        self._shrunk.append((index, left, font))
-        return left * min(font, 1) < 0.1
+            font = font * style.font if style.size == "relative" else style.font
+        moved += style.moved
+        indent = indent if style.indent is None else style.indent
+        self._changed.append((index, left, font, moved, indent))
+        # Filers set tiny sizes of their own around text with another one.
+        shrinks = style.shrink < 1 or (style.size == "relative" and style.font < 1)
+        return (shrinks and left * min(font, 1) < 0.1) or moved + indent <= -100
 
     def _reads_tags_as_text(self) -> bool:
         return any(map(self._open_at.__getitem__, _TEXT_TAGS))
@@ -1330,9 +1374,9 @@ class _FilingHTMLParser(HTMLParser):
         ended = [index]
         while self._inline_at and self._inline_at[-1] > index:
             ended.append(self._inline_at.pop())
-        colored = shrunk = False
+        colored = changed = False
         for i in ended:
-            shrunk = shrunk or self._open[i].style.shrink < 1 or bool(self._open[i].style.size)
+            changed = changed or self._open[i].style.changes()
             colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
             self._record_hidden(self._open[i])
             self._open_at[self._open[i].tag].pop()
@@ -1348,16 +1392,16 @@ class _FilingHTMLParser(HTMLParser):
             if self._open[i].tag:
                 self._set_colors(i, self._open[i].style)
         inside = []
-        while shrunk and self._shrunk and self._shrunk[-1][0] >= index:
-            inside.append(self._shrunk.pop()[0])
+        while changed and self._changed and self._changed[-1][0] >= index:
+            inside.append(self._changed.pop()[0])
         if len(inside) > _MAX_UNCLOSED:
             self._root.doubtful = True
             del inside[:-_MAX_UNCLOSED]
         for i in reversed(inside):
             element = self._open[i]
-            if element.tag and self._set_shrunk(i, element.style) != element.faded:
+            if element.tag and self._set_change(i, element.style) != element.changed:
                 self._record_hidden(element)
-                element.start, element.faded = self._pos, not element.faded
+                element.start, element.changed = self._pos, not element.changed
         self._track_visibility()
 
     def _close_from(self, index: int) -> None:
@@ -1387,8 +1431,8 @@ class _FilingHTMLParser(HTMLParser):
                 unclosed.append(element)
         while self._colors and self._colors[-1][0] >= index:
             self._colors.pop()
-        while self._shrunk and self._shrunk[-1][0] >= index:
-            self._shrunk.pop()
+        while self._changed and self._changed[-1][0] >= index:
+            self._changed.pop()
         while self._unclosed and self._unclosed[-1][0] >= index:
             self._unclosed.pop()
         if unclosed:
@@ -1401,7 +1445,7 @@ class _FilingHTMLParser(HTMLParser):
             ranges = self._hidden_ranges
         elif style.left_out:
             ranges = self._styled_ranges
-        elif style.doubtful or element.boxed or element.faded:
+        elif style.doubtful or element.boxed or element.changed:
             ranges = self._doubtful_ranges
         else:
             return
@@ -1545,7 +1589,7 @@ class _FilingHTMLParser(HTMLParser):
         attr_map = dict(reversed(attrs))  # The first of two equal names counts.
         if tag == "style" or "stylesheet" in (attr_map.get("rel") or "").lower():
             self._root.doubtful = True  # Its rules may hide any text.
-            self._may_show |= tag != "style"
+            self._may_show |= tag == "link"
         if tag == "meta" and (attr_map.get("name") or "").strip().lower() == "color-scheme":
             self._root.doubtful |= "dark" in (attr_map.get("content") or "").lower()
         if tag == "ix:header":
