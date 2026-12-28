@@ -85,6 +85,17 @@ _QUOTED_CREDENTIAL_ASSIGNMENT = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+_QUOTED_KEY_BARE_VALUE_ASSIGNMENT = re.compile(
+    rf"""
+      (?P<quoted_key_quote>['"])
+      (?P<bare_key>{_KEY_TOKEN})
+      (?P=quoted_key_quote)
+      \s*[:=]\s*
+      (?P<bare_value>(?:(?:bearer|basic)\s+)?[^\s,;}}\]]+)
+      (?P<bare_tail>[^\r\n]*)
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 _BARE_CREDENTIAL_ASSIGNMENT = re.compile(
     rf"""
       (?P<bare_key>(?<!{_KEY_CHARS}){_KEY_TOKEN})
@@ -214,6 +225,7 @@ def _mask_credentials(message: str) -> str:
     text = _URL_USERINFO.sub(r"\g<scheme>[redacted]@", str(message))
     text = _AUTHORIZATION_HEADER.sub("[redacted]", text)
     text = _QUOTED_CREDENTIAL_ASSIGNMENT.sub("[redacted]", text)
+    text = _QUOTED_KEY_BARE_VALUE_ASSIGNMENT.sub(_mask_bare_credential, text)
     text = _BARE_CREDENTIAL_ASSIGNMENT.sub(_mask_bare_credential, text)
     return _AUTH_SCHEME.sub("[redacted]", text)
 
