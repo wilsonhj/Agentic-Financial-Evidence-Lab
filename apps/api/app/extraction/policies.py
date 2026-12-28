@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from uuid import uuid4
 
 from psycopg import sql
-from pydantic import Field, StrictStr
+from pydantic import Field, StrictStr, field_validator
 
 from app.auth import TenantContext
 from app.db import tenant_connection
@@ -34,6 +34,13 @@ class ExtractionPolicyCreate(ClosedModel):
 
     record_threshold: PolicyThreshold | None = None
     field_threshold: PolicyThreshold | None = None
+
+    @field_validator("record_threshold", "field_threshold", mode="before")
+    @classmethod
+    def explicit_null_is_not_omission(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Omit the threshold instead of sending null.")
+        return value
 
 
 def row_to_body(row: dict[str, Any]) -> dict[str, Any]:

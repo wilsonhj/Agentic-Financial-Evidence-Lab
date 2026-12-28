@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Financial Evidence Lab API
-  version: 0.10.0
+  version: 0.11.0
   description: >-
     Frozen v1 contract surface (ADR-0001). This file seeds the M0 freeze:
     conventions (error envelope, idempotency, optimistic concurrency,
@@ -21,7 +21,10 @@ info:
     until pagination lands with a client that can page. Modeling and
     forecasting paths arrive in later minors. v0.10.0 adds optional
     accepted_at, public_at, public_at_basis and timestamp_precision to
-    DocumentMeta (ADR-0034).
+    DocumentMeta (ADR-0034). v0.11.0 adds the owner-only immutable
+    extraction-policy revision/read surface for ADR-0038 (Proposed in
+    https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/546);
+    it carries no approval capability.
 servers:
   - url: /
 # `x-fel-status: planned` on a path item means the contract is frozen but the
@@ -671,6 +674,92 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ExtractionPermissions"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/extraction-policies:
+    post:
+      operationId: createExtractionPolicy
+      summary: Create an immutable extraction policy revision
+      description: >-
+        Owner-only. Inserts the next immutable extraction_policies version;
+        rows are never updated or deleted. Omitted thresholds copy forward
+        from the current version, or use the schema defaults when version 1
+        is bootstrapped. Budget ceilings always copy forward (or use schema
+        defaults for version 1) and are not administrable through this API.
+        Policies order human review only: no confidence value, threshold, or
+        policy change can approve or auto-accept anything. Creation is
+        idempotency-keyed and audited.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExtractionPolicyCreate"
+      responses:
+        "201":
+          description: Immutable extraction policy revision created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExtractionPolicy"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          description: FORBIDDEN. Caller is authenticated but is not an organization owner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: IDEMPOTENCY_KEY_REUSED. The key belongs to a different request body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: VALIDATION_ERROR. Unknown field, non-string/imprecise/out-of-range threshold, or malformed decimal text.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/extraction-policies/current:
+    get:
+      operationId: getCurrentExtractionPolicy
+      summary: Read the current extraction policy version
+      description: >-
+        Owner-only read of the highest immutable policy version for the
+        caller's organization. The current pointer changes only when POST
+        /v1/extraction-policies inserts a new version; the returned row
+        itself is immutable. This read grants no approval capability.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Current extraction policy version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExtractionPolicy"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          description: FORBIDDEN. Caller is authenticated but is not an organization owner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: NOT_FOUND. No extraction policy version exists for the organization.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         default:
           $ref: "#/components/responses/Error"
   /v1/workspaces/{workspaceId}/extraction-runs:
@@ -2951,6 +3040,10 @@ components:
           type: integer
           minimum: 1
           maximum: 600
+    ExtractionPolicyCreate:
+      $ref: "../schemas/extraction-policy-create.schema.json"
+    ExtractionPolicy:
+      $ref: "../schemas/extraction-policy.schema.json"
     ExtractionPermissions:
       type: object
       additionalProperties: false

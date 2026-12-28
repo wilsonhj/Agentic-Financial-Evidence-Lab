@@ -149,7 +149,7 @@ def test_threshold_boundaries_accept_inclusive_zero_and_one(
 
 
 @pytest.mark.parametrize(
-    "value", ["0.0000", "1.001", "-0.001", "1e-3", "0.5 ", 0.5, True]
+    "value", ["0.0000", "1.001", "-0.001", "1e-3", "0.5 ", 0.5, True, None]
 )
 def test_thresholds_reject_out_of_range_imprecise_or_nonstring_values(
     extraction_client, extraction_url, value
