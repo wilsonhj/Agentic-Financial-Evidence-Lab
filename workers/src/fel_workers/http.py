@@ -476,6 +476,7 @@ class ThrottledRetryingClient:
             f"GET {diagnostic_url} failed after {self._max_retries + 1} attempts ({last_error})"
         )
         if last_retry_after is not None and last_retry_status is not None:
+            message += f"; retry after {self._seconds_text(last_retry_after)}s"
             raise RetryLaterError(
                 message,
                 retry_after_seconds=last_retry_after,

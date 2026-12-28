@@ -125,6 +125,7 @@ def test_retry_after_is_propagated_when_retries_are_exhausted() -> None:
         client.get("https://example.invalid/x")
     assert caught.value.retry_after_seconds == 1.0
     assert caught.value.status_code == 429
+    assert "retry after 1s" in str(caught.value)
     assert clock.sleeps == [1.0]
 
 
