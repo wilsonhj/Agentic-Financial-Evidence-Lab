@@ -31,7 +31,7 @@ from fel_workers.extraction.confidence.features import CHECK_CATALOG, SCORE_DEFI
 from fel_workers.extraction.hashing import hash_json, sha256_hex
 from fel_workers.extraction.isotonic import fit
 from fel_workers.extraction.roles.base import load_role_specs
-from fel_workers.extraction.types import WORKFLOW_VERSION
+from fel_workers.extraction.types import STAGE_ORDER, WORKFLOW_VERSION
 from fel_workers.queue import enqueue
 from fel_workers.storage import LocalDirStorageProvider, apply_worker_db_role
 from harness.extraction_cross_stack import ScopedMock
@@ -75,6 +75,22 @@ def score_definition_hash() -> str:
     return hash_json({"version": SCORE_DEFINITION_VERSION, "checks": list(CHECK_CATALOG)})
 
 
+def ontology_hash() -> str:
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "packages"
+        / "ontology"
+        / "fel_ontology"
+        / "data"
+        / "saas-metrics.v1.json"
+    )
+    return hash_json(json.loads(path.read_text()))
+
+
+def workflow_hash() -> str:
+    return hash_json({"version": WORKFLOW_VERSION, "stage_order": list(STAGE_ORDER)})
+
+
 def model_identity_hash(model: dict[str, Any]) -> str:
     return hash_json(
         {
@@ -112,6 +128,14 @@ def validate_case_manifest(case: dict[str, Any]) -> dict[str, Any]:
     _require(
         case["model"]["model_hash"] == model_identity_hash(case["model"]),
         "model.model_hash does not match the pinned model identity and prices",
+    )
+    _require(
+        case["ontology"]["ontology_hash"] == ontology_hash(),
+        "ontology.ontology_hash does not match saas-metrics/v1",
+    )
+    _require(
+        case["workflow"]["workflow_hash"] == workflow_hash(),
+        "workflow.workflow_hash does not match extraction-workflow/v3",
     )
     _require(
         case["score_definition"]["score_definition_hash"] == score_definition_hash(),
@@ -217,6 +241,8 @@ def mock_case() -> dict[str, Any]:
         },
         "prompt": {"template_hash": prompt_bundle_hash()},
         "model": model,
+        "ontology": {"version": "saas-metrics/v1", "ontology_hash": ontology_hash()},
+        "workflow": {"version": WORKFLOW_VERSION, "workflow_hash": workflow_hash()},
         "score_definition": {
             "version": SCORE_DEFINITION_VERSION,
             "score_definition_hash": score_definition_hash(),
@@ -485,6 +511,8 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
         "source_hash": case["source"]["source_hash"],
         "prompt_hash": case["prompt"]["template_hash"],
         "model_hash": case["model"]["model_hash"],
+        "ontology_hash": case["ontology"]["ontology_hash"],
+        "workflow_hash": case["workflow"]["workflow_hash"],
         "score_definition_hash": case["score_definition"]["score_definition_hash"],
         "budget": case["budget"],
         "usage": {

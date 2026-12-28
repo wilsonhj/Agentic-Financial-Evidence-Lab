@@ -330,6 +330,10 @@
   "modes": [
     "kpi"
   ],
+  "ontology": {
+    "ontology_hash": "sha256:d487ccac155df547868ac9612dd023b94e4249efbce699a536ff2ad96c828b05",
+    "version": "saas-metrics/v1"
+  },
   "prompt": {
     "template_hash": "sha256:9747168dd52bd34b5ca9bc85a938ec370c8815e9a3d95bd363c2031bc92928ae"
   },
@@ -352,5 +356,9 @@
     "name": "evaluation",
     "time_disjoint": true,
     "train_end_date": "2026-03-31"
+  },
+  "workflow": {
+    "version": "extraction-workflow/v3",
+    "workflow_hash": "sha256:3de50dbf5d129292140b783ed4ec8222bef15d84210c8e557ac26bf037bb2bad"
   }
 }
