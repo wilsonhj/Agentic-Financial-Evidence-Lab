@@ -500,17 +500,21 @@ def test_reader_fails_closed_when_persisted_span_hash_is_corrupt(
     assert response.json()["error"]["code"] == "INTEGRITY_ERROR"
 
 
-def _corrupt_final_byte(path: Path) -> None:
-    data = path.read_bytes()
-    path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+def _corrupt_byte(path: Path, offset: int = -1) -> None:
+    data = bytearray(path.read_bytes())
+    index = len(data) + offset if offset < 0 else offset
+    data[index] ^= 1
+    path.write_bytes(data)
 
 
+@pytest.mark.parametrize("offset", [0, 150, -1], ids=["start", "middle", "end"])
 def test_reader_fails_closed_when_target_text_changes_outside_cited_span(
     client: TestClient,
     org_fixture: tuple[str, str],
     db_url: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    offset: int,
 ) -> None:
     monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
     ids = _seed_reader(db_url, tmp_path)
@@ -519,7 +523,7 @@ def test_reader_fails_closed_when_target_text_changes_outside_cited_span(
             "SELECT canonical_text_key FROM document_versions WHERE id = %s",
             (ids["selected_version"],),
         ).fetchone()[0]
-    _corrupt_final_byte(tmp_path / key)
+    _corrupt_byte(tmp_path / key, offset)
 
     response = client.get(
         f"/v1/documents/{ids['target_id']}/reader",
@@ -545,7 +549,7 @@ def test_reader_applies_canonical_text_hash_check_to_siblings(
             "SELECT canonical_text_key FROM document_versions WHERE id = %s",
             (ids["sibling_version"],),
         ).fetchone()[0]
-    _corrupt_final_byte(tmp_path / key)
+    _corrupt_byte(tmp_path / key)
     url = f"/v1/documents/{ids['target_id']}/reader"
 
     target_only = client.get(
