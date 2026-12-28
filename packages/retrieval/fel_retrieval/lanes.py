@@ -109,6 +109,20 @@ _PROVENANCE_COLUMNS = (
 # Fixed projection list; assembled once from code-controlled column names so
 # query construction never formats/interpolates a runtime value into SQL text.
 _COLUMNS_SQL = ", ".join(_PROVENANCE_COLUMNS)
+# Same fixed order after the exact-scan CTE renames the source tables. Keep in
+# sync with _PROVENANCE_COLUMNS; row mapping is positional.
+_FILTERED_PROVENANCE_COLUMNS = (
+    "filtered.id",
+    "filtered.kind",
+    "filtered.source_span_id",
+    "filtered.document_version_id",
+    "filtered.document_id",
+    "filtered.published_at",
+    "filtered.financial_fact_id",
+    "filtered.table_id",
+    "filtered.table_row_index",
+)
+_FILTERED_COLUMNS_SQL = ", ".join(_FILTERED_PROVENANCE_COLUMNS)
 
 
 def _score_str(value: float) -> str:
@@ -186,14 +200,23 @@ def _row_to_candidate(
     )
 
 
+def _requires_exact_dense_scan(query: LaneQuery) -> bool:
+    """Entity/document narrowing must not depend on approximate graph recall."""
+    return query.entity_id is not None or query.document_ids is not None
+
+
 def dense_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
-    """Cosine HNSW dense lane over the pinned index's embeddings.
+    """Cosine dense lane over the pinned index's embeddings.
 
     Joins embeddings to items on the schema's composite key so the pin holds
     through the join, applies cutoff/entity/document/form/period/corpus
     filters, and orders by cosine distance ascending with ``id`` as a stable
-    tie-break. ``iterative_scan=relaxed_order`` keeps filtered top-k recall
-    stable (ADR-0006).
+    tie-break. Corpus-wide scans use cosine HNSW with
+    ``iterative_scan=relaxed_order`` (ADR-0006). Entity/document-scoped scans
+    instead materialize the filtered relational rows before ordering them by
+    vector distance: the relational filters can still use their B-tree
+    indexes, but the vector ordering is exact and cannot be truncated by HNSW
+    iterative-scan limits or duplicate-vector graph degradation (#486).
     """
     if query.query_vector is None:
         raise ValueError("dense_lane requires query.query_vector")
@@ -203,25 +226,52 @@ def dense_lane(conn: DBConnection, query: LaneQuery) -> list[LaneCandidate]:
     clauses, params = _filter_clauses(query, kind=None)
     # Assembled purely from code-controlled fragments (no value interpolation);
     # every runtime value below travels as a bound %s parameter.
-    sql = " ".join(
-        [
-            "WITH v AS (SELECT %s::halfvec(512) AS qv)",
-            "SELECT",
-            _COLUMNS_SQL,
-            ", (re.embedding <=> v.qv) AS distance",
-            "FROM retrieval_embeddings re",
-            "JOIN retrieval_items ri",
-            "ON ri.id = re.retrieval_item_id",
-            "AND ri.index_version_id = re.index_version_id",
-            "AND ri.content_sha256 = re.content_sha256",
-            "JOIN documents d ON d.id = ri.document_id",
-            "CROSS JOIN v",
-            "WHERE",
-            " AND ".join(clauses),
-            "ORDER BY distance ASC, ri.id ASC",
-            "LIMIT %s",
-        ]
-    )
+    if _requires_exact_dense_scan(query):
+        sql = " ".join(
+            [
+                "WITH v AS (SELECT %s::halfvec(512) AS qv),",
+                "filtered AS MATERIALIZED (",
+                "SELECT",
+                _COLUMNS_SQL,
+                ", re.embedding",
+                "FROM retrieval_embeddings re",
+                "JOIN retrieval_items ri",
+                "ON ri.id = re.retrieval_item_id",
+                "AND ri.index_version_id = re.index_version_id",
+                "AND ri.content_sha256 = re.content_sha256",
+                "JOIN documents d ON d.id = ri.document_id",
+                "WHERE",
+                " AND ".join(clauses),
+                ")",
+                "SELECT",
+                _FILTERED_COLUMNS_SQL,
+                ", (filtered.embedding <=> v.qv) AS distance",
+                "FROM filtered",
+                "CROSS JOIN v",
+                "ORDER BY distance ASC, filtered.id ASC",
+                "LIMIT %s",
+            ]
+        )
+    else:
+        sql = " ".join(
+            [
+                "WITH v AS (SELECT %s::halfvec(512) AS qv)",
+                "SELECT",
+                _COLUMNS_SQL,
+                ", (re.embedding <=> v.qv) AS distance",
+                "FROM retrieval_embeddings re",
+                "JOIN retrieval_items ri",
+                "ON ri.id = re.retrieval_item_id",
+                "AND ri.index_version_id = re.index_version_id",
+                "AND ri.content_sha256 = re.content_sha256",
+                "JOIN documents d ON d.id = ri.document_id",
+                "CROSS JOIN v",
+                "WHERE",
+                " AND ".join(clauses),
+                "ORDER BY distance ASC, ri.id ASC",
+                "LIMIT %s",
+            ]
+        )
     exec_params = [format_halfvec(query.query_vector), *params, query.top_k]
     rows = conn.execute(sql, tuple(exec_params)).fetchall()
     candidates: list[LaneCandidate] = []
