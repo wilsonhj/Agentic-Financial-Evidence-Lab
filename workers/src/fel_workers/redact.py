@@ -73,43 +73,30 @@ def _quoted(name: str, *, unclosed_to_line_end: bool = False) -> str:
 
 # Mapping/JSON reprs put a closing quote between the key and separator. Values
 # may use the opposite quote, contain escaped delimiters, or carry a Python
-# bytes/string prefix.
-_QUOTED_CREDENTIAL_ASSIGNMENT = re.compile(
+# bytes/string prefix. One pattern covers quoted and unquoted keys; the scanner
+# below decides how much of an unquoted value to consume after classifying the
+# key, so masking one weak key cannot hide a stronger assignment later on the
+# same line.
+_CREDENTIAL_ASSIGNMENT = re.compile(
     rf"""
-      (?P<key_quote>['"])
-      {_KEY_TOKEN}
-      (?P=key_quote)
-      \s*[:=]\s*
-      [bBrRuUfF]{{0,2}}
-      {_quoted("value_quote", unclosed_to_line_end=True)}
-    """,
-    re.IGNORECASE | re.VERBOSE,
-)
-_QUOTED_KEY_BARE_VALUE_ASSIGNMENT = re.compile(
-    rf"""
-      (?P<quoted_key_quote>['"])
-      (?P<bare_key>{_KEY_TOKEN})
-      (?P=quoted_key_quote)
-      \s*[:=]\s*
-      (?P<bare_value>(?:(?:bearer|basic)\s+)?[^\s,;}}\]]+)
-      (?P<bare_tail>[^\r\n]*)
-    """,
-    re.IGNORECASE | re.VERBOSE,
-)
-_BARE_CREDENTIAL_ASSIGNMENT = re.compile(
-    rf"""
-      (?P<bare_key>(?<!{_KEY_CHARS}){_KEY_TOKEN})
+      (?:
+        (?P<quoted_key_quote>['"])
+        (?P<quoted_key>{_KEY_TOKEN})
+        (?P=quoted_key_quote)
+        |
+        (?P<bare_key>(?<!{_KEY_CHARS}){_KEY_TOKEN})
+      )
       \s*[:=]\s*
       (?:
         [bBrRuUfF]{{0,2}}
-        {_quoted("bare_value_quote", unclosed_to_line_end=True)}
+        {_quoted("value_quote", unclosed_to_line_end=True)}
         |
         (?P<bare_value>(?:(?:bearer|basic)\s+)?[^\s,;}}\]]+)
-        (?P<bare_tail>[^\r\n]*)
       )
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+_LINE_END = re.compile(r"[\r\n]")
 _STRONG_CREDENTIAL_SUFFIXES = (
     "secret",
     "secret_key",
@@ -172,15 +159,34 @@ def _clearly_credential_key(key: str) -> bool:
     )
 
 
-def _mask_bare_credential(match: re.Match[str]) -> str:
-    value = match.group("bare_value")
-    if value is None:
-        return "[redacted]"
-    tail = match.group("bare_tail") or ""
-    scheme_prefixed = value.lower().startswith(("bearer ", "basic "))
-    if scheme_prefixed or _clearly_credential_key(match.group("bare_key")):
-        return "[redacted]"
-    return "[redacted]" + tail
+def _mask_credential_assignments(text: str) -> str:
+    """Mask assignment matches while preserving linear scanning.
+
+    Quoted values end at their closing quote (or line end when unclosed). An
+    unquoted value for a clearly credential-shaped key, or one explicitly
+    prefixed by Bearer/Basic, is ambiguous with ordinary prose; for those the
+    scanner skips through the line end. Weak operational names consume only
+    their first value token, which keeps following diagnostics readable and
+    still allows a later credential on the same line to be seen.
+    """
+    pieces: list[str] = []
+    pos = 0
+    for match in _CREDENTIAL_ASSIGNMENT.finditer(text):
+        if match.start() < pos:
+            continue
+        end = match.end()
+        value = match.group("bare_value")
+        if value is not None:
+            key = match.group("quoted_key") or match.group("bare_key")
+            scheme_prefixed = value.lower().startswith(("bearer ", "basic "))
+            if scheme_prefixed or _clearly_credential_key(key):
+                line_end = _LINE_END.search(text, end)
+                end = line_end.start() if line_end is not None else len(text)
+        pieces.append(text[pos : match.start()])
+        pieces.append("[redacted]")
+        pos = end
+    pieces.append(text[pos:])
+    return "".join(pieces)
 
 
 _AUTH_SCHEME = re.compile(r"\b(?:bearer|basic)\s+\S[^\r\n]*", re.IGNORECASE)
@@ -220,13 +226,9 @@ _QUOTED = re.compile(_quoted("lit_quote"))
 
 
 def _mask_credentials(message: str) -> str:
-    # Match quoted-key assignments first: the bare-key expression cannot cross
-    # the closing quote between ``'api_key'`` and ``:``.
     text = _URL_USERINFO.sub(r"\g<scheme>[redacted]@", str(message))
     text = _AUTHORIZATION_HEADER.sub("[redacted]", text)
-    text = _QUOTED_CREDENTIAL_ASSIGNMENT.sub("[redacted]", text)
-    text = _QUOTED_KEY_BARE_VALUE_ASSIGNMENT.sub(_mask_bare_credential, text)
-    text = _BARE_CREDENTIAL_ASSIGNMENT.sub(_mask_bare_credential, text)
+    text = _mask_credential_assignments(text)
     return _AUTH_SCHEME.sub("[redacted]", text)
 
 

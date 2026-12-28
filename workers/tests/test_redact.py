@@ -172,6 +172,19 @@ def test_incidental_sensitive_key_names_keep_following_diagnostics(message: str)
     assert redact_job_error_text(message) == "[redacted] while parsing row 7"
 
 
+def test_incidental_key_does_not_hide_a_later_credential_on_the_same_line() -> None:
+    out = redact_job_error_text("token_count=42 password=FAKELATER while parsing")
+
+    assert out == "[redacted] [redacted]"
+
+
+@pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
+def test_quoted_incidental_key_does_not_hide_a_later_credential(redact) -> None:
+    out = redact("{'token_count': 42, 'password': FAKELATER} while parsing")
+
+    assert "FAKELATER" not in out
+
+
 @pytest.mark.parametrize(("message", "secret"), _AUTH_HEADER_CASES)
 def test_authorization_header_credential_is_masked_for_any_scheme(
     message: str, secret: str
@@ -301,6 +314,11 @@ _ADVERSARIAL = {
     "password-semicolon-run": "password=" + "FAKE;" * 30_000,
     "dsn-space-password-run": "postgresql://u:" + "FAKE " * 30_000 + "@host/db",
     "dsn-space-passwords": "postgresql://u:FAKE A@host/db " * 10_000,
+    "nonsensitive-key-run": "a" * 200_000,
+    "weak-assignment-run": "token_count=1 " * 15_000,
+    "weak-then-strong-line": ("token_count=1 " * 10_000) + "password=" + ("FAKE " * 20_000),
+    "strong-assignment-run": "password=FAKE " * 20_000,
+    "mixed-assignment-lines": "token_count=1 password=FAKE\n" * 8_000,
 }
 
 
