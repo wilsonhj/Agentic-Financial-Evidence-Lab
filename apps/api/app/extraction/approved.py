@@ -182,7 +182,58 @@ def create_many(
                 "validation_context": context,
             }
         )
-    data = Jsonb(entries)
+    shared = []
+    shared_pools = {
+        key: []
+        for key in (
+            "comparability_key",
+            "evidence_manifest",
+            "evidence_manifest_hash",
+            "ontology_version",
+            "validation_context",
+        )
+    }
+
+    def shared_index(kind: str, value: Any) -> int:
+        pool = shared_pools[kind]
+        for index in pool:
+            if shared[index] == value:
+                return index
+        shared.append(value)
+        index = len(shared) - 1
+        pool.append(index)
+        return index
+
+    version_inputs = []
+    for entry in entries:
+        version_inputs.append(
+            {
+                **{
+                    key: entry[key]
+                    for key in (
+                        "record_id",
+                        "version_id",
+                        "origin_proposal_id",
+                        "payload",
+                    )
+                },
+                "comparability_key_index": shared_index(
+                    "comparability_key", entry["comparability_key"]
+                ),
+                "evidence_manifest_index": shared_index(
+                    "evidence_manifest", entry["evidence_manifest"]
+                ),
+                "evidence_manifest_hash_index": shared_index(
+                    "evidence_manifest_hash", entry["evidence_manifest_hash"]
+                ),
+                "ontology_version_index": shared_index(
+                    "ontology_version", entry["ontology_version"]
+                ),
+                "context_index": shared_index("validation_context", entry["validation_context"]),
+            }
+        )
+    data = Jsonb(version_inputs)
+    shared_data = Jsonb(shared)
     # Financial payload/evidence/context belong only to the immutable version
     # insertion. Keep identity/head bindings proportional to their own columns.
     records = Jsonb(
@@ -198,49 +249,70 @@ def create_many(
         "AS x(record_id uuid,kind text,metric_id text,entity_id uuid)",
         (ctx.org_id, workspace_id, records),
     )
-    conn.execute(
+    inserted = conn.execute(
         "INSERT INTO approved_extraction_versions(id,org_id,record_id,version,parent_version_id,"
         "origin_proposal_id,payload,comparability_key,evidence_manifest,evidence_manifest_hash,"
         "ontology_version,normalizer_version,validator_version,approved_by,approval_reason,"
         "validation_context) "
         "SELECT x.version_id,%s,x.record_id,1,NULL,x.origin_proposal_id,x.payload,"
-        "x.comparability_key,x.evidence_manifest,x.evidence_manifest_hash,x.ontology_version,"
-        "%s,%s,%s,%s,x.validation_context FROM jsonb_to_recordset(%s) AS x("
+        "c.shared->x.comparability_key_index,c.shared->x.evidence_manifest_index,"
+        "c.shared->>x.evidence_manifest_hash_index,c.shared->>x.ontology_version_index,"
+        "%s,%s,%s,%s,c.shared->x.context_index FROM jsonb_to_recordset(%s) AS x("
         "record_id uuid,version_id uuid,origin_proposal_id uuid,payload jsonb,"
-        "comparability_key jsonb,evidence_manifest jsonb,evidence_manifest_hash text,"
-        "ontology_version text,validation_context jsonb)",
-        (ctx.org_id, NORMALIZER_VERSION, VALIDATOR_VERSION, ctx.user_id, reason, data),
-    )
+        "comparability_key_index integer,evidence_manifest_index integer,"
+        "evidence_manifest_hash_index integer,ontology_version_index integer,"
+        "context_index integer) "
+        "CROSS JOIN (SELECT %s AS shared) c "
+        "RETURNING id,record_id,created_at,"
+        "octet_length(payload::text)+octet_length(evidence_manifest::text)+"
+        "COALESCE(octet_length(validation_context::text),0) AS size",
+        (
+            ctx.org_id,
+            NORMALIZER_VERSION,
+            VALIDATOR_VERSION,
+            ctx.user_id,
+            reason,
+            data,
+            shared_data,
+        ),
+    ).fetchall()
     conn.execute(
         "UPDATE approved_extraction_records r SET current_version_id=x.version_id,version=1 "
         "FROM jsonb_to_recordset(%s) AS x(record_id uuid,version_id uuid) "
         "WHERE r.id=x.record_id AND r.org_id=%s",
         (heads, ctx.org_id),
     )
-    version_ids = [entry["version_id"] for entry in entries]
-    sizes = conn.execute(
-        "SELECT id,record_id,octet_length(payload::text)+octet_length(evidence_manifest::text)+"
-        "COALESCE(octet_length(validation_context::text),0) AS size "
-        "FROM approved_extraction_versions WHERE id=ANY(%s::uuid[]) AND org_id=%s",
-        (version_ids, ctx.org_id),
-    ).fetchall()
-    if len(sizes) != len(entries):
+    if len(inserted) != len(entries):
         raise api_error(404, "NOT_FOUND", "Approved extraction not found.")
-    for size in sizes:
-        if size["size"] > 1048576:
-            raise reads.too_large(str(size["record_id"]))
-    rows = conn.execute(
-        "SELECT v.id AS version_id,v.record_id,v.parent_version_id,v.version,r.kind,r.metric_id,"
-        "v.payload,v.evidence_manifest,v.evidence_manifest_hash,v.ontology_version,v.approved_by,"
-        "v.created_at,v.approval_reason,v.normalizer_version,v.validator_version,"
-        "v.validation_context FROM approved_extraction_versions v "
-        "JOIN approved_extraction_records r ON r.id=v.record_id AND r.org_id=v.org_id "
-        "WHERE v.id=ANY(%s::uuid[]) AND v.org_id=%s",
-        (version_ids, ctx.org_id),
-    ).fetchall()
-    if len(rows) != len(entries):
-        raise api_error(404, "NOT_FOUND", "Approved extraction not found.")
-    bodies = {str(row["record_id"]): _project(row, str(row["record_id"])) for row in rows}
+    inserted_by_id = {str(row["id"]): row for row in inserted}
+    bodies = {}
+    for entry in entries:
+        stored = inserted_by_id.get(entry["version_id"])
+        if stored is None or str(stored["record_id"]) != entry["record_id"]:
+            raise api_error(404, "NOT_FOUND", "Approved extraction not found.")
+        if stored["size"] > 1048576:
+            raise reads.too_large(entry["record_id"])
+        bodies[entry["record_id"]] = _project(
+            {
+                "version_id": entry["version_id"],
+                "record_id": entry["record_id"],
+                "parent_version_id": None,
+                "version": 1,
+                "kind": entry["kind"],
+                "metric_id": entry["metric_id"],
+                "payload": entry["payload"],
+                "evidence_manifest": entry["evidence_manifest"],
+                "evidence_manifest_hash": entry["evidence_manifest_hash"],
+                "ontology_version": entry["ontology_version"],
+                "approved_by": ctx.user_id,
+                "created_at": stored["created_at"],
+                "approval_reason": reason,
+                "normalizer_version": NORMALIZER_VERSION,
+                "validator_version": VALIDATOR_VERSION,
+                "validation_context": entry["validation_context"],
+            },
+            entry["record_id"],
+        )
     return [
         {
             "record_id": entry["record_id"],

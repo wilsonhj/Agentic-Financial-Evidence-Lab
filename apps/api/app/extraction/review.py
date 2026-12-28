@@ -256,24 +256,21 @@ def _apply(
                 )
             )
         else:
+            contexts_by_run = {}
+            review_inputs = []
+            for pid in ids:
+                run_id = str(selected[pid]["run_id"])
+                if run_id not in contexts_by_run:
+                    contexts_by_run[run_id] = validation.source_context(
+                        {run_id: locked_runs[run_id]}
+                    )
+                review_inputs.append((result.drafts[pid], contexts_by_run[run_id]))
             approvals.extend(
                 approved.create_many(
                     conn,
                     ctx,
                     workspace_id,
-                    [
-                        (
-                            result.drafts[pid],
-                            validation.source_context(
-                                {
-                                    str(selected[pid]["run_id"]): locked_runs[
-                                        str(selected[pid]["run_id"])
-                                    ]
-                                }
-                            ),
-                        )
-                        for pid in ids
-                    ],
+                    review_inputs,
                     body["reason"],
                 )
             )

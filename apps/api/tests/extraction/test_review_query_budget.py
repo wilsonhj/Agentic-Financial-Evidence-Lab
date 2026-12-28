@@ -63,6 +63,7 @@ def test_100_item_review_has_bounded_sql_round_trips(
         }
     calls = []
     record_binding_bytes = []
+    version_binding_bytes = []
     original = psycopg.Connection.execute
 
     def counted(conn, query, *args, **kwargs):
@@ -71,6 +72,10 @@ def test_100_item_review_has_bounded_sql_round_trips(
             ("INSERT INTO approved_extraction_records", "UPDATE approved_extraction_records")
         ):
             record_binding_bytes.extend(
+                len(json.dumps(value.obj).encode()) for value in args[0] if isinstance(value, Jsonb)
+            )
+        if str(query).startswith("INSERT INTO approved_extraction_versions"):
+            version_binding_bytes.extend(
                 len(json.dumps(value.obj).encode()) for value in args[0] if isinstance(value, Jsonb)
             )
         return original(conn, query, *args, **kwargs)
@@ -104,6 +109,9 @@ def test_100_item_review_has_bounded_sql_round_trips(
     # Record identity/head writes need no financial payload, evidence or context.
     # A bounded binding budget prevents resending those large version-only fields.
     assert sum(record_binding_bytes) <= 50_000, record_binding_bytes
+    # Shared provenance is still copied into every immutable version row, but a
+    # 100-item batch must not serialize one transport copy of it per row.
+    assert sum(version_binding_bytes) <= 100_000, version_binding_bytes
 
 
 def test_bulk_insert_failure_rolls_back_records_versions_and_receipt(
