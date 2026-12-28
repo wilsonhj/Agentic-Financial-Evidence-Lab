@@ -244,6 +244,11 @@ def test_dense_lane_filtered_exact_top_k_with_duplicate_vectors(
         query_filter = {"document_ids": (target.document_id,)}
 
     query_vector = MockEmbeddingProvider(512).embed([fx["repeated"]])[0]
+    # Simulate production-scale iterative-scan exhaustion without inserting tens
+    # of thousands of vectors: the exact relational scan must not inherit an
+    # HNSW scan budget. When the planner uses HNSW, this low budget reproduces
+    # the former approximate query's post-filter truncation mechanism.
+    pg_conn.execute("SET hnsw.max_scan_tuples = 1")
     top_k = 100
     exact_matches = 5
     lane_query = LaneQuery(
