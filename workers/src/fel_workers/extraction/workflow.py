@@ -373,6 +373,7 @@ def _stage_input_payload(state: WorkflowState, step_name: str) -> Any:
             "validator_version": VALIDATOR_VERSION,
             "unit_policy_version": UNIT_POLICY_VERSION,
             "range_policy_version": RANGE_POLICY_VERSION,
+            "confidence_calibration": req.input_manifest.get("confidence_calibration"),
         }
     if step_name == "verify_citations":
         return {"validated_count": len(state.validated)}

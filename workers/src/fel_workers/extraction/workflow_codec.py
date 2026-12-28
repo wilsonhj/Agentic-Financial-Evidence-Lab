@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from fel_workers.extraction.confidence.scoring import UNSCORED
 from fel_workers.extraction.errors import CutoffViolation, IntegrityError
 from fel_workers.extraction.hashing import sha256_hex
 from fel_workers.extraction.types import MODE_STAGES, EvidenceBlock, WorkflowState
@@ -99,6 +100,8 @@ def _restore_output(state: WorkflowState, step_name: str, output: Any) -> None:
             run_id=state.request.run_id,
             payloads=state.normalized,
             evidence_by_span=dict(evidence_map(state.evidence)),
+            confidence_pinset=state.request.input_manifest.get("confidence_calibration", UNSCORED),
+            as_of=state.request.as_of,
         )
         state.validated = rebuilt.proposals
         state.conflicts = rebuilt.conflicts
