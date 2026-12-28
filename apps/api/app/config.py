@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from decimal import Decimal
+
+
+def _positive_float_env(name: str, default: float) -> float:
+    value = float(os.environ.get(name, str(default)))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive finite number")
+    return value
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    value = int(os.environ.get(name, str(default)))
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
 
 
 @dataclass(frozen=True)
@@ -67,9 +82,20 @@ class Settings:
     rate_limit_burst: float = field(
         default_factory=lambda: float(os.environ.get("FEL_RATE_LIMIT_BURST", "20"))
     )
-    # Connection pool sizing (#191).
+    # Connection pool sizing and bounds (#191, #496). The defaults keep an
+    # unreachable database from holding a request for the psycopg-pool default
+    # of 30 seconds while leaving short busy-pool waits unaffected.
     db_pool_min: int = field(default_factory=lambda: int(os.environ.get("FEL_DB_POOL_MIN", "1")))
     db_pool_max: int = field(default_factory=lambda: int(os.environ.get("FEL_DB_POOL_MAX", "10")))
+    db_pool_timeout: float = field(
+        default_factory=lambda: _positive_float_env("FEL_DB_POOL_TIMEOUT", 2.0)
+    )
+    db_connect_timeout: int = field(
+        default_factory=lambda: _positive_int_env("FEL_DB_CONNECT_TIMEOUT", 2)
+    )
+    db_statement_timeout_ms: int = field(
+        default_factory=lambda: _positive_int_env("FEL_DB_STATEMENT_TIMEOUT_MS", 3000)
+    )
 
 
 def settings() -> Settings:

@@ -42,6 +42,7 @@ from psycopg.rows import dict_row
 
 from app.auth import TenantContext
 from app.config import settings
+from app.errors import DatabaseUnavailableCause, DatabaseUnavailableError
 
 # url -> psycopg_pool.ConnectionPool. Guarded by _POOL_LOCK.
 _POOLS: dict[str, Any] = {}
@@ -65,7 +66,8 @@ def _new_pool(url: str) -> Any:
         url,
         min_size=cfg.db_pool_min,
         max_size=cfg.db_pool_max,
-        kwargs={"row_factory": dict_row},
+        timeout=cfg.db_pool_timeout,
+        kwargs={"row_factory": dict_row, "connect_timeout": cfg.db_connect_timeout},
         # Opened explicitly below: the constructor's implicit open is
         # deprecated in psycopg_pool 3.2+.
         open=False,
@@ -108,6 +110,14 @@ def close_pools() -> None:
 atexit.register(close_pools)
 
 
+def _database_unavailable_cause(exc: psycopg.OperationalError) -> DatabaseUnavailableCause:
+    if type(exc).__name__ == "PoolTimeout":
+        return "pool_wait_timeout"
+    if isinstance(exc, psycopg.errors.QueryCanceled):
+        return "query_timeout"
+    return "connection_unavailable"
+
+
 @contextmanager
 def tenant_connection(
     ctx: TenantContext, *, snapshot_read: bool = False
@@ -118,17 +128,25 @@ def tenant_connection(
     every statement observes one PostgreSQL snapshot. Ordinary single-query
     request paths retain the default transaction characteristics.
     """
-    url = settings().database_url
+    cfg = settings()
+    url = cfg.database_url
     if url is None:
         raise RuntimeError("FEL_DATABASE_URL is not configured")
     claims = json.dumps({"org_id": ctx.org_id, "sub": ctx.user_id, "role": ctx.role})
-    with pool_for(url).connection() as pooled:
-        conn: psycopg.Connection[dict[str, Any]] = pooled
-        with conn.transaction():
-            if snapshot_read:
-                # Must be the first statement after BEGIN. Values are fixed
-                # literals rather than caller-controlled SQL.
-                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            conn.execute("SET LOCAL ROLE fel_app")
-            conn.execute("SELECT set_config('request.jwt.claims', %s, true)", (claims,))
-            yield conn
+    try:
+        with pool_for(url).connection(timeout=cfg.db_pool_timeout) as pooled:
+            conn: psycopg.Connection[dict[str, Any]] = pooled
+            with conn.transaction():
+                if snapshot_read:
+                    # Must be the first statement after BEGIN. Values are fixed
+                    # literals rather than caller-controlled SQL.
+                    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                conn.execute(
+                    "SELECT set_config('statement_timeout', %s, true)",
+                    (f"{cfg.db_statement_timeout_ms}ms",),
+                )
+                conn.execute("SET LOCAL ROLE fel_app")
+                conn.execute("SELECT set_config('request.jwt.claims', %s, true)", (claims,))
+                yield conn
+    except psycopg.OperationalError as exc:
+        raise DatabaseUnavailableError(_database_unavailable_cause(exc)) from exc
