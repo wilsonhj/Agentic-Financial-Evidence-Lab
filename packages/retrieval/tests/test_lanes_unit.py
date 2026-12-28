@@ -115,9 +115,10 @@ def test_dense_lane_uses_exact_scan_for_entity_or_document_filters(
     dense_lane(conn, _base_query(**override))
     sql, _ = conn.select_call()
     assert "filtered AS MATERIALIZED" in sql
-    assert "(filtered.embedding <=> v.qv) AS distance" in sql
-    assert "(re.embedding <=> v.qv) AS distance" not in sql
-    assert "ORDER BY distance ASC, filtered.id ASC" in sql
+    assert "(re.embedding <=> v.qv) AS distance" in sql
+    assert "filtered.embedding" not in sql
+    assert "filtered.distance AS distance" in sql
+    assert "ORDER BY filtered.distance ASC, filtered.id ASC" in sql
 
 
 def test_dense_lane_keeps_hnsw_shape_without_entity_or_document_filters() -> None:
