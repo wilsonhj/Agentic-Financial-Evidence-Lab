@@ -35,7 +35,11 @@ from psycopg import conninfo
 
 from fel_providers.mocks import MockStorageProvider
 from fel_workers import queue
-from fel_workers.consumer import entity_id_for_cik, run_worker
+from fel_workers.consumer import (
+    INGESTION_QUARANTINED_JOB_CODE,
+    entity_id_for_cik,
+    run_worker,
+)
 from fel_workers.ingestion.discovery import (
     JOB_KIND_SEC_DISCOVERY,
     JOB_KIND_SEC_FILING_FETCH,
@@ -73,6 +77,7 @@ EXPECTED_RESTATED = 8
 EXPECTED_QUARANTINE_DISTRIBUTION = {"UNKNOWN_CONTEXT": 3, "UNKNOWN_FORMAT": 3}
 EXPECTED_INLINE_FACT_TAGS = EXPECTED_PARSED * 6
 EXPECTED_JOBS = 70  # 20 discovery + 50 fetch
+EXPECTED_SUCCEEDED_JOBS = EXPECTED_JOBS - EXPECTED_QUARANTINED
 
 
 def _cohort_tickers() -> list[str]:
@@ -192,14 +197,20 @@ def test_synthetic_run_records_per_job_terminal_outcomes(
     jobs = synthetic_report["pipeline"]["jobs"]
     assert jobs["discovery_expected"] == EXPECTED_ISSUERS
     assert jobs["fetch_expected"] == EXPECTED_DOCUMENTS
-    assert jobs["terminal_counts"] == {"succeeded": EXPECTED_JOBS}
+    assert jobs["terminal_counts"] == {
+        "failed": EXPECTED_QUARANTINED,
+        "succeeded": EXPECTED_SUCCEEDED_JOBS,
+    }
     assert jobs["pending"] == 0
     assert jobs["missing_fetch_jobs"] == []
     assert jobs["backlog_after_run"] == 0
-    assert jobs["failures"] == []
+    assert len(jobs["failures"]) == EXPECTED_QUARANTINED
+    for failure in jobs["failures"]:
+        assert failure["status"] == "failed"
+        assert failure["error_code"] == INGESTION_QUARANTINED_JOB_CODE
     assert jobs["surplus_fetch_jobs"] == []
     assert jobs["stale_fetch_jobs"] == []
-    assert synthetic_report["pipeline"]["jobs_completed"] == EXPECTED_JOBS
+    assert synthetic_report["pipeline"]["jobs_completed"] == EXPECTED_SUCCEEDED_JOBS
 
 
 def test_synthetic_run_is_never_acceptance_grade(synthetic_report: dict[str, Any]) -> None:
@@ -323,8 +334,11 @@ def test_reset_rerun_reproduces_identical_metrics(
     assert first["cohort"] == second["cohort"]
     assert first["run"]["run_id"] != second["run"]["run_id"]
     # Each pass starts from an empty queue, so both fully re-execute.
-    assert second["pipeline"]["jobs_completed"] == EXPECTED_JOBS
-    assert second["pipeline"]["jobs"]["terminal_counts"] == {"succeeded": EXPECTED_JOBS}
+    assert second["pipeline"]["jobs_completed"] == EXPECTED_SUCCEEDED_JOBS
+    assert second["pipeline"]["jobs"]["terminal_counts"] == {
+        "failed": EXPECTED_QUARANTINED,
+        "succeeded": EXPECTED_SUCCEEDED_JOBS,
+    }
 
 
 def test_cohort_file_is_never_modified(qa_database_url: str, tmp_path: pathlib.Path) -> None:

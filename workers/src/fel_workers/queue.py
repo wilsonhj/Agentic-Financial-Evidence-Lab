@@ -305,9 +305,11 @@ def dead_letter(
     """Park the job ``failed`` NOW, regardless of attempts left (#146).
 
     ``fail`` requeues until ``max_attempts``; that is wrong for a job whose
-    extraction run is already terminal, because frozen 0004 will never let a
-    retry reopen the run. False means the lease was lost and nothing was written.
-    ``code`` is the bounded operator-facing cause in the durable error envelope.
+    domain outcome is already terminal. Frozen 0004 never lets a retry reopen a
+    terminal extraction run, and an unchanged parser/normalizer pair cannot
+    repair an ingestion quarantine. False means the lease was lost and nothing
+    was written. ``code`` is the bounded operator-facing cause in the durable
+    error envelope.
     """
     return _terminal_write(conn, job, status="failed", code=code, message=message)
 

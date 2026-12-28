@@ -24,7 +24,11 @@ Exit codes are PHASE-AWARE — "work starts" at the first enqueue:
 - 1 = ANY failure after work starts — failed/pending/missing/surplus/
   stale jobs, an exhausted iteration budget, a mid-run harness invariant
   failure (e.g. corpus rows referencing blobs absent from this run's
-  storage), or a database connection lost mid-run. The report is written
+  storage), or a database connection lost mid-run. An expected fetch job
+  dead-lettered with ``INGESTION_QUARANTINED`` is not itself a harness
+  failure: it is the pipeline's measured terminal data-quality outcome for
+  that accession, counted in the acceptance gate's quarantine-rate threshold.
+  The report is written
   where possible: the full corpus-qa-report/v1 when accounting completed,
   otherwise a best-effort corpus-qa-failure/v1 report (filesystem JSON —
   it is written even when the database connection is dead) naming the
@@ -85,9 +89,12 @@ against the expected snapshot: fetch jobs outside the snapshot (filings
 that appeared between the harness's listing and the discovery job's own
 listing) are recorded as the SURPLUS set, and every expected fetch job's
 ``created_at`` must postdate the run start (staleness belt-and-braces).
-A run that leaves any job — expected or surplus — failed/pending/missing,
-carries stale expected fetch jobs, or exhausts its iteration budget with
-a backlog, is a RUN FAILURE (nonzero exit; report marked non-acceptance).
+A run that leaves any non-quarantine expected job or any surplus job
+failed/pending/missing, carries stale expected fetch jobs, or exhausts its
+iteration budget with a backlog, is a RUN FAILURE (nonzero exit; report
+marked non-acceptance). Expected-accession terminal quarantines are corpus
+outcomes, not harness failures, because their accessions are inside the
+measured expected set.
 """
 
 from __future__ import annotations
@@ -113,7 +120,7 @@ from psycopg.rows import dict_row
 from fel_providers.interfaces import SecClient, StorageProvider
 from fel_providers.mocks import MockStorageProvider
 from fel_workers import queue
-from fel_workers.consumer import entity_id_for_cik, run_worker
+from fel_workers.consumer import INGESTION_QUARANTINED_JOB_CODE, entity_id_for_cik, run_worker
 from fel_workers.ingestion.discovery import (
     JOB_KIND_SEC_DISCOVERY,
     JOB_KIND_SEC_FILING_FETCH,
@@ -650,6 +657,14 @@ def _job_error_message(error: object) -> str | None:
     return None if error is None else str(error)
 
 
+def _job_error_code(error: object) -> str | None:
+    if isinstance(error, dict):
+        inner = error.get("error")
+        if isinstance(inner, dict) and "code" in inner:
+            return str(inner["code"])
+    return None
+
+
 def _job_entry(row: Mapping[str, Any]) -> dict[str, Any]:
     payload = row["payload"] if isinstance(row["payload"], dict) else {}
     return {
@@ -659,7 +674,23 @@ def _job_entry(row: Mapping[str, Any]) -> dict[str, Any]:
         "accession": payload.get("accession"),
         "cik": payload.get("cik"),
         "error": _job_error_message(row["error"]),
+        "error_code": _job_error_code(row["error"]),
     }
+
+
+def _is_terminal_quarantine(entry: Mapping[str, Any]) -> bool:
+    """Whether a failed job is the measured, intentional quarantine outcome.
+
+    Expected-accession quarantines are measured in the corpus metrics, so they
+    are data-quality outcomes rather than harness/infrastructure failures. The
+    caller applies this exemption only to expected jobs: a surplus accession is
+    outside the metrics scope, so exempting it would make the quarantine
+    invisible.
+    """
+    return (
+        entry.get("status") == "failed"
+        and entry.get("error_code") == INGESTION_QUARANTINED_JOB_CODE
+    )
 
 
 def collect_job_outcomes(
@@ -725,13 +756,15 @@ def collect_job_outcomes(
 
 def run_failure_reasons(jobs: JobsSummary, *, queue_name: str = DEFAULT_QUEUE) -> list[str]:
     """Reasons this run FAILED (nonzero exit): a returning ``run_worker``
-    proves nothing — only every-job-succeeded (expected AND surplus), no
-    stale rows, and a drained queue do."""
+    proves nothing — expected jobs must succeed or reach a measured terminal
+    quarantine, surplus jobs must succeed, and the queue must drain without
+    stale rows."""
     reasons = []
-    if jobs.failures:
-        statuses = sorted({str(f["status"]) for f in jobs.failures})
+    unexpected_failures = [entry for entry in jobs.failures if not _is_terminal_quarantine(entry)]
+    if unexpected_failures:
+        statuses = sorted({str(f["status"]) for f in unexpected_failures})
         reasons.append(
-            f"{len(jobs.failures)} expected job(s) did not reach status"
+            f"{len(unexpected_failures)} expected job(s) did not reach status"
             f" 'succeeded' (statuses: {', '.join(statuses)})"
         )
     surplus_failed = [entry for entry in jobs.surplus if entry["status"] != "succeeded"]
@@ -962,11 +995,11 @@ def evaluate_acceptance(
     totals: dict[str, Any],
     failure_reasons: Sequence[str],
 ) -> dict[str, Any]:
-    """Acceptance gate: `accepted` is True only for a LIVE run in which
-    every job succeeded, every expected issuer has at least one successfully
-    parsed document, evidence (spans) was produced and verified, facts were
-    persisted for inline-XBRL fact-bearing filings, and the quarantine rate
-    stays at or below the corpus-quality threshold."""
+    """Acceptance gate: `accepted` is True only for a LIVE run with no run
+    failure, every expected issuer having at least one successfully parsed
+    document, evidence (spans) produced and verified, facts persisted for
+    inline-XBRL fact-bearing filings, and the quarantine rate at or below
+    the corpus-quality threshold."""
     reasons = []
     if mode == "synthetic":
         reasons.append(ACCEPTANCE_DEFERRED_LIVE_REASON)

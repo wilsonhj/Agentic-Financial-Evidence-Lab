@@ -52,7 +52,7 @@ dedicated DB or with `--reset-corpus` on a disposable one.
 | Code | Meaning |
 | --- | --- |
 | 0 | Run succeeded; report written (may still be non-acceptance). |
-| 1 | RUN FAILURE — **any** failure after work starts: failed/pending/missing/surplus/stale jobs, an exhausted iteration budget, a mid-run harness invariant failure (e.g. corpus rows referencing blobs absent from this run's storage), or a database connection lost mid-run. The report is written where possible: the full `corpus-qa-report/v1` when accounting completed, otherwise a best-effort `corpus-qa-failure/v1` failure report (below) marked non-acceptance with the failure reason — the report is filesystem JSON, so it is written even when the database connection is dead. Also an SEC discovery/fetch failure during the pre-enqueue snapshot (run failure; nothing to report yet). |
+| 1 | RUN FAILURE — **any** failure after work starts: failed/pending/missing/surplus/stale jobs, an exhausted iteration budget, a mid-run harness invariant failure (e.g. corpus rows referencing blobs absent from this run's storage), or a database connection lost mid-run. One exception: an expected fetch job dead-lettered with queue error code `INGESTION_QUARANTINED` is the pipeline's measured terminal data-quality outcome for an in-scope accession, not a harness/infrastructure failure (the acceptance gate still rejects quarantined evidence). The report is written where possible: the full `corpus-qa-report/v1` when accounting completed, otherwise a best-effort `corpus-qa-failure/v1` failure report (below) marked non-acceptance with the failure reason — the report is filesystem JSON, so it is written even when the database connection is dead. Also an SEC discovery/fetch failure during the pre-enqueue snapshot (run failure; nothing to report yet). |
 | 2 | Pre-work configuration/gate refusal, one-line message, nothing written: live SEC-identity and storage-dir gates, unreachable database/DSN, destructive-reset gates, both dedicated-DB gate halves, unreadable or malformed cohort file. Exit 2 never happens after work starts. |
 
 No anticipated path prints a raw traceback.
@@ -106,10 +106,15 @@ id for live reports).
 ## Run success vs acceptance
 
 A returning consumer proves nothing — the harness fails the run (nonzero
-exit; report still written, marked non-acceptance) when any expected OR
-surplus job is failed/pending/missing, when any expected fetch job
-predates the run start (stale corpus rows), or when the iteration budget
-was exhausted with a backlog (`pipeline.jobs.backlog_after_run > 0`).
+exit; report still written, marked non-acceptance) when any expected job is
+failed/pending/missing for a reason other than a measured terminal
+quarantine, when any surplus job is failed/pending/missing, when any
+expected fetch job predates the run start (stale corpus rows), or when the
+iteration budget was exhausted with a backlog
+(`pipeline.jobs.backlog_after_run > 0`). Expected-accession quarantines are
+measured corpus outcomes because their accessions are inside the metrics
+scope; surplus quarantines still fail the run because they are outside that
+scope and would otherwise be invisible.
 
 Post-run reconciliation (sound because the dedicated-DB gate proved the
 queue empty at start): ALL fetch jobs now present are reconciled against
@@ -121,13 +126,14 @@ the run just like an expected one. As belt-and-braces, every expected
 fetch job's `created_at` must postdate the run start; violations are
 recorded in `pipeline.jobs.stale_fetch_jobs` and fail the run.
 
-`acceptance.accepted` is `true` only for a LIVE run in which every
-expected job succeeded, every expected issuer has ≥ 1 successfully parsed
-document, evidence (source spans) was produced and re-verified, a parsed
-corpus produced financial facts, every parsed filing whose raw bytes carry
-non-nil inline XBRL numeric facts produced at least one stored fact, and
-no more than 10% of ingested documents were quarantined. **Synthetic
-reports are never acceptance-grade**: they always carry
+`acceptance.accepted` is `true` only for a LIVE run with no run failure
+(every expected job either succeeded or is an expected-accession measured
+terminal quarantine), every expected issuer having ≥ 1 successfully parsed
+document, evidence (source spans) produced and re-verified, a parsed corpus
+producing financial facts, every parsed filing whose raw bytes carry
+non-nil inline XBRL numeric facts producing at least one stored fact, and
+no more than 10% of ingested documents quarantined. **Synthetic reports
+are never acceptance-grade**: they always carry
 `acceptance.accepted: false` with the deferred-live reason, and the
 validator rejects a synthetic report claiming acceptance. The committed
 synthetic report in this directory is therefore NOT the T0112 acceptance
@@ -159,10 +165,10 @@ executed and committed.
 | `terminal_counts` | object | Status → count over every expected job, read back from the `jobs` table (`succeeded`, `failed`, `queued`, ...). |
 | `pending` | int | Expected jobs still `queued`/`claimed`/`running`. Nonzero ⇒ run failure. |
 | `missing_fetch_jobs` | array | Discovered accessions with no fetch job in the queue. Non-empty ⇒ run failure. |
-| `surplus_fetch_jobs` | array | Fetch jobs present in the queue but OUTSIDE the run's expected snapshot (filings that appeared after the harness's listing — live snapshot race). Sound because the queue started empty, so every such job is this run's. Each entry: `job_id`, `kind`, `status`, `accession`, `cik`, `error`, `idempotency_key`. A non-succeeded entry ⇒ run failure; entries are excluded from the expected-set corpus metrics. |
+| `surplus_fetch_jobs` | array | Fetch jobs present in the queue but OUTSIDE the run's expected snapshot (filings that appeared after the harness's listing — live snapshot race). Sound because the queue started empty, so every such job is this run's. Each entry: `job_id`, `kind`, `status`, `accession`, `cik`, `error`, `error_code`, `idempotency_key`. Any non-succeeded entry ⇒ run failure, including a quarantined surplus fetch, because entries are excluded from the expected-set corpus metrics. |
 | `stale_fetch_jobs` | array | Expected accessions whose fetch job's `created_at` predates the run start — stale corpus rows from a prior run or another writer (belt-and-braces behind the pre-run gate). Non-empty ⇒ run failure. |
 | `backlog_after_run` | int | Jobs left undrained in the WHOLE queue after the iteration budget (whole-queue counting is correct because the queue started empty). Nonzero ⇒ run failure. |
-| `failures` | array | One entry per non-succeeded expected job: `job_id`, `kind`, `status`, `accession`, `cik`, `error`. |
+| `failures` | array | One entry per non-succeeded expected job: `job_id`, `kind`, `status`, `accession`, `cik`, `error`, `error_code`. Entries whose `error_code` is `INGESTION_QUARANTINED` are measured terminal data-quality outcomes rather than harness run failures; all other entries are run failures. |
 
 ## Per-issuer metrics object
 
