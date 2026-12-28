@@ -166,7 +166,6 @@ describe("contract schemas", () => {
     expect(validateCreate({ ...create, auto_approve: true })).toBe(false);
     expect(validatePolicy({ ...policy, approval_threshold: "1.000" })).toBe(false);
   });
-
 });
 
 describe("contract version identity (VERSIONING.md)", () => {
