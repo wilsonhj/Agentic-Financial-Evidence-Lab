@@ -167,6 +167,32 @@ def test_thresholds_reject_out_of_range_imprecise_or_nonstring_values(
     assert policy_count(extraction_url, tenant["org"]) == before
 
 
+def test_budget_fields_and_approval_inputs_are_not_client_settable(
+    extraction_client, extraction_url
+):
+    tenant = make_tenant(extraction_url)
+    before = policy_count(extraction_url, tenant["org"])
+
+    for index, body in enumerate(
+        (
+            {"max_calls": 1},
+            {"max_cost_usd": "3.000000"},
+            {"max_cost_usd": "2.000000"},
+            {"auto_approve": False},
+        )
+    ):
+        response = post_policy(
+            extraction_client,
+            tenant["headers"],
+            {"record_threshold": "0.900", **body},
+            f"policy-closed-{index}",
+        )
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    assert policy_count(extraction_url, tenant["org"]) == before
+
+
 def test_idempotent_creation_replays_exactly_and_conflicting_key_is_rejected(
     extraction_client, extraction_url
 ):

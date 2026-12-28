@@ -164,6 +164,7 @@ describe("contract schemas", () => {
     }
     expect(validateCreate({})).toBe(true);
     expect(validateCreate({ ...create, auto_approve: true })).toBe(false);
+    expect(validateCreate({ ...create, max_cost_usd: "2.000000" })).toBe(false);
     expect(validatePolicy({ ...policy, approval_threshold: "1.000" })).toBe(false);
   });
 });
