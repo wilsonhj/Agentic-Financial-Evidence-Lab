@@ -24,9 +24,7 @@ POLICY_ENDPOINT = "POST /v1/extraction-policies"
 
 # Exact decimal text, at most the numeric(4,3) scale PostgreSQL stores. Strings
 # keep binary floats, exponent notation, and implicit rounding out of the contract.
-PolicyThreshold = Annotated[
-    StrictStr, Field(pattern=r"^(0(?:\.[0-9]{1,3})?|1(?:\.0{1,3})?)$")
-]
+PolicyThreshold = Annotated[StrictStr, Field(pattern=r"^(0(?:\.[0-9]{1,3})?|1(?:\.0{1,3})?)$")]
 
 
 class ExtractionPolicyCreate(ClosedModel):
@@ -122,16 +120,12 @@ def create(
         record = (
             Decimal(body.record_threshold)
             if body.record_threshold is not None
-            else current_row["record_threshold"]
-            if current_row is not None
-            else None
+            else current_row["record_threshold"] if current_row is not None else None
         )
         field = (
             Decimal(body.field_threshold)
             if body.field_threshold is not None
-            else current_row["field_threshold"]
-            if current_row is not None
-            else None
+            else current_row["field_threshold"] if current_row is not None else None
         )
         # On the first row an omitted threshold uses the schema default rather
         # than duplicating that constant here; on revisions it copies forward.

@@ -148,9 +148,7 @@ def test_threshold_boundaries_accept_inclusive_zero_and_one(
     assert Decimal(response.json()["record_threshold"]) == Decimal(str(value))
 
 
-@pytest.mark.parametrize(
-    "value", ["0.0000", "1.001", "-0.001", "1e-3", "0.5 ", 0.5, True, None]
-)
+@pytest.mark.parametrize("value", ["0.0000", "1.001", "-0.001", "1e-3", "0.5 ", 0.5, True, None])
 def test_thresholds_reject_out_of_range_imprecise_or_nonstring_values(
     extraction_client, extraction_url, value
 ):
@@ -230,9 +228,7 @@ def test_policy_creation_writes_audit_event(extraction_client, extraction_url):
 
 
 @pytest.mark.parametrize("role", ["editor", "reviewer", "viewer"])
-def test_non_owner_roles_cannot_read_or_create_policies(
-    extraction_client, extraction_url, role
-):
+def test_non_owner_roles_cannot_read_or_create_policies(extraction_client, extraction_url, role):
     tenant = make_tenant(extraction_url, role=role, with_policy=True)
 
     read = extraction_client.get("/v1/extraction-policies/current", headers=tenant["headers"])
