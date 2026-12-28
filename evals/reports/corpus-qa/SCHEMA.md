@@ -123,8 +123,11 @@ recorded in `pipeline.jobs.stale_fetch_jobs` and fail the run.
 
 `acceptance.accepted` is `true` only for a LIVE run in which every
 expected job succeeded, every expected issuer has ≥ 1 successfully parsed
-document, and evidence (source spans) was produced. **Synthetic reports
-are never acceptance-grade**: they always carry
+document, evidence (source spans) was produced and re-verified, a parsed
+corpus produced financial facts, every parsed filing whose raw bytes carry
+non-nil inline XBRL numeric facts produced at least one stored fact, and
+no more than 10% of ingested documents were quarantined. **Synthetic
+reports are never acceptance-grade**: they always carry
 `acceptance.accepted: false` with the deferred-live reason, and the
 validator rejects a synthetic report claiming acceptance. The committed
 synthetic report in this directory is therefore NOT the T0112 acceptance
@@ -146,7 +149,7 @@ executed and committed.
 | `cohort` | object | `path`, `sha256` (of the cohort file bytes), `as_of`, `issuer_count`. Pins exactly which cohort revision was measured. |
 | `pipeline` | object | `parser_version`, `normalizer_version`, `queue`, `jobs_completed` (jobs the consumer completed in this run), and `jobs` (per-job terminal outcomes, below). |
 | `issuers` | array | One metrics object per cohort issuer (below), in cohort order. |
-| `totals` | object | The per-issuer fields summed, plus `span_hash_verification_rate` recomputed over the totals and `quarantine_reason_distribution` (reason code → count across all issuers). |
+| `totals` | object | The per-issuer count fields summed, plus `span_hash_verification_rate` and `quarantine_rate` recomputed over the totals and `quarantine_reason_distribution` (reason code → count across all issuers). |
 
 ## `pipeline.jobs` — per-job terminal outcomes
 
@@ -180,9 +183,18 @@ same database are never aggregated.
 | `facts_canonical` | int | Facts with `duplicate_of IS NULL`. |
 | `facts_duplicate` | int | Duplicate presentations collapsed onto a canonical row. |
 | `facts_restated` | int | Facts carrying a `restates` link to a superseded prior fact. |
+| `inline_fact_tags` | int | Non-nil, non-self-closing inline XBRL `ix:nonFraction` start tags counted directly from this run's raw filing bytes by the QA probe (independent of the ingestion parser). |
+| `fact_bearing_documents` | int | Parsed documents whose raw bytes contain at least one such inline fact tag. |
+| `fact_bearing_documents_without_facts` | int | Fact-bearing parsed documents with zero `financial_facts` rows across their parsed versions. Acceptance requires zero. |
+| `quarantine_rate` | string | `documents_quarantined / documents_ingested` as an exact decimal string (six places). With zero ingested documents the rate is `"unavailable"`. Acceptance requires at most `"0.100000"`. |
 | `spans_total` / `spans_verified` | int | Persisted source spans, and how many re-verified: the span's `text_hash` recomputed from the persisted canonical text slice matches. |
 | `span_hash_verification_rate` | string | `spans_verified / spans_total` as an exact decimal STRING (six places). With zero spans the rate is `"unavailable"` — an empty denominator is NEVER reported as `"1"`. |
 | `quarantine_reasons` | object | Reason code → count for this issuer's quarantined run accessions. |
+
+The four inline-fact/quarantine-rate fields are additive within schema v1:
+newly generated reports carry them in every issuer object and in totals,
+while the historical committed v1 synthetic artifact that predates them
+remains valid when they are absent everywhere. Partial presence is invalid.
 
 ## Regenerating the committed synthetic report
 
