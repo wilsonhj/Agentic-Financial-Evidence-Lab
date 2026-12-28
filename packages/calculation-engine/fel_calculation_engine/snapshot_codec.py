@@ -229,7 +229,7 @@ def _node_base(obj: dict[str, Any], field: str) -> tuple[str, str, Unit, FiscalP
 def _decode_node(value: Any, index: int) -> Node:
     field = f"nodes[{index}]"
     obj = _expect_object(value, field)
-    type_name = obj.get("$type")
+    type_name = _expect_str(obj.get("$type"), f"{field}.$type")
     base_keys = {"$type", "node_id", "label", "unit", "period"}
 
     if type_name in {
