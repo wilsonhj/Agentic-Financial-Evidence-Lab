@@ -1,4 +1,4 @@
-# ADR-0038: Model graph and scenario storage contract
+# ADR-0039: Model graph and scenario storage contract
 
 Status: Proposed
 

@@ -1,4 +1,4 @@
-"""Strict persisted-snapshot decode boundary (ADR-0038)."""
+"""Strict persisted-snapshot decode boundary (ADR-0039)."""
 
 from __future__ import annotations
 

@@ -22,7 +22,7 @@ info:
     accepted_at, public_at, public_at_basis and timestamp_precision to
     DocumentMeta (ADR-0034). v0.11.0 freezes the planned-only model graph,
     immutable version, lineage/restore and sparse scenario storage surface
-    (ADR-0023, proposed ADR-0038); calculation and forecasting behavior remain
+    (ADR-0023, proposed ADR-0039); calculation and forecasting behavior remain
     outside this minor.
 servers:
   - url: /

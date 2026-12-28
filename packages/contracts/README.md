@@ -34,7 +34,7 @@ OpenAPI paths equal the FastAPI route table in both directions,
 `workers/tests/extraction/test_vendored_contract_schema.py` keeps the worker's
 vendored extraction-payload schema byte-identical to `schemas/`.
 
-## Model graph and scenario storage 0.11.0 (ADR-0023, proposed ADR-0038)
+## Model graph and scenario storage 0.11.0 (ADR-0023, proposed ADR-0039)
 
 Issue #64's pre-dispatch contract slice freezes the storage/HTTP prerequisite
 for model graphs, immutable graph versions, lineage/restore and sparse

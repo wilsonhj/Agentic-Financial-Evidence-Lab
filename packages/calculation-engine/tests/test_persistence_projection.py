@@ -1,4 +1,4 @@
-"""Deterministic relational projections of canonical snapshots (ADR-0038)."""
+"""Deterministic relational projections of canonical snapshots (ADR-0039)."""
 
 from __future__ import annotations
 

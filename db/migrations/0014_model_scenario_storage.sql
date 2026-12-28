@@ -1,4 +1,4 @@
--- Model/scenario storage contract prerequisite for #64 (ADR-0023, ADR-0038).
+-- Model/scenario storage contract prerequisite for #64 (ADR-0023, ADR-0039).
 --
 -- Additive-only migration. It creates immutable tenant-scoped storage for
 -- content-addressed calculation-engine graph snapshots, their transactional
