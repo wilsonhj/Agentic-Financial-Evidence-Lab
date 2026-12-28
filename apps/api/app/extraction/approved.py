@@ -193,10 +193,14 @@ def create_many(
         )
     }
 
-    def shared_index(kind: str, value: Any) -> int:
+    # Review reuses one validation-context object per run. Identity interning
+    # avoids deep comparisons there; the other provenance shapes are normalized
+    # string/null JSON for which value equality is exact.
+    def shared_index(kind: str, value: Any, *, identity_only: bool = False) -> int:
         pool = shared_pools[kind]
         for index in pool:
-            if shared[index] == value:
+            matches = shared[index] is value if identity_only else shared[index] == value
+            if matches:
                 return index
         shared.append(value)
         index = len(shared) - 1
@@ -231,7 +235,9 @@ def create_many(
                 "ontology_version_index": shared_index(
                     "ontology_version", entry["ontology_version"]
                 ),
-                "context_index": shared_index("validation_context", entry["validation_context"]),
+                "context_index": shared_index(
+                    "validation_context", entry["validation_context"], identity_only=True
+                ),
             }
         )
     data = Jsonb(version_inputs)

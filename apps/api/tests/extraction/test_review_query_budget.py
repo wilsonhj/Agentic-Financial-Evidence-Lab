@@ -148,6 +148,8 @@ def test_create_many_preserves_distinct_and_reused_provenance(extraction_url, ex
         return {
             "schema_version": "extraction-validation-context/v1",
             "source_runs": [{"run_id": str(uuid4()), "ontology_version": f"ontology/test-{index}"}],
+            # JSON booleans and numbers must remain distinct when provenance is interned.
+            "type_probe": True if index == 1 else 1,
         }
 
     first = draft(1)
