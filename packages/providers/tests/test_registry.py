@@ -450,6 +450,7 @@ def test_structured_response_identity_mismatch_fails_with_typed_usage_and_no_can
         cached_input_tokens=10,
         estimated_cost_usd=Decimal("0.000065"),
     )
+    assert str(caught.value) == "OpenAI structured generation failed: invalid_response"
     assert caught.value.input_tokens == 20
     assert caught.value.output_tokens == 5
     assert caught.value.cached_input_tokens == 10

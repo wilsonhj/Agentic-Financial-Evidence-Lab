@@ -60,6 +60,9 @@ class OpenAIStructuredError(StructuredProviderError):
             status_code=status_code,
             retry_after_seconds=retry_after_seconds,
         )
+        # Preserve the pre-registry subclass message while the base class owns
+        # the neutral typed shape.
+        self.args = (f"OpenAI structured generation failed: {code}",)
 
     @property
     def input_tokens(self) -> int | None:

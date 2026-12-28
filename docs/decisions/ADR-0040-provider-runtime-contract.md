@@ -140,16 +140,21 @@ slice must bind a user-visible versioned privacy decision separately.
 `offline-no-provider-v1` means mock data never leaves the process.
 
 `gpt-4.1-2025-04-14` is retained here as the exact dated generation fixture
-already exercised by the offline adapter. OpenAI marks that model deprecated
-with shutdown scheduled for 2027-01-14. This catalog entry is therefore not
-live activation and not the final evaluation-model decision. Before any paid
-controlled evaluation, the exact generation snapshot, embedding model/dimension
-pin, privacy terms, prices, structured-output/sampling support and availability
-must be rechecked and benchmarked through the existing #177/#132 path. If that
-path selects another model, the catalog changes only through review of a new
-immutable entry. The current recommended successor does not remove the need for
-that review: this slice must not silently change sampling/reasoning behavior or
-hide a model migration inside registry wiring.
+already exercised by the offline adapter. OpenAI's
+[model page](https://developers.openai.com/api/docs/models/gpt-4.1) and
+[deprecation schedule](https://developers.openai.com/api/docs/deprecations)
+mark that model deprecated with shutdown scheduled for 2027-01-14. This catalog
+entry is therefore not live activation and not the final evaluation-model
+decision. Before any paid controlled evaluation, the exact generation snapshot,
+embedding model/dimension pin, privacy terms, prices, structured-output/sampling
+support and availability must be rechecked and benchmarked through the existing
+#177/#132 path. If that path selects another model, the catalog changes only
+through review of a new immutable entry. OpenAI currently points new projects
+to `gpt-6-luna`, whose documented snapshot list contains only the
+`gpt-6-luna` alias and whose reasoning modes impose different sampling rules;
+that is additional evidence for benchmark/review rather than a silent
+substitution here. The embedding price/dimension reference is OpenAI's
+[text-embedding-3-small model page](https://developers.openai.com/api/docs/models/text-embedding-3-small).
 
 Direct OpenAI catalog entries are evaluation-only until direct OpenAI BYOK is
 independently approved. No public user-scope live route exists in this slice.

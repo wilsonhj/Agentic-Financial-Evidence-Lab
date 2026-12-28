@@ -73,7 +73,9 @@ activation. They reuse the explicit dated generation shape already exercised by
 the adapter and the ADR-0002/ADR-0006 embedding baseline. Before any paid
 controlled evaluation, the exact generation snapshot, embedding model/dimension
 pin, availability/deprecation status, privacy terms and prices must be
-rechecked and accepted through the existing #177/#132 benchmark path. Changing
+rechecked and accepted through the existing #177/#132 benchmark path. OpenAI
+currently marks `gpt-4.1-2025-04-14` deprecated; the catalog entry is therefore
+a transparent contract fixture, not a hidden operational endorsement. Changing
 a pin or pricebook requires review of a new immutable catalog entry; callers
 must not override the route through environment or settings.
 
