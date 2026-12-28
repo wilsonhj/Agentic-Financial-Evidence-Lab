@@ -57,9 +57,7 @@ for (const width of [390, 1440]) {
 
     const panel = page.locator(".evidence-panel");
     await expect(panel).toBeVisible();
-    const heading = page
-      .locator(".fact-card h3", { hasText: LONG_DIMENSIONED_CONCEPT })
-      .first();
+    const heading = page.locator(".fact-card h3", { hasText: LONG_DIMENSIONED_CONCEPT }).first();
     await expect(heading).toBeVisible();
 
     const documentOverflow = await page.evaluate(() => ({

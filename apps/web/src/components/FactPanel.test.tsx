@@ -51,7 +51,9 @@ describe("FactPanel rendering", () => {
     const data = await readyData(DOC_10Q_ID);
     const markup = renderToStaticMarkup(<FactPanel {...propsFor(data)} />);
     const headings = [...markup.matchAll(/<h3>(.*?)<\/h3>/g)].map((match) => match[1] ?? "");
-    const longHeading = headings.find((heading) => heading.includes("meridian:RevenueFromContract"));
+    const longHeading = headings.find((heading) =>
+      heading.replaceAll("<wbr/>", "").includes("meridian:RevenueFromContract"),
+    );
 
     expect(longHeading).toBeDefined();
     expect(longHeading).toContain("<wbr/>");
