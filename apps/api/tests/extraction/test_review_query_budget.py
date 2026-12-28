@@ -114,6 +114,79 @@ def test_100_item_review_has_bounded_sql_round_trips(
     assert sum(version_binding_bytes) <= 100_000, version_binding_bytes
 
 
+def test_create_many_preserves_distinct_and_reused_provenance(extraction_url, extraction_tenant):
+    from psycopg.rows import dict_row
+
+    from app.auth import TenantContext
+    from app.db import tenant_connection
+    from app.extraction import approved
+    from fel_workers.extraction.hashing import hash_json
+    from fel_workers.extraction.types import ProposalDraft
+
+    def draft(index: int) -> ProposalDraft:
+        span = str(uuid4())
+        document_version = str(uuid4())
+        return ProposalDraft(
+            kind="kpi",
+            metric_id=f"metric-{index}",
+            payload={"entity_id": extraction_tenant["entity"], "value": index},
+            raw_payload_hash="sha256:" + "0" * 64,
+            definition_hash="sha256:" + "1" * 64,
+            comparability_key={"key": f"comparability-{index}", "fields": ["value"]},
+            evidence=[
+                {
+                    "source_span_id": span,
+                    "document_version_id": document_version,
+                    "role": "primary",
+                    "citation_status": "verified",
+                }
+            ],
+            id=None,
+        )
+
+    def context(index: int) -> dict:
+        return {
+            "schema_version": "extraction-validation-context/v1",
+            "source_runs": [{"run_id": str(uuid4()), "ontology_version": f"ontology/test-{index}"}],
+        }
+
+    first = draft(1)
+    second = draft(2)
+    contexts = [context(1), context(2)]
+    ctx = TenantContext(extraction_tenant["org"], extraction_tenant["user"], "owner")
+    with tenant_connection(ctx) as conn:
+        receipts = approved.create_many(
+            conn,
+            ctx,
+            extraction_tenant["workspace"],
+            [(first, contexts[0]), (second, contexts[1]), (first, contexts[0])],
+            "distinct provenance regression",
+        )
+    assert len(receipts) == 3
+    by_record = {}
+    with psycopg.connect(extraction_url, row_factory=dict_row) as conn:
+        for row in conn.execute(
+            "SELECT record_id,payload,comparability_key,evidence_manifest,"
+            "evidence_manifest_hash,ontology_version,validation_context "
+            "FROM approved_extraction_versions WHERE org_id=%s AND id=ANY(%s::uuid[])",
+            (extraction_tenant["org"], [receipt["version_id"] for receipt in receipts]),
+        ):
+            by_record[str(row["record_id"])] = row
+    expected = [(first, contexts[0]), (second, contexts[1]), (first, contexts[0])]
+    for receipt, (expected_draft, expected_context) in zip(receipts, expected, strict=True):
+        row = by_record[receipt["record_id"]]
+        manifest = sorted(
+            expected_draft.evidence,
+            key=lambda edge: (edge["source_span_id"], edge["document_version_id"], edge["role"]),
+        )
+        assert row["payload"]["value"] == expected_draft.payload["value"]
+        assert row["comparability_key"] == expected_draft.comparability_key
+        assert row["evidence_manifest"] == manifest
+        assert row["evidence_manifest_hash"] == hash_json(manifest)
+        assert row["ontology_version"] == expected_context["source_runs"][0]["ontology_version"]
+        assert row["validation_context"] == expected_context
+
+
 def test_bulk_insert_failure_rolls_back_records_versions_and_receipt(
     extraction_client, extraction_url, extraction_tenant, waiting_review_fixture, monkeypatch
 ):
