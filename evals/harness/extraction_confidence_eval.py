@@ -117,6 +117,8 @@ def validate_case_manifest(case: dict[str, Any]) -> dict[str, Any]:
         case["score_definition"]["score_definition_hash"] == score_definition_hash(),
         "score_definition.score_definition_hash does not match validation-features-v1",
     )
+    cost = Decimal(case["budget"]["max_cost_usd"])
+    _require(Decimal("0") < cost <= Decimal("2"), "budget.max_cost_usd is outside 0..2")
     _validate_split_order(case["split"])
     return case
 

@@ -55,6 +55,17 @@ def test_every_budget_field_is_required(remove: str) -> None:
         validate_case_manifest(case)
 
 
+@pytest.mark.parametrize(("cost", "valid"), [("1.5", True), ("0", False), ("2.000001", False)])
+def test_budget_cost_is_a_decimal_within_worker_limits(cost: str, valid: bool) -> None:
+    case = mock_case()
+    case["budget"]["max_cost_usd"] = cost
+    if valid:
+        validate_case_manifest(case)
+    else:
+        with pytest.raises(CaseValidationError, match="max_cost_usd"):
+            validate_case_manifest(case)
+
+
 def test_source_prompt_model_and_score_hashes_are_enforced() -> None:
     case = mock_case()
     case["source"]["source_hash"] = "sha256:" + "0" * 64
