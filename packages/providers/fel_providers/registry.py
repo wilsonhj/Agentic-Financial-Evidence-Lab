@@ -351,7 +351,8 @@ class ProviderRegistry:
             return MockStructuredLLMProvider()
         if route.provider != "openai":
             raise ProviderRegistryError("route_not_registered")
-        assert grant is not None
+        if grant is None:
+            raise ProviderRegistryError("grant_required")
         return OpenAIStructuredProvider(
             api_key=grant.secret,
             model=route.model,
@@ -383,11 +384,13 @@ class ProviderRegistry:
         if not callable(usage_sink):
             raise ProviderRegistryError("invalid_usage_sink")
         if route.provider == "mock":
-            assert route.dimensions is not None
+            if route.dimensions is None:
+                raise ProviderRegistryError("invalid_route")
             return MockEmbeddingProvider(dimensions=route.dimensions)
         if route.provider != "openai":
             raise ProviderRegistryError("route_not_registered")
-        assert grant is not None
+        if grant is None:
+            raise ProviderRegistryError("grant_required")
         return OpenAIEmbeddingProvider(
             api_key=grant.secret,
             model=route.model,
