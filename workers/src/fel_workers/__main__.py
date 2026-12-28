@@ -74,6 +74,11 @@ from typing import TYPE_CHECKING
 
 import psycopg
 
+from fel_providers.provider_telemetry import (
+    configure_provider_http_logging,
+    sentry_before_breadcrumb,
+    sentry_before_send,
+)
 from fel_workers.health import (
     HEALTH_PORT_ENV,
     Liveness,
@@ -99,6 +104,7 @@ def _configure() -> None:
         level=logging.INFO,
         format='{"ts":"%(asctime)s","logger":"%(name)s","level":"%(levelname)s","msg":"%(message)s"}',
     )
+    configure_provider_http_logging()
     signal.signal(signal.SIGTERM, _request_stop)
     signal.signal(signal.SIGINT, _request_stop)
 
@@ -443,7 +449,9 @@ def init_sentry() -> bool:
     pinned here deliberately: worker jobs carry tenant identifiers and filing
     payloads, none of which belongs in an error-tracking service.
     ``traces_sample_rate`` comes from ``FEL_SENTRY_TRACES_SAMPLE_RATE`` and
-    defaults to 0 (errors only, no performance traces).
+    defaults to 0 (errors only, no performance traces). Provider query-key
+    values are scrubbed from breadcrumbs, error events and transaction events;
+    the callbacks drop telemetry rather than risk emitting it unscrubbed (#493).
     """
     dsn = os.environ.get("FEL_SENTRY_DSN", "").strip()
     if not dsn:
@@ -473,6 +481,9 @@ def init_sentry() -> bool:
         include_local_variables=False,
         max_request_body_size="never",
         traces_sample_rate=traces_sample_rate,
+        before_breadcrumb=sentry_before_breadcrumb,
+        before_send=sentry_before_send,
+        before_send_transaction=sentry_before_send,
     )
     log.info("sentry initialised (traces_sample_rate=%s)", traces_sample_rate)
     return True
