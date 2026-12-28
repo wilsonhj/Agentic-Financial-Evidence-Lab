@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { REVENUE_DOC_ID } from "./constants";
+import { LONG_DIMENSIONED_CONCEPT } from "../src/lib/fixtures/synthetic-filing";
 
 /**
  * The reader's evidence panel is a sticky column that scrolls VERTICALLY
@@ -48,3 +49,50 @@ test("a long XBRL concept name wraps instead of widening the panel", async ({ pa
   // Its right edge must sit inside the panel's visible content box.
   expect(conceptRight).toBeLessThanOrEqual(panelRight + 1);
 });
+
+for (const width of [390, 1440]) {
+  test(`long XBRL names wrap without sideways overflow at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/reader/${REVENUE_DOC_ID}`);
+
+    const panel = page.locator(".evidence-panel");
+    await expect(panel).toBeVisible();
+    const heading = page
+      .locator(".fact-card h3", { hasText: LONG_DIMENSIONED_CONCEPT })
+      .first();
+    await expect(heading).toBeVisible();
+
+    const documentOverflow = await page.evaluate(() => ({
+      clientWidth: document.documentElement.clientWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+    }));
+    expect(documentOverflow.scrollWidth).toBeLessThanOrEqual(documentOverflow.clientWidth + 1);
+
+    const panelOverflow = await panel.evaluate((element) => ({
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+    }));
+    expect(panelOverflow.scrollWidth).toBeLessThanOrEqual(panelOverflow.clientWidth + 1);
+
+    const geometry = await heading.evaluate((element) => {
+      const card = element.closest(".fact-card")!;
+      const evidencePanel = element.closest(".evidence-panel")!;
+      const cardBox = card.getBoundingClientRect();
+      const panelBox = evidencePanel.getBoundingClientRect();
+      const overflowingMetadata = [...card.querySelectorAll("dd")]
+        .filter((dd) => dd.scrollWidth > dd.clientWidth + 1)
+        .map((dd) => dd.textContent ?? "");
+      return {
+        cardRight: cardBox.right,
+        panelRight: panelBox.right,
+        headingClientWidth: element.clientWidth,
+        headingScrollWidth: element.scrollWidth,
+        overflowingMetadata,
+      };
+    });
+
+    expect(geometry.cardRight).toBeLessThanOrEqual(geometry.panelRight + 1);
+    expect(geometry.headingScrollWidth).toBeLessThanOrEqual(geometry.headingClientWidth + 1);
+    expect(geometry.overflowingMetadata).toEqual([]);
+  });
+}

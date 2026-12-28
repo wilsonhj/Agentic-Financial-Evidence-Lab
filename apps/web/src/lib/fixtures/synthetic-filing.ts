@@ -18,7 +18,8 @@ import { codePointLength } from "../spans";
  *   the statements and MD&A);
  * - an amendment/restatement (net income $86.4M restated to $79.5M in the
  *   10-Q/A) linking the two document versions;
- * - a dimensioned fact (Instruments segment revenue).
+ * - an unlabeled dimensioned fact whose long extension concept, axis, and
+ *   member names stress the reader's wrapping behaviour.
  *
  * COORDINATE SYSTEM (issue #87, package B): section `start_char`/`end_char`
  * and span offsets are GLOBAL offsets into the canonical document text of the
@@ -338,6 +339,10 @@ export const fixtureSpans: SourceSpanRecord[] = [
 
 const Q1_2026 = { type: "duration", start: "2026-01-01", end: "2026-03-31" } as const;
 
+export const LONG_DIMENSIONED_CONCEPT =
+  "meridian:RevenueFromContractWithCustomerExcludingAssessedTax" +
+  "ForInstrumentsSegmentAndOtherIndustrialProducts";
+
 const fixtureFactSeeds: Array<Omit<FinancialFactRecord, "document_version_id">> = [
   {
     id: "dddddddd-0000-4000-8000-000000000001",
@@ -423,13 +428,16 @@ const fixtureFactSeeds: Array<Omit<FinancialFactRecord, "document_version_id">> 
     id: "dddddddd-0000-4000-8000-000000000006",
     fact: {
       entity_id: ENTITY_ID,
-      concept: "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
-      label: "Revenue — Instruments segment",
+      concept: LONG_DIMENSIONED_CONCEPT,
       value: "812",
       unit: "USD",
       scale: 6,
       period: Q1_2026,
-      dimensions: { segment: "Instruments" },
+      dimensions: {
+        "srt:StatementBusinessSegmentsAxis":
+          "meridian:InstrumentsAndIndustrialMeasurementSystemsMember",
+        "srt:ProductOrServiceAxis": "meridian:InstrumentsAndRelatedMaintenanceServicesMember",
+      },
       source_span_id: SPAN_SEGMENT_REVENUE,
       reported_or_derived: "reported",
       confidence: 0.97,
