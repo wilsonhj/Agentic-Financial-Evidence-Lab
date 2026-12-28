@@ -417,3 +417,31 @@ def test_range_bounds_are_checked_against_raw_value(
 
     found = [b for b in out.get(NORMALIZER_BLOCKERS_KEY, []) if b.startswith("scale ")]
     assert [b.split()[3].rstrip(":") for b in found] == blocked
+
+
+def test_long_whitespace_runs_neither_stall_nor_change_parsing() -> None:
+    # Regression for the normalize/review stall: the number regexes carry nested
+    # optional '\s*' groups, which redistribute a long whitespace run among
+    # themselves on a failing scan — polynomial in the run length, so a crafted
+    # raw_value with a few hundred spaces stalled the scan for seconds to
+    # minutes while proposals were locked. Whitespace runs are now collapsed to
+    # one space before scanning, which is interchangeable for '\s*'/'\s+'
+    # matching. Correct behavior is pinned here; the suite's own timeout pins
+    # the cost, because unfixed these inputs do not finish in its budget.
+    from fel_workers.extraction.normalize.numeric import stated_magnitudes
+
+    value, scale, _sign = parse_numeric("$100" + " " * 400 + "million")
+    assert (value, scale) == (Decimal("100"), 6)
+
+    trailing = stated_magnitudes("$100 million" + " " * 400 + "x")
+    assert [m.amount for m in trailing] == [Decimal("100000000")]
+
+    separated = stated_magnitudes("100" + " " * 400 + "5 million")
+    assert [m.amount for m in separated] == [Decimal("100"), Decimal("5000000")]
+
+    ranged = stated_magnitudes("$120" + " " * 200 + "to" + " " * 200 + "$125 million")
+    assert [m.amount for m in ranged] == [Decimal("120000000"), Decimal("125000000")]
+    assert [m.opens_range for m in ranged] == [True, False]
+
+    with pytest.raises(ValueError, match="no numeric token"):
+        parse_numeric("no digits" + " " * 400 + "here")

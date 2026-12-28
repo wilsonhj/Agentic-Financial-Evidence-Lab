@@ -79,6 +79,16 @@ _CURRENCY_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Whitespace runs are collapsed to one space before the number regexes scan the
+# text. Every use of whitespace in those regexes is '\s*'/'\s+', so a run and a
+# single space are interchangeable for matching — but on a failing scan the
+# nested optional whitespace groups redistribute a long run among themselves,
+# which is polynomial in its length: a crafted raw_value with a few hundred
+# spaces stalls the normalize/review path for seconds or minutes. One space per
+# run preserves every match and every gap classification while bounding the
+# backtracking.
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+
 # U+2212 MINUS SIGN is always a minus, even glued to a label: it is not used to
 # hyphenate words. ASCII '-' and '+' are signs only when they are not part of a
 # word (not preceded by a word character): 'pre-tax' has no sign.
@@ -229,7 +239,8 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
     """
     if not raw_value or not isinstance(raw_value, str):
         raise ValueError("raw_value required")
-    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value).strip()
+    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value)
+    cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned).strip()
     cleaned = _normalize_dashes(raw_value, cleaned)
     match = _NUM_RE.search(cleaned)
     if match is None:
@@ -298,6 +309,7 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
     nothing about the exponent (it may sit in a table header, "in thousands").
     """
     cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value)
+    cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned)
     matches = list(_NUM_RE.finditer(cleaned))
     if not any(match.group("suffix") for match in matches):
         return []
