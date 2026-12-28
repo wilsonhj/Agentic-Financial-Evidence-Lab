@@ -1,0 +1,168 @@
+"""Strict persisted-snapshot decode boundary (ADR-0038)."""
+
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+
+import pytest
+from _fixtures import Q1, RATIO
+
+import fel_calculation_engine as calc
+from fel_calculation_engine.errors import SnapshotError
+from fel_calculation_engine.iteration import IterationGroup
+from fel_calculation_engine.nodes import ExpressionFormulaNode
+from fel_calculation_engine.snapshot_codec import decode_snapshot
+
+
+def expression(node_id: str, text: str) -> ExpressionFormulaNode:
+    return ExpressionFormulaNode.from_expression(
+        node_id=node_id,
+        label=node_id,
+        unit=RATIO,
+        period=Q1,
+        expression=text,
+        formula_version="v1",
+    )
+
+
+def iterative_snapshot() -> calc.GraphSnapshot:
+    group = IterationGroup.of(
+        group_id="fixed",
+        members=("x",),
+        seeds={"x": "seed"},
+        absolute_tolerances={"x": Decimal("0.0001")},
+        relative_tolerance=Decimal("0"),
+        max_iterations=100,
+    )
+    from _fixtures import assumption
+
+    return calc.GraphSnapshot.build(
+        "m",
+        [assumption("seed", "1"), expression("x", "[x]/2+[seed]")],
+        iteration_groups=(group,),
+    )
+
+
+def test_v1_snapshot_round_trips_all_nine_node_kinds_byte_for_byte() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(100))
+    canonical = snapshot.canonical_json()
+
+    decoded = decode_snapshot(canonical.encode(), expected_snapshot_id=snapshot.snapshot_id)
+
+    assert decoded.snapshot_id == snapshot.snapshot_id
+    assert decoded.canonical_json() == canonical
+    assert decoded.graph.nodes == snapshot.graph.nodes
+    assert {type(node).__name__ for node in decoded.graph.nodes} == {
+        "SourceFactNode",
+        "AnalystAssumptionNode",
+        "OperationalDriverNode",
+        "FormulaNode",
+        "AggregationNode",
+        "ScenarioOverrideNode",
+        "ForecastModelOutputNode",
+        "ValidationCheckNode",
+        "ReportedFinancialOutputNode",
+    }
+
+
+def test_v2_iteration_snapshot_round_trips_byte_for_byte() -> None:
+    snapshot = iterative_snapshot()
+    canonical = snapshot.canonical_json()
+
+    decoded = decode_snapshot(canonical, expected_snapshot_id=snapshot.snapshot_id)
+
+    assert decoded.snapshot_id == snapshot.snapshot_id
+    assert decoded.canonical_json() == canonical
+    assert decoded.iteration_groups == snapshot.iteration_groups
+    assert isinstance(decoded.graph.by_id["x"], ExpressionFormulaNode)
+
+
+def test_expected_hash_mismatch_is_rejected() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+
+    with pytest.raises(SnapshotError, match="snapshot id mismatch"):
+        decode_snapshot(snapshot.canonical_json(), expected_snapshot_id="sha256:" + "0" * 64)
+
+
+def test_noncanonical_whitespace_is_rejected_before_storage() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    canonical = snapshot.canonical_json()
+
+    with pytest.raises(SnapshotError, match="exact canonical JSON"):
+        decode_snapshot(canonical.replace('{"model_id"', '{ "model_id"', 1))
+
+
+def test_duplicate_object_keys_are_rejected() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    canonical = snapshot.canonical_json()
+    duplicated = canonical.replace('"model_id"', '"model_id":"other","model_id"', 1)
+
+    with pytest.raises(SnapshotError, match="duplicate-free"):
+        decode_snapshot(duplicated)
+
+
+def test_json_float_is_rejected() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    canonical = snapshot.canonical_json().replace('"version":1', '"version":1.0', 1)
+
+    with pytest.raises(SnapshotError, match="duplicate-free"):
+        decode_snapshot(canonical)
+
+
+def test_unknown_node_field_is_rejected() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    payload = json.loads(snapshot.canonical_json())
+    payload["nodes"][0]["unexpected"] = True
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+    with pytest.raises(SnapshotError, match="invalid fields"):
+        decode_snapshot(encoded)
+
+
+def test_unknown_node_type_is_rejected() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    payload = json.loads(snapshot.canonical_json())
+    payload["nodes"][0]["$type"] = "PickledNode"
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+    with pytest.raises(SnapshotError, match="unknown node type"):
+        decode_snapshot(encoded)
+
+
+def test_malformed_decimal_wrapper_is_rejected() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    payload = json.loads(snapshot.canonical_json())
+    first_leaf = next(node for node in payload["nodes"] if "value" in node)
+    first_leaf["value"] = {"$number": first_leaf["value"]["$decimal"]}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+    with pytest.raises(SnapshotError, match="invalid fields"):
+        decode_snapshot(encoded)
+
+
+def test_resource_bounds_are_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fel_calculation_engine.snapshot_codec as codec
+
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    canonical = snapshot.canonical_json()
+
+    monkeypatch.setattr(codec, "MAX_SNAPSHOT_NODES", 1)
+    with pytest.raises(SnapshotError, match="node resource ceiling"):
+        decode_snapshot(canonical)
+
+    monkeypatch.setattr(codec, "MAX_SNAPSHOT_NODES", 10_000)
+    monkeypatch.setattr(codec, "MAX_SNAPSHOT_BYTES", len(canonical.encode()) - 1)
+    with pytest.raises(SnapshotError, match="4 MiB"):
+        decode_snapshot(canonical)
+
+
+def test_schema_pin_is_enforced() -> None:
+    snapshot = iterative_snapshot()
+
+    with pytest.raises(SnapshotError, match="schema mismatch"):
+        decode_snapshot(
+            snapshot.canonical_json(),
+            expected_snapshot_id=snapshot.snapshot_id,
+            expected_schema="fel-calc-snapshot/v1",
+        )

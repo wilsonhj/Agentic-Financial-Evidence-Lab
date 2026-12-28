@@ -163,10 +163,11 @@ CREATE TABLE model_nodes (
         ) AND provenance = 'derived')
         OR (kind = 'source_fact' AND provenance = 'reported')
     ),
-    CHECK (payload ->> 'node_id' = node_id),
-    CHECK (payload -> 'unit' = unit),
-    CHECK (payload -> 'period' = period),
-    CHECK (
+    CHECK ((payload ->> 'node_id' = node_id) IS TRUE),
+    CHECK ((payload ->> 'label' = label) IS TRUE),
+    CHECK ((payload -> 'unit' = unit) IS TRUE),
+    CHECK ((payload -> 'period' = period) IS TRUE),
+    CHECK ((
         (kind = 'source_fact' AND payload ->> '$type' = 'SourceFactNode')
         OR (kind = 'analyst_assumption' AND payload ->> '$type' = 'AnalystAssumptionNode')
         OR (kind = 'operational_driver' AND payload ->> '$type' = 'OperationalDriverNode')
@@ -176,7 +177,7 @@ CREATE TABLE model_nodes (
         OR (kind = 'forecast_model_output' AND payload ->> '$type' = 'ForecastModelOutputNode')
         OR (kind = 'validation_check' AND payload ->> '$type' = 'ValidationCheckNode')
         OR (kind = 'reported_financial_output' AND payload ->> '$type' = 'ReportedFinancialOutputNode')
-    )
+    ) IS TRUE)
 );
 CREATE INDEX model_nodes_version_order_idx
     ON model_nodes (org_id, workspace_id, graph_id, model_version_id, node_order);
