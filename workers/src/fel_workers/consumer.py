@@ -82,10 +82,10 @@ log = logging.getLogger("fel_workers.consumer")
 
 DEFAULT_QUEUE = "ingestion"
 
-# Queue status has no ingestion-specific terminal value, so a quarantine is a
-# dead-lettered failure with this bounded cause. The failure is permanent only
-# for the job's parser/normalizer versions; a versioned fetch key is the
-# supported recovery path after either version changes.
+# Queue status has no ingestion-specific terminal value, so a filing
+# quarantine is a dead-lettered failure with this bounded cause. The failure is
+# permanent only for the job's parser/normalizer versions; a versioned fetch key
+# is the supported recovery path after either version changes.
 INGESTION_QUARANTINED_JOB_CODE = "INGESTION_QUARANTINED"
 
 # Beat well under queue.HEARTBEAT_STALE_SECONDS (60s) so a healthy worker's
@@ -570,10 +570,6 @@ def run_worker(
                     outcome.status,
                     outcome.reason_code or "ok",
                 )
-                quarantine_reason = _ingestion_quarantine_job_reason(outcome)
-                if quarantine_reason is not None:
-                    verdict = ("dead_letter", quarantine_reason)
-                    verdict_error_code = INGESTION_QUARANTINED_JOB_CODE
             elif job.kind == JOB_KIND_SEC_PUBLICATION_BACKFILL:
                 try:
                     backfill = run_publication_backfill_job(conn, sec, job.payload)

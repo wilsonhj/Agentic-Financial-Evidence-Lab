@@ -23,7 +23,7 @@ import pytest
 
 from fel_providers.mocks import MockStorageProvider
 from fel_workers import queue
-from fel_workers.consumer import INGESTION_QUARANTINED_JOB_CODE, run_worker
+from fel_workers.consumer import run_worker
 from fel_workers.ingestion.backfill import RepairReport, repair_restatement_links
 from fel_workers.ingestion.company_facts import (
     COMPANY_FACTS_FORM,
@@ -83,11 +83,6 @@ class FixtureCompanyFactsClient:
         payload = json.loads(fixture_bytes("companyfacts_synthetic.json"), parse_float=Decimal)
         assert isinstance(payload, dict)
         return payload
-
-
-class EmptyCompanyFactsClient(FixtureCompanyFactsClient):
-    def company_facts(self, cik: str) -> dict[str, object]:
-        return {}
 
 
 class PlainSecClient:
@@ -594,29 +589,6 @@ def test_non_finite_payload_quarantines(corpus_conn: psycopg.Connection) -> None
     assert row is not None and row[0] == "NONFINITE_FACT_VALUE"
     versions = corpus_conn.execute("SELECT count(*) FROM document_versions").fetchone()
     assert versions is not None and versions[0] == 0
-
-
-@requires_db
-def test_consumer_dead_letters_quarantined_company_facts(
-    corpus_conn: psycopg.Connection,
-) -> None:
-    enqueue_company_facts(corpus_conn, cik=CIK, snapshot_day=date(2026, 5, 20))
-    completed = run_worker(
-        corpus_conn,
-        MockStorageProvider(),
-        EmptyCompanyFactsClient(),
-        queue_name="ingestion",
-        max_iterations=5,
-    )
-    assert completed == 0
-    row = corpus_conn.execute("SELECT status, attempts, error FROM jobs").fetchone()
-    assert row is not None
-    assert row[0] == "failed"
-    assert row[1] == 1
-    assert row[2]["error"]["code"] == INGESTION_QUARANTINED_JOB_CODE
-    assert "reason_code=EMPTY_DOCUMENT" in row[2]["error"]["message"]
-    run_status = corpus_conn.execute("SELECT status FROM ingestion_runs").fetchone()
-    assert run_status == ("quarantined",)
 
 
 @requires_db
