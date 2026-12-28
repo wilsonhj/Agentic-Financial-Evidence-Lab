@@ -24,6 +24,7 @@ from app.config import settings
 from app.corpus import require_corpus
 from app.db import tenant_connection
 from app.dependencies import get_tenant_context
+from app.document_periods import apply_inferred_period, infer_period_from_fact_rows
 from app.errors import api_error
 from app.pagination import Order, decode_cursor, read_page, scope, utc_cutoff
 from app.serializers import document_body
@@ -400,6 +401,15 @@ def _build_document_block(
         _fact_body(row, version_id=version_id, entity_id=entity_id, span_ids=span_ids)
         for row in fact_rows
     ]
+    filed_at = document_row.get("filed_at")
+    apply_inferred_period(
+        document_row,
+        infer_period_from_fact_rows(
+            document_row.get("form"),
+            fact_rows,
+            period_end_limit=filed_at.date() if isinstance(filed_at, datetime) else None,
+        ),
+    )
     block: dict[str, Any] = {
         "meta": document_body(document_row),
         "document_version_id": version_id,

@@ -43,6 +43,8 @@ def _insert_document(
     entity_id: str,
     published_at: datetime,
     form: str = "10-Q",
+    period_start: str | None = "2026-01-01",
+    period_end: str | None = "2026-03-31",
 ) -> str:
     document_id = str(uuid.uuid4())
     accession = f"reader-{uuid.uuid4().hex}"
@@ -51,7 +53,7 @@ def _insert_document(
         INSERT INTO documents
             (id, entity_id, accession, form, source_url, content_hash,
              storage_key, published_at, filed_at, period_start, period_end)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '2026-01-01', '2026-03-31')
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             document_id,
@@ -63,6 +65,8 @@ def _insert_document(
             f"raw/sha256/{uuid.uuid4().hex}",
             published_at,
             published_at,
+            period_start,
+            period_end,
         ),
     )
     return document_id
@@ -114,6 +118,7 @@ def _insert_evidence(
     span_end: int | None = None,
     concept: str = "us-gaap:Revenue",
     value: str = "100.00",
+    dimensions: str = '{"segment":"Cloud"}',
 ) -> dict[str, str]:
     end = len(text) if section_end is None else section_end
     start = section_start + 5 if span_start is None else span_start
@@ -149,7 +154,7 @@ def _insert_evidence(
              scale, period_type, period_start, period_end, dimensions,
              source_span_id, reported_or_derived, confidence, fact_key)
         VALUES (%s, %s, %s, %s, 'Revenue', %s, 'USD', 0, 'duration',
-                '2026-01-01', '2026-03-31', '{"segment":"Cloud"}'::jsonb,
+                '2026-01-01', '2026-03-31', %s::jsonb,
                 %s, 'reported', 1, %s)
         """,
         (
@@ -158,6 +163,7 @@ def _insert_evidence(
             version_id,
             concept,
             value,
+            dimensions,
             ids["span_id"],
             f"{concept}|{uuid.uuid4()}",
         ),
@@ -334,6 +340,60 @@ def test_latest_reader_is_cutoff_safe_version_consistent_and_hash_verified(
             for link in ("duplicate_of", "restates"):
                 if link in item:
                     assert item[link] in returned_fact_ids
+
+
+def test_legacy_reader_period_is_derived_from_dimensionless_facts(
+    client: TestClient,
+    org_fixture: tuple[str, str],
+    db_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Documents ingested before #492 have NULL metadata but usable immutable
+    fact periods; the reader derives the response period without writing back."""
+    monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
+    entity_id = str(uuid.uuid4())
+    published = datetime(2026, 5, 5, 16, 30, tzinfo=UTC)
+    text = "HEADER" + "x" * 200 + "Revenue was 100.00." + "z" * 40
+    with psycopg.connect(db_url) as conn:
+        document_id = _insert_document(
+            conn,
+            entity_id=entity_id,
+            published_at=published,
+            period_start=None,
+            period_end=None,
+        )
+        version_id = _insert_version(
+            conn,
+            tmp_path,
+            document_id=document_id,
+            text=text,
+            parser_version="p1",
+            normalizer_version="n1",
+            created_at=published,
+        )
+        _insert_evidence(
+            conn,
+            entity_id=entity_id,
+            version_id=version_id,
+            text=text,
+            dimensions="{}",
+        )
+
+    response = client.get(
+        f"/v1/documents/{document_id}/reader",
+        headers=_headers(org_fixture),
+    )
+    assert response.status_code == 200, response.text
+    meta = response.json()["document"]["meta"]
+    assert meta["period_start"] == "2026-01-01"
+    assert meta["period_end"] == "2026-03-31"
+
+    with psycopg.connect(db_url) as conn:
+        stored = conn.execute(
+            "SELECT period_start, period_end FROM documents WHERE id = %s", (document_id,)
+        ).fetchone()
+    assert stored == (None, None)
 
 
 def test_cutoff_boundary_and_hidden_target_match_missing_404(
