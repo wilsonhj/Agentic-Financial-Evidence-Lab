@@ -105,10 +105,36 @@ _STRONG_CREDENTIAL_SUFFIXES = (
     "secretkey",
     "api_key",
     "apikey",
+    "access_key",
+    "accesskey",
     "password",
     "passwd",
     "token",
     "authorization",
+)
+
+
+_FINAL_METADATA_QUALIFIERS = frozenset(
+    {
+        "count",
+        "len",
+        "length",
+        "size",
+        "type",
+        "kind",
+        "name",
+        "id",
+        "status",
+        "state",
+        "expiry",
+        "expires",
+        "ttl",
+        "url",
+        "uri",
+    }
+)
+_CREDENTIAL_KEY_PARTS = frozenset(
+    {"secret", "apikey", "password", "passwd", "token", "authorization"}
 )
 
 
@@ -117,11 +143,22 @@ def _clearly_credential_key(key: str) -> bool:
 
     Broad key detection also catches operational names such as ``token_count``;
     those keep the old one-token mask so diagnostics after them survive. A key
-    that is or ends in a credential word is unambiguous enough that over-masking
-    the rest of its line is safer than exposing part of a multi-word value.
+    that is, ends in, or is wholly composed around a credential word is
+    unambiguous enough that over-masking the rest of its line is safer than
+    exposing part of a multi-word value. Metadata-qualified names such as
+    ``api_key_id`` are not themselves credentials, so they keep the old shape.
     """
     normalized = key.lower().replace("-", "_")
-    return normalized.endswith(_STRONG_CREDENTIAL_SUFFIXES)
+    if normalized.endswith(_STRONG_CREDENTIAL_SUFFIXES):
+        return True
+    parts = [part for part in normalized.split("_") if part]
+    if not parts or parts[-1] in _FINAL_METADATA_QUALIFIERS:
+        return False
+    if any(part in _CREDENTIAL_KEY_PARTS for part in parts):
+        return True
+    return any(
+        parts[index] == "api" and parts[index + 1] == "key" for index in range(len(parts) - 1)
+    )
 
 
 def _mask_bare_credential(match: re.Match[str]) -> str:

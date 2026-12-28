@@ -120,6 +120,8 @@ def test_url_userinfo_credentials_are_masked(message: str, secret: str) -> None:
 
 _ISSUE447_CREDENTIAL_SHAPES = [
     ("api_key: FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("aws_secret_access_key=FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("awsSecretAccessKey=FAKEA FAKEB", ("FAKEA", "FAKEB")),
     ("password=FAKEA,FAKEB", ("FAKEA", "FAKEB")),
     ("password=FAKEA;FAKEB", ("FAKEA", "FAKEB")),
     ("Bearer FAKEA FAKEB", ("FAKEA", "FAKEB")),
@@ -152,6 +154,7 @@ def test_dsn_password_with_spaces_preserves_host_and_following_text() -> None:
     "message",
     [
         "token_count=42 while parsing row 7",
+        "api_key_id=key-42 while parsing row 7",
         "tokenizer=fixture while parsing row 7",
         "secretariat=fixture while parsing row 7",
     ],
