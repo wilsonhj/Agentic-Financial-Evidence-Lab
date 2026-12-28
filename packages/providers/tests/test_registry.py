@@ -321,7 +321,9 @@ def test_mock_requires_explicit_validated_mode_opt_in() -> None:
 
 
 def test_none_is_keyword_index_metadata_never_a_dense_provider() -> None:
-    route = embedding_route(provider="none", model="none", pricebook_version="none")
+    route = embedding_route(
+        provider="none", model="none", dimensions=None, pricebook_version="none"
+    )
     with pytest.raises(ProviderRegistryError) as caught:
         ProviderRegistry().build_embedding(
             route,

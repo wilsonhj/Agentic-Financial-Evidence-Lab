@@ -67,7 +67,10 @@ class ProviderRoute:
             and _matches(_IDENTITY_RE, self.pricebook_version)
         )
         if self.role in _EMBEDDING_ROLES:
-            valid = valid and type(self.dimensions) is int and 1 <= self.dimensions <= 512
+            if self.provider == "none":
+                valid = valid and self.dimensions is None
+            else:
+                valid = valid and type(self.dimensions) is int and 1 <= self.dimensions <= 512
         else:
             valid = valid and self.dimensions is None
         if not valid:
