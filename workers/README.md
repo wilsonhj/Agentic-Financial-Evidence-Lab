@@ -102,12 +102,11 @@ changes, filings keep their old parse until they are ingested again:
 ## Quarantined ingestion
 
 A quarantined filing-fetch job is not a clean success. The worker dead-letters
-it as `failed` with `error.error.code = 'INGESTION_QUARANTINED'`;
-the message carries the stable quarantine reason code, while filing text and
-the full diagnostic stay in the internal `ingestion_quarantine` table. The
-job does not retry under unchanged parser/normalizer versions. Operators can
-measure quarantines from the queue without reading filing content, for
-example:
+it as `failed` with `error.error.code = 'INGESTION_QUARANTINED'`. The message
+carries the stable quarantine reason code, while filing text and the full
+diagnostic stay in the internal `ingestion_quarantine` table. The job does not
+retry under unchanged parser/normalizer versions. Operators can measure
+quarantines from the queue without reading filing content, for example:
 
 ```sql
 SELECT count(*)
