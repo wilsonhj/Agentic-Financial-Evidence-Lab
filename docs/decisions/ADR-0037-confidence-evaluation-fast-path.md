@@ -1,0 +1,150 @@
+# ADR-0037: Decouple confidence calibration from the review load gate and the full live cutover, with a budget-capped evaluation credential
+
+Status: Proposed
+
+Date: 2026-12-28
+
+Issues: #61 (M3-REVIEW), #62 (M3-CONFIDENCE-GATE), #177 (RELEASE-LIVE-CUTOVER), #64 (M4-FACT-SCENARIOS)
+
+Related: [ADR-0002](ADR-0002-mvp-stack.md) (accepted OpenAI baseline), [ADR-0026](ADR-0026-public-workspaces-and-user-funded-inference.md) (user-funded inference, no owner-key fallback), [ADR-0028](ADR-0028-offline-calibration-primitives.md), [ADR-0035](ADR-0035-vercel-hosting.md), [ADR-0036](ADR-0036-api-process-model.md) (Proposed)
+
+## Context
+
+`M3-CONFIDENCE-GATE` (#62) carries two edges in `workstreams.yaml`:
+`[M3-REVIEW, RELEASE-LIVE-CUTOVER]`. Both have become broader than the
+correctness work they gate:
+
+1. **The #61 edge is a load gate, not a functional gate.** The review workflow
+   the calibration work measures — accept/edit/reject/merge, immutable approved
+   history, concurrency control — is merged (`#290`/`#306`/`#313`). What remains
+   open on #61 is the 25-user, 1,000 ms p95 bulk-review load acceptance, a
+   performance property exercised by `M3-REVIEW-LOAD-ACCEPTANCE`, which has its
+   own ledger entry and its own allowed paths. Confidence calibration wires
+   `isotonic-v1` into worker scoring, proves monetary facts cannot
+   auto-approve, and builds evaluation reports in `workers/**` and `evals/**`.
+   None of that code is on the review hot path, and none of it becomes correct
+   or incorrect depending on bulk-review latency. Holding correctness work
+   behind a performance gate serializes the critical path by months for no
+   safety reason: the load gate remains binding where it matters — as a closure
+   requirement of #61 and as release evidence — regardless of when calibration
+   is built.
+
+2. **The #177 edge imports the whole cutover for one credential.** The 2026-09-03
+   ordering ruling (recorded in the `M3-CONFIDENCE-GATE` entry) added the edge
+   because provisioning had no owner and `RELEASE-LIVE-CUTOVER` was the only
+   package that owned credentials. But #62 needs exactly one live artifact: an
+   OpenAI structured-output smoke against the accepted ADR-0002 baseline, plus
+   adjudicated extraction fixtures. It does not need the twenty-issuer corpus
+   ingest (T0112), the embeddings-provider selection, the Alpha Vantage budget,
+   the stress cohort, or the retrieval exit gate — those are retrieval,
+   ingestion, and release-readiness surfaces, not extraction-calibration
+   surfaces. The credential itself is not code; provisioning it is an owner
+   action measured in minutes, while the rest of #177 is months of work.
+
+3. **The credential-policy question is real but narrow.** ADR-0026 forbids an
+   owner-key fallback for billable user operations. A controlled evaluation
+   smoke is not a user operation: it is initiated by the owner or CI, on
+   synthetic or public-corpus inputs, outside every user-serving runtime path.
+   Without an explicit ruling, though, any owner-funded key is ambiguous under
+   ADR-0026, so the credential never gets provisioned and the deadlock holds.
+
+This ADR supersedes the dependency ordering recorded in the
+`M3-CONFIDENCE-GATE` ledger comment of 2026-09-03 to the extent of the two
+edges changed below. It does not change any threshold, canonical task, or
+release gate.
+
+## Decision
+
+1. **#62 depends on functional review acceptance only.** `M3-REVIEW` is
+   recorded merged in the ledger on the strength of the merged functional and
+   concurrency acceptance evidence. The 25-user load acceptance continues in
+   `M3-REVIEW-LOAD-ACCEPTANCE` unchanged: same workload, same 1,000 ms p95
+   requirement, no threshold change. Issue #61 stays open until that package's
+   acceptance passes. Calibration may be implemented against the merged review
+   behavior; if the load work later forces a review-path redesign, calibration
+   invariants (no auto-approval, immutable versions, tenant isolation) are
+   behavior-preserving constraints on that redesign, not casualties of it.
+
+2. **#62 does not depend on `RELEASE-LIVE-CUTOVER`.** The edge is removed.
+   In its place, #62 carries one explicit credential precondition: a
+   budget-capped evaluation OpenAI credential recorded in
+   `docs/handoff/CREDENTIALS.md` under the policy in decision 3. Provisioning
+   is an owner action, not a package; the ledger already records the
+   requirement as `credentials: hosted-required`. Everything else #177 owns —
+   corpus ingest, embeddings selection, retrieval gates, stress cohort, Alpha
+   Vantage — stays in #177, which continues to gate the retrieval and release
+   surfaces that actually consume it.
+
+3. **A budget-capped evaluation credential is authorized for evaluation lanes
+   only, outside ADR-0026's user-operation scope.** The credential is
+   owner-funded and exists exclusively for non-production evaluation work:
+   local or CI evaluation harnesses and provider smoke tests. Requirements:
+
+   - a dedicated OpenAI project used for nothing else, with `Enforce a hard
+     limit` turned on at an owner-approved monthly amount and a spend alert
+     below it;
+   - a dedicated service-account API key in that project, with an expiry, the
+     per-key monthly hard limit where the platform offers it, and a model
+     allowlist limited to the models under evaluation;
+   - the key is stored only as a CI/deployment secret named in
+     `CREDENTIALS.md` (`FEL_OPENAI_EVAL_API_KEY` or the existing
+     `FEL_OPENAI_API_KEY` smoke reservation), never committed, logged, or
+     embedded in fixtures;
+   - the key must never be wired into any user-serving runtime path, queue
+     message, or fallback chain: a user-initiated billable operation still
+     requires a user-owned credential per ADR-0026, and missing or revoked
+     user keys still fail before any provider call. No code path may resolve
+     "user key, else evaluation key";
+   - evaluation inputs are synthetic or public-corpus only. Putting real user
+     data or PII through this credential is a separate owner decision and is
+     not authorized here;
+   - spend is reconciled against the dedicated project's usage attribution
+     before the lane scales beyond smoke volume.
+
+   Public bring-your-own-key remains a hard requirement for public product and
+   release behavior. This decision creates no public-path exception and no
+   owner-key fallback; it carves out owner-funded evaluation, which ADR-0026's
+   text never covered because it governs user operations.
+
+4. **OpenAI remains the baseline; no provider substitution is implied.** The
+   smoke uses the accepted ADR-0002 baseline. ADR-0012 stays Proposed and
+   untouched: substituting a different provider for generation still requires
+   benchmark evidence and an accepted ADR, and embeddings selection remains
+   #177's benchmarked decision.
+
+## Consequences
+
+- `M3-CONFIDENCE-GATE` becomes dispatchable for its extensive mock-first and
+  offline work — runtime wiring of `isotonic-v1`, exhaustive no-auto-approval
+  proofs, review-policy enforcement, evaluation-report plumbing — as soon as
+  this ADR is accepted and the ledger updated. Its live smoke and exact
+  evaluation metrics still require the credential precondition and the human
+  adjudication set, which remain open owner/human actions and are tracked as
+  such rather than as hidden package edges.
+- `RELEASE-LIVE-CUTOVER` is unchanged in scope and status: it remains blocked
+  on its own external preconditions. It no longer sits on #62's critical path;
+  it still gates `M5-AUDIT-RELEASE` through the retrieval/benchmark chain.
+- The human-adjudication requirement (T0306/T0310 labels, two reviewers per
+  adjudicated record) is unaffected and remains the longest-pole item on the
+  M3→M5 path. Nothing in this ADR reduces it.
+- The owner incurs a bounded spend commitment when provisioning the evaluation
+  credential. The cap amount is an owner decision at provisioning time and is
+  recorded in `CREDENTIALS.md` by name only.
+- #64's confidence-controls gate is unchanged: model nodes still cannot be
+  seeded from approved extractions before #62's controls exist. What changes is
+  when #62 can start, not what it must prove.
+
+## Alternatives considered
+
+- **Keep both edges as written.** Rejected: it serializes correctness work
+  behind a performance gate and a months-long cutover for reasons of
+  provisioning convenience, not safety. The cost is the entire M4/M5 critical
+  path.
+- **Split a new `EXTRACTION-LIVE-SMOKE` package out of #177 and edge #62 to
+  it.** Rejected as ceremony: the smoke lane's only non-trivial content is an
+  owner provisioning action plus a smoke test that #62 already owns in its own
+  acceptance criteria. A one-action package adds ledger surface without adding
+  work ownership.
+- **Provision one unrestricted owner key and reuse it everywhere.** Rejected:
+  it would create exactly the owner-key fallback ADR-0026 forbids and make
+  spend unattributable; decision 3's controls exist specifically to prevent it.

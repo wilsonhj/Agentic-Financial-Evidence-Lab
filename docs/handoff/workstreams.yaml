@@ -739,7 +739,7 @@ packages:
     depends_on: [M3-REVIEW-API, M3-REVIEW-WEB]
     team: experience
     branch: agent/m3-review # Integration acceptance only; implementation uses the disjoint children below.
-    status: blocked # #290/#306/#313 supply functional and teardown evidence; the documented load-acceptance boundary still precedes closure. Do not redispatch implementation.
+    status: merged # Functional, concurrency and teardown acceptance merged in #290/#306/#313. ADR-0037 decision 1 (2026-12-28): the 25-user load acceptance is a performance gate owned solely by M3-REVIEW-LOAD-ACCEPTANCE below and is no longer part of this package; issue #61 stays open on that gate and the closure criterion audit. Do not redispatch implementation.
     allowed_paths: []
   - id: EXTRACTION-EVENT-ORDERING
     issue: 135
@@ -821,7 +821,7 @@ packages:
   - id: M3-CONFIDENCE-GATE # confidence scoring + extraction quality gate
     issue: 62
     tasks: [T0306, T0307, T0310]
-    depends_on: [M3-REVIEW, RELEASE-LIVE-CUTOVER] # M3-EXTRACTION-CORE inherited via M3-REVIEW; live-cutover edge added 2026-09-03 per spec 004 §6.2 / A-14 (see ORDERING below)
+    depends_on: [M3-REVIEW] # ADR-0037 decisions 1-2 (2026-12-28): the RELEASE-LIVE-CUTOVER edge added 2026-09-03 per spec 004 §6.2 / A-14 is removed; the cutover is broader than this package's only live need, which is one budget-capped evaluation credential (an owner provisioning action, not a package edge). The superseded ordering rationale is preserved in the comment below.
     team: trust
     branch: agent/m3-confidence-gate
     # This package CANNOT complete mock-only, so it must not inherit
@@ -832,18 +832,21 @@ packages:
     # mock-only, which is false. Adding it changes no status and dispatches
     # nothing; it records a precondition that already existed.
     #
-    # TWO CONSEQUENCES, one ruled here and one conditional:
-    # (1) ORDERING — RULED 2026-09-03 by the integration lead. specs/004 §6.2, as
-    #     reconciled by PR #187, places RELEASE-LIVE-CUTOVER (which owns
-    #     provisioning) at wave 2 and #62 at wave 3, conditioned on "#61 merged
-    #     and RELEASE-LIVE-CUTOVER merged" (finding A-14). This entry's depends_on
-    #     now carries that edge so the constraint lives in the graph rather than
-    #     in prose. It is cycle-free (the cutover depends only on merged
-    #     packages), and the two packages contend on evals/** and workers/tests/**
-    #     anyway, so the edge fixes an order that path contention already forced.
-    #     The alternative that was weighed — provisioning FEL_OPENAI_API_KEY as a
-    #     wave-0 lead action with no edge — was declined because it would leave
-    #     #62 dispatchable before the credential existed.
+    # TWO CONSEQUENCES, one superseded and one conditional:
+    # (1) ORDERING — SUPERSEDED 2026-12-28 by ADR-0037 decision 2. The 2026-09-03
+    #     ruling placed RELEASE-LIVE-CUTOVER (which owns provisioning) at wave 2
+    #     and #62 at wave 3, conditioned on "#61 merged and RELEASE-LIVE-CUTOVER
+    #     merged" (spec 004 §6.2 / finding A-14), and this entry carried that edge
+    #     because provisioning then had no owner and the cutover was the only
+    #     credential-owning package. ADR-0037 records that the cutover is broader
+    #     than this package's only live need — one budget-capped evaluation
+    #     credential — and that provisioning it is an owner action, not a package.
+    #     The edge is removed; the `credentials: hosted-required` precondition
+    #     below still blocks the credentialed smoke itself, so the original
+    #     concern (no dispatch before the credential exists) is preserved by
+    #     ADR-0037 decision 3's provisioning policy rather than by a graph edge.
+    #     The two packages still contend on evals/** and workers/tests/**, so
+    #     they must not run concurrently even without the edge.
     # (2) PROVIDER — CONDITIONAL. M3-304 names OpenAI and ADR-0002 (Accepted)
     #     approves that baseline; ADR-0012 is not a prerequisite for it. If #132's
     #     claude-opus-4-8 substitution is selected, principle V requires benchmark
