@@ -21,14 +21,14 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import psycopg
 import pytest
 
 from fel_providers.mocks import MockStorageProvider
-from fel_workers import queue
+from fel_workers import consumer, queue
 from fel_workers.consumer import entity_id_for_cik, handle_sec_filing_fetch, run_worker
 from fel_workers.ingestion import pin_guard, pipeline
 from fel_workers.ingestion.backfill import (
@@ -37,7 +37,11 @@ from fel_workers.ingestion.backfill import (
     repair_restatement_links,
     run_publication_backfill_job,
 )
-from fel_workers.ingestion.discovery import discover_filings, fetch_job_payload
+from fel_workers.ingestion.discovery import (
+    JOB_KIND_SEC_FILING_FETCH,
+    discover_filings,
+    fetch_job_payload,
+)
 from fel_workers.ingestion.errors import ParseError, ReasonCode
 from fel_workers.ingestion.fixture_sec_client import FixtureSecClient
 from fel_workers.ingestion.pin_guard import (
@@ -950,6 +954,116 @@ def test_corpus_lock_wait_is_bounded_and_scoped_to_the_lock_request(
             lock_corpus_mutations(corpus_conn, timeout_ms=0)
 
 
+def test_filing_fetch_job_defers_on_a_held_corpus_lock(
+    corpus_conn: psycopg.Connection, sec: FixtureSecClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two-connection lock evidence: while another backend holds the corpus
+    lock, a fetch job is requeued without spending its attempt and becomes
+    claimable only after the deferral delay."""
+    monkeypatch.setattr(pin_guard, "CORPUS_LOCK_TIMEOUT_MS", 100)
+    monkeypatch.setattr(consumer, "CORPUS_LOCK_DEFER_SECONDS", 0.05, raising=False)
+    payload = {ref.accession: fetch_job_payload(ref) for ref in discover_filings(sec, CIK)}[A]
+    job_id = queue.enqueue(
+        corpus_conn,
+        kind=JOB_KIND_SEC_FILING_FETCH,
+        payload=payload,
+        queue="ingestion",
+    )
+    with _other_connection() as holder:
+        with holder.transaction():
+            lock_corpus_mutations(holder)
+            completed = run_worker(
+                corpus_conn, MockStorageProvider(), sec, queue_name="ingestion", max_iterations=1
+            )
+            assert completed == 0
+            row = corpus_conn.execute(
+                "SELECT status, attempts, available_at, lease, error FROM jobs WHERE id = %s",
+                (job_id,),
+            ).fetchone()
+            assert row is not None
+            status, attempts, available_at, lease, error = row
+            assert status == "queued"
+            assert attempts == 0, "the corpus-lock timeout must not spend an attempt"
+            assert lease is None
+            envelope = error["error"]
+            assert envelope["code"] == "JOB_DEFERRED"
+            assert "corpus mutation lock not granted" in envelope["message"]
+            assert payload["accession"] not in str(error)
+            assert payload["url"] not in str(error)
+            deferred_since = datetime.fromisoformat(envelope["deferred_since"])
+            delay = available_at - deferred_since
+            assert timedelta(seconds=0.04) < delay < timedelta(seconds=0.06)
+            assert queue.claim_one(corpus_conn, queue="ingestion") is None
+            time.sleep(0.06)
+            claimable = queue.claim_one(corpus_conn, queue="ingestion")
+            assert claimable is not None and claimable.id == job_id
+
+
+def test_corpus_lock_deferral_bound_spends_attempts_and_then_fails(
+    corpus_conn: psycopg.Connection, sec: FixtureSecClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once starvation has lasted more than 30 minutes, subsequent timeouts
+    use ordinary retry failure: they spend attempts and eventually park the
+    job failed instead of resetting the deferral clock."""
+    monkeypatch.setattr(pin_guard, "CORPUS_LOCK_TIMEOUT_MS", 100)
+    monkeypatch.setattr(consumer, "CORPUS_LOCK_DEFER_SECONDS", 0.05, raising=False)
+    payload = {ref.accession: fetch_job_payload(ref) for ref in discover_filings(sec, CIK)}[A]
+    job_id = queue.enqueue(
+        corpus_conn,
+        kind=JOB_KIND_SEC_FILING_FETCH,
+        payload=payload,
+        queue="ingestion",
+        max_attempts=3,
+    )
+    with _other_connection() as holder:
+        with holder.transaction():
+            lock_corpus_mutations(holder)
+            assert (
+                run_worker(
+                    corpus_conn,
+                    MockStorageProvider(),
+                    sec,
+                    queue_name="ingestion",
+                    max_iterations=1,
+                )
+                == 0
+            )
+            row = corpus_conn.execute("SELECT error FROM jobs WHERE id = %s", (job_id,)).fetchone()
+            assert row is not None
+            first_error = row[0]
+            assert first_error["error"]["code"] == "JOB_DEFERRED"
+            original_since = (datetime.now(UTC) - timedelta(minutes=31)).isoformat()
+            first_error["error"]["deferred_since"] = original_since
+
+            for attempt in (1, 2, 3):
+                corpus_conn.execute(
+                    "UPDATE jobs SET error = %s::jsonb,"
+                    " available_at = now() - interval '1 millisecond' WHERE id = %s",
+                    (json.dumps(first_error), job_id),
+                )
+                assert (
+                    run_worker(
+                        corpus_conn,
+                        MockStorageProvider(),
+                        sec,
+                        queue_name="ingestion",
+                        max_iterations=1,
+                    )
+                    == 0
+                )
+                row = corpus_conn.execute(
+                    "SELECT status, attempts, error FROM jobs WHERE id = %s", (job_id,)
+                ).fetchone()
+                assert row is not None
+                status, attempts, error = row
+                assert attempts == attempt
+                assert status == ("failed" if attempt == 3 else "queued")
+                assert error["error"]["code"] == "JOB_FAILED"
+                assert "corpus mutation lock not granted" in error["error"]["message"]
+                assert error["error"]["deferred_since"] == original_since
+                first_error = error
+
+
 def test_backfill_job_retries_instead_of_waiting_forever_on_a_held_lock(
     corpus_conn: psycopg.Connection, sec: FixtureSecClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -973,9 +1087,11 @@ def test_backfill_job_retries_instead_of_waiting_forever_on_a_held_lock(
             )
             assert time.monotonic() - started < 10
     assert completed == 0
-    job = corpus_conn.execute("SELECT status, error::text FROM jobs").fetchone()
+    job = corpus_conn.execute("SELECT status, attempts, error::text FROM jobs").fetchone()
     assert job is not None and job[0] == "queued"
-    assert "corpus mutation lock not granted" in job[1]
+    assert job[1] == 0, "the backfill timeout must not spend the claim's attempt"
+    assert "JOB_DEFERRED" in job[2]
+    assert "corpus mutation lock not granted" in job[2]
     assert _row_versions(corpus_conn) == before
     assert _publication(corpus_conn) == {A: UNKNOWN, B: UNKNOWN}
 
