@@ -38,14 +38,14 @@ def test_scrub_provider_key_text_redacts_url_and_query_only_shapes() -> None:
 
 def test_scrub_provider_key_text_handles_case_and_repeated_parameters() -> None:
     text = (
-        "https://api.example.test/obs" f"?API_KEY={FRED_KEY}&api_key={FRED_KEY};ApiKey={ALPHA_KEY}"
+        "https://api.example.test/obs" f"?API_KEY={FRED_KEY}&api_key={FRED_KEY}&ApiKey={ALPHA_KEY}"
     )
 
     scrubbed = scrub_provider_key_text(text)
 
     assert FRED_KEY not in scrubbed
     assert ALPHA_KEY not in scrubbed
-    assert scrubbed.count(f"={REDACTED}") == 2  # the semicolon is inside the second raw value
+    assert scrubbed.count(f"={REDACTED}") == 3
 
 
 def test_scrub_provider_key_data_recurses_and_redacts_exact_mapping_keys() -> None:

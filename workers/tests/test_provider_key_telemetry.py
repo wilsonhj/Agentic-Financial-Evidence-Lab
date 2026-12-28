@@ -13,6 +13,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import httpx
+import pytest
+
+from fel_workers.http import HttpRequestError, ThrottledRetryingClient
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRED_KEY = "FRED_FAKE_MARKER_493"
 ALPHA_KEY = "ALPHA_FAKE_MARKER_493"
@@ -132,3 +137,26 @@ def test_provider_keys_reach_no_log_line_sentry_event_or_breadcrumb() -> None:
     combined_output = proc.stdout + proc.stderr
     assert FRED_KEY not in combined_output
     assert ALPHA_KEY not in combined_output
+
+
+def test_corrupt_compressed_response_is_wrapped_without_the_request_url() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=b"not gzip")
+
+    client = ThrottledRetryingClient(
+        transport=httpx.MockTransport(handler),
+        max_retries=0,
+        secret_query_params=("api_key", "apikey"),
+    )
+
+    with pytest.raises(HttpRequestError, match="decoding error") as caught:
+        client.get(
+            "https://provider.invalid/corrupt",
+            params={"api_key": FRED_KEY, "apikey": ALPHA_KEY},
+        )
+
+    assert FRED_KEY not in str(caught.value)
+    assert ALPHA_KEY not in str(caught.value)
+    assert "api_key=REDACTED" in str(caught.value)
+    assert "apikey=REDACTED" in str(caught.value)
+    assert caught.value.__context__ is None
