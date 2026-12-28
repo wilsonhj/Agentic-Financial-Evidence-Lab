@@ -141,8 +141,11 @@ content and a `restored_from` audit reference.
 Graph versions, node/edge projections, scenario revisions, and override rows
 reject UPDATE and DELETE at the database boundary. `model_graphs` rejects
 DELETE and all UPDATEs except the optimistic-concurrency current-version
-publication columns (`current_version_id`, `version`). No historical data is
-cascade-deleted.
+publication columns (`current_version_id`, `version`). Publication must install
+a root version as the initial head or a direct child of the current head
+thereafter, so the database itself cannot rewind or jump across lineage. A
+bull/bear scenario's resulting version must be a direct child of its pinned
+base version. No historical data is cascade-deleted.
 
 All six tenant tables use forced row-level security with the existing org-claim
 policy shape. `fel_app` receives only the grants needed for the contract:

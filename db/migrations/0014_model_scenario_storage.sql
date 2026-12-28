@@ -349,6 +349,8 @@ CREATE FUNCTION fel_guard_model_graph() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
 AS $$
+DECLARE
+    new_parent_version_id uuid;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'model_graphs cannot be deleted';
@@ -367,6 +369,19 @@ BEGIN
         IF NEW.current_version_id IS NULL THEN
             RAISE EXCEPTION 'published model graph head cannot be cleared';
         END IF;
+        SELECT parent_version_id INTO new_parent_version_id
+        FROM model_graph_versions
+        WHERE id = NEW.current_version_id
+          AND org_id = NEW.org_id
+          AND workspace_id = NEW.workspace_id
+          AND graph_id = NEW.id;
+        IF OLD.current_version_id IS NULL THEN
+            IF new_parent_version_id IS NOT NULL THEN
+                RAISE EXCEPTION 'initial model graph publication must reference a root version';
+            END IF;
+        ELSIF new_parent_version_id IS DISTINCT FROM OLD.current_version_id THEN
+            RAISE EXCEPTION 'model graph publication must append a direct child of the current head';
+        END IF;
         IF NEW.version <> OLD.version + 1 THEN
             RAISE EXCEPTION 'model graph publication must increment version exactly once';
         END IF;
@@ -380,6 +395,33 @@ $$;
 CREATE TRIGGER model_graphs_guard
     BEFORE UPDATE OR DELETE ON model_graphs
     FOR EACH ROW EXECUTE FUNCTION fel_guard_model_graph();
+
+CREATE FUNCTION fel_guard_scenario_result() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    resulting_parent_version_id uuid;
+BEGIN
+    IF NEW.label = 'base' THEN
+        RETURN NEW;
+    END IF;
+    SELECT parent_version_id INTO resulting_parent_version_id
+    FROM model_graph_versions
+    WHERE id = NEW.resulting_version_id
+      AND org_id = NEW.org_id
+      AND workspace_id = NEW.workspace_id
+      AND graph_id = NEW.graph_id;
+    IF resulting_parent_version_id IS DISTINCT FROM NEW.base_version_id THEN
+        RAISE EXCEPTION 'scenario resulting version must be a direct child of its pinned base version';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER scenarios_result_guard
+    BEFORE INSERT ON scenarios
+    FOR EACH ROW EXECUTE FUNCTION fel_guard_scenario_result();
 
 CREATE FUNCTION fel_guard_scenario_override() RETURNS trigger
 LANGUAGE plpgsql

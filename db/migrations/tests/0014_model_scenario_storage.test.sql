@@ -278,6 +278,31 @@ SELECT pg_temp.expect_rejection('published graph head cannot be cleared', $sql$
     WHERE id = '36400000-0000-4000-8000-00000000000d'
 $sql$, ARRAY['P0001']);
 
+SELECT pg_temp.expect_rejection('graph head cannot jump to a non-child version', $sql$
+    DO $jump$
+    BEGIN
+        INSERT INTO model_graph_versions (
+            id, org_id, workspace_id, graph_id, engine_model_id, parent_version_id, version_number,
+            snapshot_id, snapshot_schema, canonical_snapshot, calculation_version,
+            cutoff, corpus_version_id, input_manifest, input_hash, created_by
+        ) VALUES (
+            '36400000-0000-4000-8000-000000000021', '36400000-0000-4000-8000-000000000001',
+            '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+            'model-364harness', NULL, 1,
+            'sha256:3ff8741ff2a96595bc9522e91926a712f909055f5661a8058ca99e7a3b5e1a2c',
+            'fel-calc-snapshot/v1',
+            convert_to('{"model_id":"model-364harness","nodes":[{"$type":"FormulaNode","formula_version":"formula-v1","label":"Adjusted revenue","node_id":"adjusted_revenue","operands":["reported_revenue","revenue_adjustment"],"operator":"add","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null}},{"$type":"SourceFactNode","as_of":{"$datetime":"2024-05-01T00:00:00+00:00"},"fact_id":null,"label":"Reported revenue","node_id":"reported_revenue","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"source_span_id":"36400000-0000-4000-8000-00000000000a","unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null},"value":{"$decimal":"100"}},{"$type":"AnalystAssumptionNode","as_of":{"$datetime":"2024-05-01T00:00:00+00:00"},"assumption_id":"assumption-adjustment","label":"Revenue adjustment","node_id":"revenue_adjustment","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null},"value":{"$decimal":"2"}}],"parent_snapshot_id":"sha256:0752aa41193c425cc5f582e26e50d683d71d6f184b07812bfce5f8ade093a233","scenario_id":null,"schema":"fel-calc-snapshot/v1","version":2}', 'UTF8'),
+            'fel-calculation-engine/v1', now(),
+            '36400000-0000-4000-8000-000000000006', '{}'::jsonb,
+            'sha256:' || repeat('8', 64), '36400000-0000-4000-8000-000000000003'
+        );
+        UPDATE model_graphs
+        SET current_version_id = '36400000-0000-4000-8000-000000000021', version = 3
+        WHERE id = '36400000-0000-4000-8000-00000000000d';
+    END
+    $jump$;
+$sql$, ARRAY['P0001']);
+
 -- Scenario/resulting-version fixture. The resulting snapshot is produced by
 -- apply_scenario in the merged engine and rewires the formula operand to the
 -- sparse override node.
@@ -343,6 +368,37 @@ SELECT pg_temp.expect_rejection('duplicate sparse target is rejected', $sql$
         'duplicate', '{}'::jsonb
     )
 $sql$, ARRAY['23505']);
+
+SELECT pg_temp.expect_rejection('scenario result must descend from its pinned base', $sql$
+    DO $scenario_result$
+    BEGIN
+        INSERT INTO model_graph_versions (
+            id, org_id, workspace_id, graph_id, engine_model_id, parent_version_id, version_number,
+            snapshot_id, snapshot_schema, canonical_snapshot, calculation_version,
+            cutoff, corpus_version_id, input_manifest, input_hash, created_by
+        ) VALUES (
+            '36400000-0000-4000-8000-000000000022', '36400000-0000-4000-8000-000000000001',
+            '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+            'model-364harness', NULL, 1,
+            'sha256:3ff8741ff2a96595bc9522e91926a712f909055f5661a8058ca99e7a3b5e1a2c',
+            'fel-calc-snapshot/v1',
+            convert_to('{"model_id":"model-364harness","nodes":[{"$type":"FormulaNode","formula_version":"formula-v1","label":"Adjusted revenue","node_id":"adjusted_revenue","operands":["reported_revenue","revenue_adjustment"],"operator":"add","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null}},{"$type":"SourceFactNode","as_of":{"$datetime":"2024-05-01T00:00:00+00:00"},"fact_id":null,"label":"Reported revenue","node_id":"reported_revenue","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"source_span_id":"36400000-0000-4000-8000-00000000000a","unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null},"value":{"$decimal":"100"}},{"$type":"AnalystAssumptionNode","as_of":{"$datetime":"2024-05-01T00:00:00+00:00"},"assumption_id":"assumption-adjustment","label":"Revenue adjustment","node_id":"revenue_adjustment","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null},"value":{"$decimal":"2"}}],"parent_snapshot_id":"sha256:0752aa41193c425cc5f582e26e50d683d71d6f184b07812bfce5f8ade093a233","scenario_id":null,"schema":"fel-calc-snapshot/v1","version":2}', 'UTF8'),
+            'fel-calculation-engine/v1', now(),
+            '36400000-0000-4000-8000-000000000006', '{}'::jsonb,
+            'sha256:' || repeat('8', 64), '36400000-0000-4000-8000-000000000003'
+        );
+        INSERT INTO scenarios (
+            id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id,
+            scenario_key, label, engine_scenario_id, as_of, created_by
+        ) VALUES (
+            '36400000-0000-4000-8000-000000000023', '36400000-0000-4000-8000-000000000001',
+            '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+            '36400000-0000-4000-8000-000000000022', '36400000-0000-4000-8000-000000000011',
+            'bad-lineage', 'bull', 'bad-lineage-engine', now(), '36400000-0000-4000-8000-000000000003'
+        );
+    END
+    $scenario_result$;
+$sql$, ARRAY['P0001']);
 
 SELECT pg_temp.expect_rejection('reported source facts are not scenario override targets', $sql$
     INSERT INTO scenario_overrides (
