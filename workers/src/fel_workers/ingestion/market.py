@@ -66,16 +66,19 @@ def _refusal_code(key: str, value: object) -> str:
     text = value.lower()
     rate_limit = (
         "rate limit" in text
-        or "api call frequency" in text
+        or "call frequency" in text
         or "requests per day" in text
         or "requests per minute" in text
+        or "calls per day" in text
+        or "calls per minute" in text
     )
     entitlement = (
         "not available in your current plan" in text
+        or "not available under your current plan" in text
         or "not in your plan" in text
-        or "premium endpoint" in text
-        or ("premium plans" in text and key == "Information")
-        or ("subscription" in text and key == "Information")
+        or "not included in your plan" in text
+        or ("premium" in text and key == "Information")
+        or ("subscrib" in text and key == "Information")
     )
     # The throttling Note itself advertises premium plans, so the key-scoped
     # rate-limit test must win over those marketing words.

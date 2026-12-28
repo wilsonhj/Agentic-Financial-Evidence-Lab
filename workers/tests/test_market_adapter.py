@@ -105,8 +105,20 @@ def test_provider_refusal_is_not_reported_as_missing_adjustments(key: str) -> No
             "rate limit",
         ),
         (
+            "Note",
+            "Our standard API call frequency is 5 calls per minute and 500 calls per day.",
+            "rate_limited",
+            "rate limit",
+        ),
+        (
             "Information",
             "The TIME_SERIES_DAILY_ADJUSTED endpoint is not available in your current plan.",
+            "plan_entitlement",
+            "plan entitlement",
+        ),
+        (
+            "Information",
+            "This premium endpoint requires a subscription under your current plan.",
             "plan_entitlement",
             "plan entitlement",
         ),

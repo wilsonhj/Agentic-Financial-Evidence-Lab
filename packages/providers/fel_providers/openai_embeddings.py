@@ -45,7 +45,12 @@ class OpenAIEmbeddingError(RuntimeError):
         *,
         retry_after_seconds: float | None = None,
     ) -> None:
-        super().__init__(f"OpenAI embedding request failed: {code}")
+        # Retrieval callers historically match the broad static HTTP class in
+        # exception text. Keep that compatibility category while `code` carries
+        # the exact machine-readable cause.
+        http_codes = {"authentication_failed", "quota_exceeded", "rate_limited", "server_error"}
+        shown = f"{code} (http_error)" if code in http_codes else code
+        super().__init__(f"OpenAI embedding request failed: {shown}")
         self.code = code
         self.usage = usage
         self.retry_after_seconds = retry_after_seconds

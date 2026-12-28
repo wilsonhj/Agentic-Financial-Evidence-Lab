@@ -182,6 +182,8 @@ def test_http_errors_never_retry_or_forward_bodies(status, code):
         make_provider(handle, usage).embed(["input"])
     assert len(calls) == len(usage) == 1
     assert caught.value.code == code
+    if code != "http_error":
+        assert f"{code} (http_error)" in str(caught.value)
     assert caught.value.usage.status_code == status
     assert caught.value.retry_after_seconds == 0.0
     assert caught.value.__context__ is None
