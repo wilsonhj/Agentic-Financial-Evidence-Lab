@@ -278,6 +278,8 @@ def test_dense_lane_filtered_exact_top_k_with_duplicate_vectors(
     assert eligible is not None
     assert int(eligible[0]) < top_k
     assert len(candidates) == int(eligible[0])
+    scores = [float(candidate.raw_score) for candidate in candidates]
+    assert scores == sorted(scores, reverse=True)
 
     expected_rows = pg_conn.execute(
         "SELECT ri.id FROM retrieval_items ri "
