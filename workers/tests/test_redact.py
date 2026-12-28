@@ -132,7 +132,9 @@ _ISSUE447_CREDENTIAL_SHAPES = [
 
 
 @pytest.mark.parametrize(("message", "secrets"), _ISSUE447_CREDENTIAL_SHAPES)
-def test_issue447_credential_shapes_are_fully_masked(message: str, secrets: tuple[str, ...]) -> None:
+def test_issue447_credential_shapes_are_fully_masked(
+    message: str, secrets: tuple[str, ...]
+) -> None:
     for sanitize in (redact_error_text, redact_job_error_text):
         out = sanitize(message)
         for secret in secrets:

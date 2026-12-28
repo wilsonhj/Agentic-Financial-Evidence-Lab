@@ -87,19 +87,55 @@ _QUOTED_CREDENTIAL_ASSIGNMENT = re.compile(
 )
 _BARE_CREDENTIAL_ASSIGNMENT = re.compile(
     rf"""
-      (?<!{_KEY_CHARS})
-      {_KEY_TOKEN}
+      (?P<bare_key>(?<!{_KEY_CHARS}){_KEY_TOKEN})
       \s*[:=]\s*
       (?:
         [bBrRuUfF]{{0,2}}
         {_quoted("bare_value_quote", unclosed_to_line_end=True)}
         |
-        (?:(?:bearer|basic)\s+)?[^\s,;}}\]]+
+        (?P<bare_value>(?:(?:bearer|basic)\s+)?[^\s,;}}\]]+)
+        (?P<bare_tail>[^\r\n]*)
       )
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-_AUTH_SCHEME = re.compile(r"\b(?:bearer|basic)\s+\S+", re.IGNORECASE)
+_STRONG_CREDENTIAL_SUFFIXES = (
+    "secret",
+    "secret_key",
+    "secretkey",
+    "api_key",
+    "apikey",
+    "password",
+    "passwd",
+    "token",
+    "authorization",
+)
+
+
+def _clearly_credential_key(key: str) -> bool:
+    """Whether an unquoted value may be masked through its line end.
+
+    Broad key detection also catches operational names such as ``token_count``;
+    those keep the old one-token mask so diagnostics after them survive. A key
+    that is or ends in a credential word is unambiguous enough that over-masking
+    the rest of its line is safer than exposing part of a multi-word value.
+    """
+    normalized = key.lower().replace("-", "_")
+    return normalized.endswith(_STRONG_CREDENTIAL_SUFFIXES)
+
+
+def _mask_bare_credential(match: re.Match[str]) -> str:
+    value = match.group("bare_value")
+    if value is None:
+        return "[redacted]"
+    tail = match.group("bare_tail") or ""
+    scheme_prefixed = value.lower().startswith(("bearer ", "basic "))
+    if scheme_prefixed or _clearly_credential_key(match.group("bare_key")):
+        return "[redacted]"
+    return "[redacted]" + tail
+
+
+_AUTH_SCHEME = re.compile(r"\b(?:bearer|basic)\s+\S[^\r\n]*", re.IGNORECASE)
 # ``Authorization: <scheme> <credential...>``: the whole header value is masked,
 # not just its first token. A quoted value (mapping/JSON repr) runs to its
 # paired closing quote, so multi-token credentials such as Digest parameters or
@@ -122,11 +158,16 @@ _AUTHORIZATION_HEADER = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 # ``scheme://user:pass@host`` for any scheme: mask the whole userinfo, up to the
-# last ``@`` before whitespace, ``/``, ``?`` or ``#``, so a password that itself
-# contains ``@`` is fully covered. The scheme length is bounded so each start
-# position scans a constant window (no quadratic backtracking over long
-# ``a+a+a+`` runs).
-_URL_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)[^\s/?#]*@")
+# last ``@`` before ``/``, ``?`` or ``#``, so a password that itself contains
+# ``@`` is fully covered. The first alternative is the historical no-whitespace
+# shape. The second requires a userinfo colon before the first whitespace, then
+# permits spaces in the password; requiring that colon keeps an ordinary URL
+# followed by unrelated text and an ``@`` from being treated as credentials.
+# The scheme length is bounded so each start position scans a constant window
+# (no quadratic backtracking over long ``a+a+a+`` runs).
+_URL_USERINFO = re.compile(
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)" r"(?:[^\s/?#]*@|[^\s/?#]*:[^/?#\r\n]*@)"
+)
 _QUOTED = re.compile(_quoted("lit_quote"))
 
 
@@ -136,8 +177,55 @@ def _mask_credentials(message: str) -> str:
     text = _URL_USERINFO.sub(r"\g<scheme>[redacted]@", str(message))
     text = _AUTHORIZATION_HEADER.sub("[redacted]", text)
     text = _QUOTED_CREDENTIAL_ASSIGNMENT.sub("[redacted]", text)
-    text = _BARE_CREDENTIAL_ASSIGNMENT.sub("[redacted]", text)
+    text = _BARE_CREDENTIAL_ASSIGNMENT.sub(_mask_bare_credential, text)
     return _AUTH_SCHEME.sub("[redacted]", text)
+
+
+def _url_scheme_char(char: str) -> bool:
+    return char.isascii() and (char.isalnum() or char in "+.-")
+
+
+def _partial_url_userinfo_start(text: str) -> int | None:
+    """Start of an end-anchored URL credential prefix missing its ``@``.
+
+    This runs only after the input bound has already cut the message. A password
+    with spaces leaves a prefix such as ``postgresql://u:FAKE`` after the normal
+    whitespace-tail drop. Ordinary host/port text can have the same shape, but
+    the message is already truncated; dropping the ambiguous suffix is safer
+    than storing part of a password. Only the last ``://`` can reach the end
+    because ``/`` ends the userinfo scan, so the check is one linear pass.
+    """
+    marker = text.rfind("://")
+    if marker < 1:
+        return None
+    start = marker
+    while start > 0 and _url_scheme_char(text[start - 1]):
+        start -= 1
+    scheme = text[start:marker]
+    if (
+        not scheme
+        or len(scheme) > 32
+        or not scheme[0].isascii()
+        or not scheme[0].isalpha()
+        or not all(_url_scheme_char(char) for char in scheme)
+    ):
+        return None
+
+    rest = text[marker + 3 :]
+    if not rest or "@" in rest:
+        return None
+    colon_at: int | None = None
+    for index, char in enumerate(rest):
+        if char in _TOKEN_BOUNDARY or char in "/?#":
+            break
+        if char == ":":
+            colon_at = index
+            break
+    if colon_at is None:
+        return None
+    if any(char in "/?#\r\n" for char in rest[colon_at + 1 :]):
+        return None
+    return start
 
 
 def _bound(message: str, limit: int) -> tuple[str, bool]:
@@ -154,6 +242,9 @@ def _bound(message: str, limit: int) -> tuple[str, bool]:
     end = cap
     while end > 0 and text[end - 1] not in _TOKEN_BOUNDARY:
         end -= 1
+    partial_url = _partial_url_userinfo_start(text[:end])
+    if partial_url is not None:
+        end = partial_url
     return text[:end], True
 
 
