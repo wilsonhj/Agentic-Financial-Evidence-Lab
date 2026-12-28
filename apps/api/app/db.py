@@ -110,12 +110,15 @@ def close_pools() -> None:
 atexit.register(close_pools)
 
 
-def _database_unavailable_cause(exc: psycopg.OperationalError) -> DatabaseUnavailableCause:
+def _database_unavailable_cause(exc: psycopg.OperationalError) -> DatabaseUnavailableCause | None:
     if type(exc).__name__ == "PoolTimeout":
         return "pool_wait_timeout"
     if isinstance(exc, psycopg.errors.QueryCanceled):
         return "query_timeout"
-    return "connection_unavailable"
+    sqlstate = getattr(exc, "sqlstate", None)
+    if sqlstate is None or sqlstate.startswith(("08", "53", "57")):
+        return "connection_unavailable"
+    return None
 
 
 @contextmanager
@@ -149,4 +152,7 @@ def tenant_connection(
                 conn.execute("SELECT set_config('request.jwt.claims', %s, true)", (claims,))
                 yield conn
     except psycopg.OperationalError as exc:
-        raise DatabaseUnavailableError(_database_unavailable_cause(exc)) from exc
+        cause = _database_unavailable_cause(exc)
+        if cause is None:
+            raise
+        raise DatabaseUnavailableError(cause) from exc

@@ -100,6 +100,11 @@ def test_timeout_configuration_cannot_disable_bounds(
         settings()
 
 
+def test_lock_timeout_errors_keep_their_original_type() -> None:
+    exc = psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+    assert db._database_unavailable_cause(exc) is None
+
+
 @requires_db
 def test_query_timeout_is_typed_and_bounded(
     monkeypatch: pytest.MonkeyPatch, db_url: str, reset_pools: None
