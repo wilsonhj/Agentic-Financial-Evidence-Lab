@@ -24,7 +24,11 @@ export function fixtureStream(
   const flush = () => {
     if (stopped || (controller.desiredSize ?? 0) <= 0) return;
     const event = state.events.find((e) => e.run_id === runId && e.id > lastId);
-    if (!event) return;
+    if (!event) {
+      // No later event can arrive, so do not hold a connection per visitor.
+      if (state.readOnly) abort();
+      return;
+    }
     // enqueue can synchronously trigger pull; advance and stop before exposing
     // the terminal chunk so reentrant readers cannot deliver or close it twice.
     lastId = event.id;

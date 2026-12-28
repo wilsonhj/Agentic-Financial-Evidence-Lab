@@ -3,14 +3,18 @@
 import hashlib
 import json
 import os
+import re
+from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from psycopg import sql
 
 from harness.reader_prod_smoke import FIXTURES, blob_fault, checked_outcomes, require_target, setup
+from harness.reader_prod_smoke_service import WATCHDOG_HEAL_DELAY_S, should_auto_heal
 from migrate import main as migrate
 
 
@@ -146,6 +150,42 @@ def test_real_worker_setup_and_blob_recovery(database, monkeypatch, tmp_path):
     assert manifest["corpus"] != manifest["pinned_corpus"]
     assert manifest["denied_user"] != manifest["user"]
     assert "token" not in json.dumps(manifest)
+    with psycopg.connect(database) as conn:
+        publications = conn.execute(
+            "SELECT accepted_at,public_at,public_at_basis,timestamp_precision "
+            "FROM documents ORDER BY accession"
+        ).fetchall()
+    expected = [datetime(2026, 4, day, 16, tzinfo=UTC) for day in (1, 2, 3)] + [
+        datetime(2026, 7, 1, 16, tzinfo=UTC)
+    ]
+    assert publications == [(instant, instant, "acceptance", "second") for instant in expected]
+    # Exercise the production reader with the worker-created evidence and pin.
+    # These fixtures contain prose, so amendment navigation uses document
+    # form/period metadata rather than financial-fact restatement links.
+    from app.auth import TenantContext
+    from app.reader import get_document_reader
+
+    monkeypatch.setenv("FEL_DATABASE_URL", database)
+    monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
+    body = get_document_reader(
+        UUID(manifest["documents"]["original"]["id"]),
+        TenantContext(manifest["org"], manifest["user"], "owner"),
+        as_of=datetime.fromisoformat(manifest["as_of"]),
+        corpus_version_id=UUID(manifest["corpus"]),
+        document_version_id=None,
+        include_siblings=True,
+        sibling_limit=10,
+        sibling_cursor=None,
+        sibling_order=None,
+    )
+    assert body["document"]["meta"]["id"] == manifest["documents"]["original"]["id"]
+    siblings = [block["meta"] for block in body["siblings"]]
+    assert {doc["id"] for doc in siblings} == {
+        manifest["documents"][name]["id"] for name in ("amendment1", "amendment2")
+    }
+    assert all(doc["form"] == "10-Q/A" for doc in siblings)
+    assert all(doc["period_start"] == "2026-01-01" for doc in siblings)
+    assert all(doc["period_end"] == "2026-03-31" for doc in siblings)
     for document in manifest["documents"].values():
         assert document["start_char"] > 0
         assert (
@@ -261,6 +301,8 @@ def test_remote_preflight_fails_before_mutation_for_wrong_deployment(tmp_path, w
     environment = os.environ.copy()
     environment.update(
         RAILWAY_GIT_COMMIT_SHA="a" * 40,
+        FEL_DEPLOYMENT_MODE="reader-smoke",
+        FEL_AUTH_MODE="mock",
         FEL_READER_SMOKE_TARGET="dedicated-smoke",
         RAILWAY_PUBLIC_DOMAIN="api.example.test",
         PYTHONOPTIMIZE="1",
@@ -428,6 +470,7 @@ def test_recovery_attempts_blob_restore_when_api_restart_fails(monkeypatch, tmp_
         "RAILWAY_GIT_COMMIT_SHA": "a" * 40,
         "FEL_READER_SMOKE_TARGET": target,
         "FEL_READER_SMOKE_SERVICE_HOSTED": "1",
+        "FEL_DEPLOYMENT_MODE": "reader-smoke",
         "FEL_AUTH_MODE": "mock",
         "FEL_STORAGE_DIR": str(tmp_path),
     }.items():
@@ -459,3 +502,19 @@ def test_recovery_attempts_blob_restore_when_api_restart_fails(monkeypatch, tmp_
     with pytest.raises(RuntimeError, match="recovery was incomplete"):
         exec(API_PROGRAM, {})
     assert actions == ["start", "restore"]
+
+
+def test_watchdog_heal_delay_outlasts_playwright_outage_budget():
+    root = Path(__file__).resolve().parents[2]
+    config = (root / "apps/web/playwright.reader-prod-smoke.config.ts").read_text()
+    match = re.search(r"^  timeout: ([0-9_]+),$", config, flags=re.MULTILINE)
+    assert match is not None
+    playwright_test_timeout_s = int(match.group(1).replace("_", "")) / 1000
+    assert WATCHDOG_HEAL_DELAY_S > playwright_test_timeout_s
+    assert not should_auto_heal(stopped_at=0.0, now=60.0)
+    assert not should_auto_heal(stopped_at=0.0, now=playwright_test_timeout_s)
+    assert not should_auto_heal(stopped_at=0.0, now=WATCHDOG_HEAL_DELAY_S - 0.1)
+    assert should_auto_heal(stopped_at=0.0, now=WATCHDOG_HEAL_DELAY_S)
+    assert not should_auto_heal(stopped_at=None, now=WATCHDOG_HEAL_DELAY_S)
+    source = (root / "evals/harness/reader_prod_smoke_service.py").read_text()
+    assert "if should_auto_heal(stopped_at, time.monotonic()):" in source

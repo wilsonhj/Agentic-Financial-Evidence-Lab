@@ -35,7 +35,9 @@ const pages = [
       Version({ params: Promise.resolve({ recordId: FIXTURE_RECORD, versionId: fixtureId(8) }) }),
   ],
 ] as const;
-beforeEach(() => vi.stubEnv("FEL_EVIDENCE_SOURCE", "fixture"));
+beforeEach(() =>
+  vi.stubEnv("FEL_DEPLOYMENT_MODE", "fixture").stubEnv("FEL_EVIDENCE_SOURCE", "fixture"),
+);
 afterEach(() => vi.unstubAllEnvs());
 describe("mounted extraction pages", () => {
   it("links a run to the bounded workspace queue using the published contract", async () => {
@@ -55,6 +57,28 @@ describe("mounted extraction pages", () => {
       expect(html).toContain("Loading extraction view");
     },
   );
+  it("replaces permission errors with a plain read-only explanation on a public host", async () => {
+    vi.stubEnv("VERCEL", "1");
+    for (const load of [
+      () => Queue({}),
+      () => Proposal({ params: Promise.resolve({ id: fixtureId(3) }) }),
+      () => Runs({}),
+      () => Run({ params: Promise.resolve({ runId: FIXTURE_RUN }) }),
+      () => Approved({ params: Promise.resolve({ recordId: FIXTURE_RECORD }) }),
+    ]) {
+      const html = renderToStaticMarkup(await load());
+      expect(html).toContain("This public demo is read-only");
+      expect(html).not.toContain("Your current permissions");
+    }
+  });
+  it("offers stored history instead of a live stream that can never change", async () => {
+    vi.stubEnv("VERCEL", "1");
+    const html = renderToStaticMarkup(
+      await Run({ params: Promise.resolve({ runId: FIXTURE_RUN }) }),
+    );
+    expect(html).not.toContain("Live extraction events");
+    expect(html).toContain("Stored event history");
+  });
   it.each(pages)("renders %s against real fixture source guards", async (title, load) => {
     const html = renderToStaticMarkup(await load());
     expect(html).toContain(title);
@@ -66,6 +90,19 @@ describe("mounted extraction pages", () => {
     const html = renderToStaticMarkup(await load());
     expect(html).toContain("Extraction view unavailable");
     expect(html).not.toContain("synthetic-fixture-only");
+  });
+  it("ignores an unrelated query parameter instead of blanking the route", async () => {
+    const html = renderToStaticMarkup(
+      await Queue({ searchParams: Promise.resolve({ utm_source: "email" }) }),
+    );
+    expect(html).not.toContain("Extraction view unavailable");
+    expect(html).toContain("Extraction review");
+  });
+  it("still refuses the run filter the published queue contract does not take", async () => {
+    const html = renderToStaticMarkup(
+      await Queue({ searchParams: Promise.resolve({ run_id: FIXTURE_RUN }) }),
+    );
+    expect(html).toContain("Extraction view unavailable");
   });
   it("keeps empty queue and invalid cursor outcomes explicit", async () => {
     expect(

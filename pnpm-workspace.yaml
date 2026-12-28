@@ -8,7 +8,7 @@ packages:
 #   The sourceMappingURL path-traversal chain moved the floor twice: GHSA-r28c-9q8g-f849
 #   covers <=8.5.17, and GHSA-fxqj-rqcc-2cmp — an incomplete fix, where the traversal
 #   check is skipped when opts.from is unset — covers <=8.5.22; force patched 8.5.x
-#   (>=8.5.23). Global rather than next-scoped: vite@8.1.4's declared ^8.5.16 already
+#   (>=8.5.23). Global rather than next-scoped: vite@8.1.6's declared ^8.5.17 already
 #   admits patched versions, but a global override stops any consumer drifting back into
 #   the vulnerable window on a future re-resolve. NOTE: fxqj is published on the postcss
 #   repo but not yet mirrored into the GitHub Advisory DB, so audit-bulk will not flag
@@ -20,8 +20,11 @@ packages:
 #   Two instances resolve here (confirmed with `pnpm why -r`, which is the flag that
 #   matters: the non-recursive form shows only the root eslint tree and hides the
 #   @fel/contracts one entirely). Each is scoped to its own minimatch major:
-#     * minimatch@10.2.5 (eslint, typescript-eslint) declares ^5.0.5 — 5.0.9 lands
-#       inside its declared range, so the override is a safe pin-forward.
+#     * minimatch@10.2.5 (eslint, typescript-eslint) declared ^5.0.5 — 5.0.9 landed
+#       inside its declared range, so the override was a safe pin-forward. That
+#       `minimatch@^10>brace-expansion` entry is now removed: minimatch@^10 is
+#       overridden to 11.x (below), no 10.x remains in the lockfile, and
+#       minimatch@11.0.3 itself declares brace-expansion ^5.0.12.
 #     * minimatch@5.1.9 (@redocly/openapi-core <- openapi-typescript <- @fel/contracts)
 #       declares ^2.0.1. The 2.x maintenance line now HAS a patched release — 2.1.4,
 #       published for rgw5 — where at the time of mh99 it topped out at the vulnerable
@@ -37,6 +40,25 @@ packages:
 #   and re-running `check:generated` (byte-equality on the generated client).
 #   The scripts/audit-allowlist.json triage for mh99 is retired by this change: with
 #   2.1.4 resolved, the 2.x remnant is patched rather than suppressed.
+#   GHSA-6j4f-fj2g-mc7p, GHSA-qhr7-859c-m2p7 and GHSA-q2hr-2g5m-vwhr (recursion and
+#   quadratic-expansion DoS) subsequently raise the floors to 5.0.12 and 2.1.7, both
+#   still inside their minimatch major's declared range.
+# - minimatch (GHSA-g3hv-75wg-m249, <11.0.1, globparts-amplification DoS): no 5.x, 9.x
+#   or 10.x release is patched, so the fix is the 11.x line. The 10.x instance
+#   (eslint, typescript-eslint; `minimatch@^10`) is overridden to ^11.0.3: 11.x keeps
+#   10.x's named-export shape, and lint and every JS gate pass on it. The 5.x
+#   instance (@redocly/openapi-core <- openapi-typescript <- @fel/contracts) is NOT
+#   overridden, deliberately: it calls require("minimatch")(url, pattern), and 11.x
+#   exports an object, so the call throws at runtime in a path `check:generated` never
+#   reaches. Its allowlist entry was removed in #457: the GitHub Advisory DB no longer
+#   flags 5.1.9 for g3hv, and the later minimatch advisories start at 7.4.0.
+#   GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 and GHSA-hqmv-qgp3-jx75 (quadratic
+#   compile, escape() mismatch, pattern-cache memory growth; all <=11.0.7) raise the
+#   11.x floor to 11.0.10, still the same export shape.
+# - cross-spawn (GHSA-ghv9-86vm-4v8m, >=7.0.0 <7.1.0, Windows batch-file command
+#   injection): NOT an override. eslint declares cross-spawn ^7.0.6, so patched 7.1.2
+#   is in range and `pnpm update -r --depth Infinity cross-spawn` moved the lockfile,
+#   as for nanoid below.
 # - js-yaml (GHSA-52cp-r559-cp3m / CVE-2026-59869, then GHSA-5p4m-2wfm-xmqj /
 #   CVE-2026-59870): @redocly/openapi-core@1.34.17 (via openapi-typescript in
 #   @fel/contracts) pins js-yaml@4.2.0 exactly, so an override is the only lever.
@@ -60,10 +82,13 @@ packages:
 #   brace-expansion's rgw5 — treat every authority-normalization fix as provisional.
 #   This batch turned trunk red at b8dc8a6 with no code change, which is exactly
 #   the discovery-by-CI-breakage #143 exists to end.
+#   GHSA-hrr3-gc8f-f4qj (inconsistent host case normalization via percent-encoded
+#   octets, <3.1.8) subsequently raises the floor to 3.1.8.
 # - next>sharp (GHSA-f88m-g3jw-g9cj): next@16.2.11 declares sharp ^0.34.5 as an
 #   optionalDependency for image optimization (libvips CVEs); scoped to next,
 #   force patched 0.35.x (^0.35.0).
-#   GHSA-rgj7-g3m4-5g8c subsequently raises the floor to 0.35.4.
+#   GHSA-rgj7-g3m4-5g8c subsequently raises the floor to 0.35.4, and
+#   GHSA-wq5f-xc86-pv6w to 0.35.5.
 #
 # NOT listed below, deliberately: nanoid (GHSA-2v37-7h3g-55p8, <3.3.17 — custom
 # generators loop forever on size 0). Its only consumer is postcss@8.5.23, which
@@ -73,10 +98,35 @@ packages:
 # need; the floor lives in pnpm-lock.yaml, which is what audit-bulk.mjs reads and
 # what `pnpm install --frozen-lockfile` enforces in CI. Do not "tidy" this into a
 # global nanoid override.
+# Supply-chain settings (pnpm >= 10.26; packageManager pins 10.33.0). They apply
+# whenever pnpm resolves versions: `pnpm add`, `pnpm update`, a lockfile
+# regeneration. Two of them are pnpm 11's defaults; set here so the policy does
+# not depend on which pnpm major runs.
+# - minimumReleaseAge: a version must have been published for this many minutes
+#   (1440 = one day) before pnpm resolves it. Most malicious releases are found
+#   and pulled from the registry within hours, so a fresh hijack cannot land in
+#   this lockfile on the day it is published.
+# - trustPolicy no-downgrade: refuse a version whose publish trust evidence
+#   (trusted publisher, provenance) is weaker than an earlier release of the same
+#   package. That is the signature of a stolen token publishing outside CI.
+# - blockExoticSubdeps: only direct dependencies may come from git URLs or raw
+#   tarballs; every transitive dependency must come from the registry.
+minimumReleaseAge: 1440
+trustPolicy: no-downgrade
+# Version-scoped exceptions only, each with its reason; never a bare package
+# name, which would switch the check off for every future release of it.
+# - undici-types@6.21.0 (via @types/node@22.20.7 in @fel/contracts): published
+#   without provenance after earlier releases that had it. A `pnpm update -r
+#   --lockfile-only` on 2026-12-11 stopped on it with ERR_PNPM_TRUST_DOWNGRADE
+#   and on nothing else. It is a types-only package already in this lockfile.
+trustPolicyExclude:
+  - "undici-types@6.21.0"
+blockExoticSubdeps: true
+
 overrides:
   "postcss": "^8.5.23"
-  "minimatch@^10>brace-expansion": "^5.0.9"
-  "minimatch@^5>brace-expansion": "^2.1.4"
+  "minimatch@^10": "^11.0.10"
+  "minimatch@^5>brace-expansion": "^2.1.7"
   "js-yaml": "^4.3.2"
-  "fast-uri": "^3.1.6"
-  "next>sharp": "^0.35.4"
+  "fast-uri": "^3.1.8"
+  "next>sharp": "^0.35.5"

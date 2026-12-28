@@ -35,7 +35,7 @@ _TARGET_DOCUMENT_SQL = """
            published_at, filed_at, period_start, period_end, ingested_at,
            valid_from, valid_to
     FROM documents
-    WHERE id = %s AND published_at <= %s
+    WHERE id = %s AND GREATEST(COALESCE(public_at, published_at), published_at) <= %s
 """
 
 # Eligibility and one selected version per sibling precede the page LIMIT.
@@ -47,7 +47,8 @@ _SIBLING_DOCUMENTS_SQL = """
         ORDER BY dv.created_at DESC, dv.parser_version COLLATE "C" DESC,
                  dv.normalizer_version COLLATE "C" DESC, dv.id DESC LIMIT 1
     ) selected
-    WHERE d.entity_id = %s AND d.id <> %s AND d.published_at <= %s
+    WHERE d.entity_id = %s AND d.id <> %s
+      AND GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= %s
 """
 _PINNED_SIBLINGS_SQL = """
     SELECT d.*, selected.version_ids, selected.canonical_keys
@@ -60,7 +61,8 @@ _PINNED_SIBLINGS_SQL = """
             ORDER BY dv.id LIMIT 2
         ) v
     ) selected
-    WHERE d.entity_id = %s AND d.id <> %s AND d.published_at <= %s
+    WHERE d.entity_id = %s AND d.id <> %s
+      AND GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= %s
       AND cardinality(selected.version_ids) > 0
 """
 

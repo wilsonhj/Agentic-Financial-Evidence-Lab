@@ -1,4 +1,23 @@
-# Local development (T0002)
+# Local development
+
+<details>
+<summary>Relevant source files</summary>
+
+- [Makefile](../../Makefile) — install, test and CI targets
+- [.node-version](../../.node-version) — Node pin
+- [.python-version](../../.python-version) — Python pin
+- [apps/api/app/config.py](../../apps/api/app/config.py) — API environment variables
+- [apps/api/app/auth.py](../../apps/api/app/auth.py) — `make_mock_token` and the mock verifier
+- [apps/api/benchmarks/synthetic_target.py](../../apps/api/benchmarks/synthetic_target.py) — `prepare_synthetic_target`
+- [workers/src/fel_workers/\_\_main\_\_.py](../../workers/src/fel_workers/__main__.py) — worker modes and startup checks
+- [apps/web/src/lib/deployment-mode.ts](../../apps/web/src/lib/deployment-mode.ts) — web deployment and evidence-source modes
+- [apps/api/app/deployment.py](../../apps/api/app/deployment.py) — API deployment-mode proof before authentication
+- [scripts/db/migrate.py](../../scripts/db/migrate.py) — checksummed migration applier (ADR-0014)
+- [db/migrations/](../../db/migrations/) — append-only SQL migrations
+
+</details>
+
+Source references verified against commit `f4b1197`.
 
 This guide covers three useful setups:
 
@@ -11,14 +30,26 @@ This guide covers three useful setups:
 Use fixture mode first unless you are changing persistence or cross-service
 behavior.
 
+## Contents
+
+- [Prerequisites](#prerequisites)
+- [Option A: fixture UI](#option-a-fixture-ui)
+- [Option B: local PostgreSQL and API](#option-b-local-postgresql-and-api)
+- [Run the worker](#run-the-worker)
+- [Option C: dedicated HTTP acceptance](#option-c-dedicated-http-acceptance)
+- [Useful environment variables](#useful-environment-variables)
+- [Provider mocks](#provider-mocks)
+- [Common setup problems](#common-setup-problems)
+- [Related pages](#related-pages)
+
 ## Prerequisites
 
 | Tool       | Version                   | Used for                                |
 | ---------- | ------------------------- | --------------------------------------- |
-| Node.js    | 24.20.0 (`.node-version`)  | Next.js, contracts, and JS/TS tests       |
+| Node.js    | 24.22.3 (`.node-version`)  | Next.js, contracts, and JS/TS tests       |
 | pnpm       | 10.33 via Corepack        | Monorepo package management              |
 | Python     | 3.11 (`.python-version`)  | API, workers, retrieval, and evals        |
-| PostgreSQL | 16+ with pgvector         | Persistent API/worker flows and DB tests  |
+| PostgreSQL | 16+ with pgvector >= 0.8.2 | Persistent API/worker flows and DB tests  |
 
 With nvm, run `nvm install` once and `nvm use` in the project shell; `.nvmrc`
 selects the same exact Node patch as `.node-version`. Keep those pins aligned
@@ -43,15 +74,20 @@ Install repository dependencies:
 corepack enable
 corepack pnpm install --frozen-lockfile
 
-python3.11 -m venv .venv
-.venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r requirements-dev.txt
+make install-py
+.venv/bin/pip install --require-hashes -r requirements-dev.lock
 ```
 
-`make install` is a convenience wrapper (it runs `python3 -m venv .venv`, so
-it inherits whatever `python3` resolves to); prefer the explicit
-`python3.11 -m venv .venv` above and confirm first with `python3 --version`
-and `command -v python3.11`. If `python3.11` is missing, see
+`make install-py` reads `.python-version` (3.11) and creates `.venv` with
+`python3.11`, or with `python3` only when `python3` reports 3.11. Any other
+interpreter makes it stop with an error instead of building a venv CI would
+not test. It then upgrades pip and installs `requirements-dev.txt`, which lists
+minimum versions. The second line installs the exact hashed versions CI uses
+(`pip install --require-hashes -r requirements-dev.lock` in
+`.github/workflows/ci.yml`). `make install` runs `make install-js` (plain
+`pnpm install`) and then `make install-py`.
+
+If `make install-py` reports that Python 3.11 is missing, see
 [`python3.11` is not installed](#python311-is-not-installed) below — do not
 substitute `python3.12`/`python3.13` for the venv; `.python-version` stays
 pinned to 3.11 because CI builds against it.
@@ -59,7 +95,7 @@ pinned to 3.11 because CI builds against it.
 ## Option A: fixture UI
 
 ```sh
-FEL_EVIDENCE_SOURCE=fixture corepack pnpm --filter @fel/web dev
+FEL_DEPLOYMENT_MODE=fixture FEL_API_BEARER_TOKEN= FEL_EVIDENCE_SOURCE=fixture corepack pnpm --filter @fel/web dev
 ```
 
 Open <http://localhost:3000>. The filing reader and Search Observatory use
@@ -70,7 +106,8 @@ used as a silent fallback in a deployed environment.
 
 ### Start PostgreSQL
 
-Any PostgreSQL 16+ instance with pgvector works. If Docker is available, this
+Any PostgreSQL 16+ instance with pgvector >= 0.8.2 works;
+`db/migrations/0003_retrieval_core.sql` refuses older pgvector versions. If Docker is available, this
 is a disposable local option:
 
 ```sh
@@ -79,16 +116,14 @@ docker run --name fel-postgres \
   -e POSTGRES_PASSWORD=fel \
   -e POSTGRES_DB=fel_dev \
   -p 5432:5432 \
-  -d pgvector/pgvector:0.8.5-pg17
+  -d pgvector/pgvector:0.8.6-pg18
 ```
 
-Set the connection URL and apply migrations in filename order:
+Set the connection URL and apply migrations via the checksummed migration applier (`scripts/db/migrate.py`, ADR-0014):
 
 ```sh
 export FEL_DATABASE_URL=postgresql://fel:fel@localhost:5432/fel_dev
-for migration in db/migrations/*.sql; do
-  psql "$FEL_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
-done
+.venv/bin/python scripts/db/migrate.py
 ```
 
 Migrations create the application roles and enable RLS. The migration user
@@ -146,9 +181,12 @@ up in PostgreSQL; the role embedded in a token is not trusted as authorization.
 ### Start the API
 
 ```sh
+export FEL_DEPLOYMENT_MODE=synthetic-http
+export FEL_SYNTHETIC_HTTP_TARGET=local-development
 export FEL_AUTH_MODE=mock
+export FEL_ALLOW_MOCK_LLM=1
 export FEL_STORAGE_DIR="$PWD/.local/evidence"
-mkdir -p "$FEL_STORAGE_DIR"
+PYTHONPATH=apps/api .venv/bin/python -c 'import os; from pathlib import Path; from benchmarks.synthetic_target import prepare_synthetic_target; prepare_synthetic_target(os.environ["FEL_DATABASE_URL"], Path(os.environ["FEL_STORAGE_DIR"]), os.environ["FEL_SYNTHETIC_HTTP_TARGET"], "fel_dev")'
 
 PYTHONPATH=apps/api:packages/providers:packages/retrieval:packages/ontology:workers/src \
   .venv/bin/uvicorn app.main:app \
@@ -164,7 +202,11 @@ imports the sibling `packages/providers` and `packages/retrieval` packages, so
 without an explicit `PYTHONPATH`. The value above is the same one the worker
 uses below.
 
-In another terminal:
+In another terminal. The authenticated request needs the same
+`FEL_API_BEARER_TOKEN` as the first terminal: export `FEL_DEV_ORG_ID` and
+`FEL_DEV_USER_ID` there and repeat the token step above, or paste the value
+`echo "$FEL_API_BEARER_TOKEN"` prints in the first terminal. Without it the
+second request returns 401 `UNAUTHENTICATED`.
 
 ```sh
 curl http://localhost:8000/health
@@ -178,7 +220,16 @@ shared directory whenever the worker and API are separate processes.
 
 ## Run the worker
 
-The deployed worker requires exactly one explicit provider mode.
+The worker requires exactly one explicit provider mode: `FEL_SEC_LIVE`,
+`FEL_MOCK_SMOKE` or `FEL_FIXTURE_INGEST`. `FEL_FIXTURE_INGEST` runs pinned local
+SEC bytes through the real ingestion pipeline and also requires
+`FEL_FIXTURE_DIR` and `FEL_STORAGE_DIR`; it is for isolated acceptance runs
+only. Each flag accepts `1`, `true`, `yes` or `on`; any other non-empty value
+exits with status 2.
+
+Run the worker in a terminal where `FEL_ALLOW_MOCK_LLM` is unset. The API
+terminal above exports it, and an ingestion-queue worker that sees it refuses
+to start (exit 2); only the extraction worker below takes it.
 
 Deterministic smoke mode:
 
@@ -240,83 +291,132 @@ extraction output to in-memory stores that are discarded on exit, for
 smoke-testing the pipeline without seeding an `extraction_runs` row; see the
 runbook for when that applies.
 
-## Option C: Next.js against the real API
+## Option C: dedicated HTTP acceptance
 
-The HTTP source calls the composite reader endpoint from the Next.js server.
-It requires one or more entity UUIDs already present in the corpus. There is
-no `entities` table to look up directly; entity UUIDs live on ingested rows.
-Against a populated `FEL_DATABASE_URL`, find one with:
+The public web default deliberately returns 503 until per-user sessions exist.
+A deployment bearer is no longer a way to serve an ordinary public reader.
+Use fixture UI for normal offline development, or a dedicated synthetic workflow
+for actual API/browser integration. Never switch a real user's deployment to a
+smoke mode to bypass the guard.
 
-```sh
-psql "$FEL_DATABASE_URL" -c "SELECT DISTINCT entity_id FROM documents ORDER BY entity_id LIMIT 5;"
-```
-
-**This returns zero rows if you have only followed the steps above, and that is
-not a mistake on your part.** Two things stand between Option B and a populated
-corpus, and neither is a step this guide can give you:
-
-1. Nothing here enqueues a job. `python -m fel_workers run` drains the `jobs`
-   table and exits; after the Option B steps that table is empty, so the worker
-   correctly reports `0 job(s) completed`.
-2. Mock mode cannot produce documents even with a job queued.
-   `MockSecClient.submissions` (`packages/providers/fel_providers/mocks.py:354`)
-   returns an empty `accessionNumber` list for every CIK by design, so discovery
-   finds nothing to fetch and `documents` is never written.
-
-Populating the corpus therefore requires live SEC ingestion, which needs the
-configured compliant identity and rate limiter — see the `FEL_SEC_LIVE` section
-above, and note that casual use is discouraged. If you only want to see the
-reader render, use **Option A (fixture mode)**, which needs no database and no
-entity ids at all. Option C is for verifying the real HTTP path once you already
-have a populated database.
+For local reader acceptance, allocate a new migrated empty evidence database and
+empty storage directory; keep its DSN in FEL_DATABASE_URL without printing it.
+Then select the explicit target and run the existing worker/browser harness:
 
 ```sh
-export FEL_EVIDENCE_SOURCE=http
-export FEL_API_BASE_URL=http://localhost:8000
-export FEL_API_BEARER_TOKEN="$FEL_API_BEARER_TOKEN"
-export FEL_ENTITY_IDS=33333333-3333-4333-8333-333333333333
-
-# Optional point-in-time/version pins:
-export FEL_AS_OF=2025-12-31T23:59:59Z
-export FEL_CORPUS_VERSION_ID=44444444-4444-4444-8444-444444444444
-
-corepack pnpm --filter @fel/web dev
+export FEL_DEPLOYMENT_MODE=reader-smoke
+export FEL_AUTH_MODE=mock
+export FEL_READER_SMOKE_TARGET=local-reader
+export FEL_STORAGE_DIR="$PWD/.local/reader-smoke"
+export READER_SMOKE_MANIFEST="$PWD/.local/reader-manifest.json"
+export FEL_ACCEPTANCE_PYTHON="$PWD/.venv/bin/python"
+export PYTHONPATH=.:apps/api:workers/src:packages/providers:packages/ontology:packages/retrieval:packages/retrieval-evals
+.venv/bin/python -m evals.harness.reader_prod_smoke setup --manifest "$READER_SMOKE_MANIFEST" --dedicated-target "$FEL_READER_SMOKE_TARGET"
+corepack pnpm --filter @fel/web exec playwright test --config playwright.reader-prod-smoke.config.ts
 ```
 
-All these variables are server-only. Do not prefix bearer tokens with
-`NEXT_PUBLIC_` or import runtime configuration into client components.
+The setup creates the dedicated storage marker and real immutable fixture data.
+Playwright propagates mode/target to its API and all reader variants. Hosted
+acceptance has additional protected target/revision checks in the reader-smoke
+report README; local tests do not prove hosted readiness.
 
-The HTTP source fails **closed at request time** when required configuration is
-absent — it does not fail at startup. `FEL_EVIDENCE_SOURCE=http` with nothing
-else set still reaches "Ready"; the first request then renders an explicit
-"Evidence source is not configured" state rather than falling back to fixture
-data. The guarantee is that there is no silent fixture fallback in production,
-not that the process refuses to boot. In production, non-loopback API URLs must
-use HTTPS.
+Extraction cross-stack uses synthetic-http, an explicit FEL_SYNTHETIC_HTTP_TARGET,
+local `fel_extraction_acceptance*` database and the canonical `CROSS_STACK_MANIFEST`
+emitted by its seeder. Load acceptance retains its local fel_load* database rule;
+set the same explicit mode/target and use fresh empty storage so its runner can
+create the matching marker. Existing nonempty unmarked storage is never adopted.
+See the extraction acceptance workflow and apps/api/EXTRACTION_LOAD.md for their
+unchanged workloads and thresholds. These synthetic modes cannot authorize live
+provider calls or replace public Supabase identity.
 
 ## Useful environment variables
 
-| Variable                       | Service     | Purpose                                                                 |
-| ------------------------------ | ----------- | ----------------------------------------------------------------------- |
-| `FEL_DATABASE_URL`             | API, worker | PostgreSQL connection URL                                               |
-| `FEL_AUTH_MODE`                | API         | `mock` is the only implemented verifier mode                            |
-| `FEL_STORAGE_DIR`              | API, worker | Shared canonical evidence-object directory                              |
-| `FEL_MOCK_SMOKE`               | Worker      | Explicit deterministic provider mode                                    |
-| `FEL_SEC_LIVE`                 | Worker      | Explicit live SEC mode                                                  |
-| `FEL_SEC_USER_AGENT`           | Worker      | SEC fair-access identity                                                |
-| `FEL_ALLOW_MOCK_LLM`           | Worker      | Explicit opt-in to the mock model on `--queue extraction`               |
-| `FEL_EXTRACTION_MEMORY_STORES` | Worker      | Extraction smoke option: output to in-memory stores (discarded on exit) |
-| `FEL_EVIDENCE_SOURCE`          | Web         | Exactly `fixture` or `http`                                             |
-| `FEL_API_BASE_URL`             | Web         | FastAPI origin in HTTP mode                                             |
-| `FEL_API_BEARER_TOKEN`         | Web         | Server-only API token                                                   |
-| `FEL_ENTITY_IDS`               | Web         | Comma-separated entity UUIDs                                            |
-| `FEL_AS_OF`                    | Web         | Optional RFC 3339 cutoff with explicit offset                           |
-| `FEL_CORPUS_VERSION_ID`        | Web         | Optional immutable corpus version UUID                                  |
+Every `FEL_*` variable below is read from the process environment; none has a
+committed `.env` file. "Unset" in the default column means the code has no
+fallback value. Never commit real values.
 
-Cost limits are controlled by `FEL_USER_DAILY_LIMIT_USD`,
-`FEL_ORG_MONTHLY_LIMIT_USD`, `FEL_USER_DAILY_SOFT_USD`, and
-`FEL_ORG_MONTHLY_SOFT_USD`. Defaults are development-friendly; deployments
-should set them deliberately.
+### Deployment and authentication
+
+| Variable | Read by | Default | Purpose |
+| --- | --- | --- | --- |
+| `FEL_DEPLOYMENT_MODE` | API, web | API: `public`; web: unset | Operator-selected mode: `public`, `fixture` (web only), `reader-smoke` or `synthetic-http`. The API's `public` mode admits authenticated requests only with `FEL_AUTH_MODE=supabase`, so local mock-token work needs `reader-smoke` or `synthetic-http`; otherwise those requests get 503 `AUTH_UNAVAILABLE` (`apps/api/app/deployment.py`). The web app's guarded routes return 503 unless the mode is `fixture`, `reader-smoke` or `synthetic-http` and that mode's checks pass (`apps/web/src/lib/deployment-mode.ts`). |
+| `FEL_AUTH_MODE` | API, web | API: `mock`; web: unset | `mock` or `supabase` (JWKS verification, ADR-0025). The web `reader-smoke` and `synthetic-http` modes require `mock`. |
+| `FEL_AUTH_ISSUER` | API | empty | Supabase issuer whose JWKS verifies tokens in `supabase` mode |
+| `FEL_AUTH_AUDIENCE` | API | `authenticated` | Expected token audience in `supabase` mode |
+| `FEL_READER_SMOKE_TARGET` | API, web, eval harness | empty | Dedicated target name for `reader-smoke`; must match the storage marker |
+| `FEL_SYNTHETIC_HTTP_TARGET` | API, web | empty | Dedicated target name for `synthetic-http`; must match the storage marker |
+| `CROSS_STACK_MANIFEST` | Web, Playwright cross-stack config | unset | Path to the seeder's manifest; required by web `synthetic-http` mode |
+| `FEL_ALLOW_MOCK_LLM` | API, worker, web | unset | Must be `1` for `synthetic-http`; on the API, extraction run creation returns 503 `EXTRACTION_NOT_CONFIGURED` unless it is truthy (`1`/`true`/`yes`/`on`); on the worker, opts `--queue extraction` into the mock model |
+
+### Database and storage
+
+| Variable | Read by | Default | Purpose |
+| --- | --- | --- | --- |
+| `FEL_DATABASE_URL` | API, worker, `scripts/db/migrate.py` | unset | PostgreSQL connection URL. `migrate.py` falls back to `DATABASE_URL`, then `TEST_DATABASE_URL`. |
+| `FEL_DB_POOL_MIN` | API | `1` | Minimum connection-pool size |
+| `FEL_DB_POOL_MAX` | API | `10` | Maximum connection-pool size |
+| `FEL_STORAGE_DIR` | API, worker | unset | Shared canonical evidence-object directory |
+| `FEL_WORKER_DB_ROLE` | Worker | unset | `SET ROLE` after connect (for example `fel_worker`, ADR-0013); unset keeps the login role |
+
+### Worker
+
+| Variable | Read by | Default | Purpose |
+| --- | --- | --- | --- |
+| `FEL_MOCK_SMOKE` | Worker | unset | Deterministic provider mode |
+| `FEL_SEC_LIVE` | Worker | unset | Live SEC mode; needs `FEL_STORAGE_DIR` and `FEL_SEC_USER_AGENT` |
+| `FEL_FIXTURE_INGEST` | Worker | unset | Pinned local SEC bytes through the real pipeline; needs `FEL_FIXTURE_DIR` and `FEL_STORAGE_DIR` |
+| `FEL_FIXTURE_DIR` | Worker | unset | Fixture manifest and assets for `FEL_FIXTURE_INGEST` |
+| `FEL_SEC_USER_AGENT` | Worker, corpus QA harness | unset | SEC fair-access identity with a monitored contact |
+| `FEL_EXTRACTION_MEMORY_STORES` | Worker | unset | Extraction smoke option: output to in-memory stores (discarded on exit) |
+| `FEL_WORKER_HEALTH_PORT` | Worker | unset (falls back to `PORT`) | Port for `GET /health`; no socket opens when both are unset |
+
+### Web
+
+| Variable | Read by | Default | Purpose |
+| --- | --- | --- | --- |
+| `FEL_EVIDENCE_SOURCE` | Web | unset | Exactly `fixture` or `http`; unset is a configuration error |
+| `FEL_API_BASE_URL` | Web | unset | FastAPI origin in HTTP mode |
+| `FEL_API_BEARER_TOKEN` | Web | unset | Server-only API token; must be empty in `fixture` mode |
+| `FEL_ENTITY_IDS` | Web | unset | Comma-separated entity UUIDs |
+| `FEL_WORKSPACE_ID` | Web | unset | Workspace UUID for the HTTP-mode Search Observatory and the extraction pages, which share the Observatory runtime config |
+| `FEL_AS_OF` | Web | unset | Optional RFC 3339 cutoff with explicit offset |
+| `FEL_CORPUS_VERSION_ID` | Web | unset | Optional immutable corpus version UUID |
+| `FEL_WEB_TELEMETRY` | Web | unset | `1` enables the `/api/telemetry` route (404 otherwise); the browser side reads `NEXT_PUBLIC_FEL_WEB_TELEMETRY` at build time |
+
+### Limits and telemetry
+
+| Variable | Read by | Default | Purpose |
+| --- | --- | --- | --- |
+| `FEL_USER_DAILY_LIMIT_USD` | API | `25` | Per-user daily hard cost limit |
+| `FEL_ORG_MONTHLY_LIMIT_USD` | API | `1000` | Per-organization monthly hard cost limit |
+| `FEL_USER_DAILY_SOFT_USD` | API | `10` | Per-user daily soft (warning) limit |
+| `FEL_ORG_MONTHLY_SOFT_USD` | API | `500` | Per-organization monthly soft (warning) limit |
+| `FEL_RESEARCH_QUERY_COST_USD` | API | `0.25` | Cost charged against the limits before a research query runs |
+| `FEL_RATE_LIMIT_QPS` | API | `5` | In-process rate limit; `0` disables the limiter |
+| `FEL_RATE_LIMIT_BURST` | API | `20` | Rate-limiter burst size |
+| `FEL_SENTRY_DSN` | API, worker | unset | Enables Sentry with PII collection off; unset means no SDK initialization |
+| `FEL_SENTRY_TRACES_SAMPLE_RATE` | Worker | `0` | Worker performance-trace sample rate |
+
+The cost defaults are development-friendly; deployments should set them
+deliberately. `FEL_COST_PER_1K_INPUT_USD` and `FEL_COST_PER_1K_OUTPUT_USD`
+(API) hold placeholder token pricing for metering.
+
+### Tests
+
+| Variable | Read by | Default | Purpose |
+| --- | --- | --- | --- |
+| `TEST_DATABASE_URL` | pytest suites, `make eval-retrieval-gate` | unset | Migrated test database; DB-gated suites skip without it |
+| `FEL_REQUIRE_DB` | pytest suites | unset | `1` makes a missing `TEST_DATABASE_URL` a collection error instead of skips (CI sets it) |
+| `FEL_HARNESS_ALLOW_RESET` | `evals/harness/corpus_qa.py` | unset | `1` marks a database not ending in `_test` as disposable for `--reset-corpus` |
+| `FEL_RUN_BENCHMARKS` | calculation-engine benchmark tests | unset | `1` enables opt-in timing assertions |
+| `FEL_RUN_QUERY_BENCHMARK` | `apps/api/tests/test_retrieval_api.py` | unset | `1` runs the opt-in query p95 benchmark on a controlled host |
+| `FEL_QUERY_BENCHMARK_PROFILE` | `apps/api/tests/test_retrieval_api.py` | unset | Required with the benchmark: describes the controlled host |
+| `FEL_QUERY_BENCHMARK_P95_SECONDS` | `apps/api/tests/test_retrieval_api.py` | unset | Required with the benchmark: the declared p95 latency target in seconds |
+
+Provider credentials (SEC, FRED, market data, LLM, Supabase) are listed by name
+in [`docs/handoff/CREDENTIALS.md`](../handoff/CREDENTIALS.md); the acceptance
+harness variables (`READER_SMOKE_MANIFEST`, `FEL_ACCEPTANCE_PYTHON`) are set in
+[Option C](#option-c-dedicated-http-acceptance).
 
 ## Provider mocks
 
@@ -349,7 +449,7 @@ uv venv --python 3.11 --seed .venv
 already installed (`--seed`), so the rest of this guide's
 `.venv/bin/pip install ...` commands work unchanged. pyenv or asdf work too
 if you already manage Python versions that way — install/select 3.11 there
-and run the `python3.11 -m venv .venv` line above as normal.
+and run the `make install-py` and `.venv/bin/pip install --require-hashes -r requirements-dev.lock` lines above as normal.
 
 ### `pnpm` reports the wrong version
 
@@ -378,9 +478,19 @@ contain immutable object references, not the full canonical filing body.
 
 ### Worker exits during startup
 
-Set exactly one of `FEL_MOCK_SMOKE=1` or `FEL_SEC_LIVE=1`. Live SEC mode also
-requires `FEL_STORAGE_DIR` and `FEL_SEC_USER_AGENT`; invalid or ambiguous modes
-fail closed.
+Set exactly one of `FEL_MOCK_SMOKE=1`, `FEL_SEC_LIVE=1` or
+`FEL_FIXTURE_INGEST=1`. Live SEC mode also requires `FEL_STORAGE_DIR` and
+`FEL_SEC_USER_AGENT`; fixture-ingest mode also requires `FEL_FIXTURE_DIR` and
+`FEL_STORAGE_DIR`. Invalid or ambiguous modes fail closed.
 
 For test commands and CI parity, continue with
 [`testing.md`](./testing.md).
+
+## Related pages
+
+- [Testing guide](testing.md)
+- [Measured quality gates](quality-gates.md)
+- [API](../../apps/api/README.md)
+- [Workers](../../workers/README.md)
+- [Extraction worker runbook](../runbooks/extraction-worker.md)
+- [Architecture overview](../architecture/overview.md)

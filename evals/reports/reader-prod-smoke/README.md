@@ -11,7 +11,7 @@ commit. Never point fault commands at an ordinary production deployment. Run the
 real fixture setup once in the API container against migrated empty evidence
 storage. Keep the resulting manifest and local storage on that service. Configure
 the API supervisor with `FEL_READER_SMOKE_SERVICE_HOSTED=1`, its matching
-`FEL_READER_SMOKE_TARGET`, `FEL_AUTH_MODE=mock`, and the actual Railway `PORT`:
+`FEL_READER_SMOKE_TARGET`, `FEL_DEPLOYMENT_MODE=reader-smoke`, `FEL_AUTH_MODE=mock`, and the actual Railway `PORT`:
 
 ```sh
 python -m evals.harness.reader_prod_smoke_service serve \
@@ -20,12 +20,15 @@ python -m evals.harness.reader_prod_smoke_service serve \
 
 The supervisor must stay alive while its owned API child is stopped. This creates
 a real unavailable upstream at Railway's edge while preserving SSH recovery.
-The service controller's watchdog must restart the child after the bounded fault
-window; explicit `start` restores it sooner. Record the actual edge 502/503
-observed, never substitute middleware or assume both statuses were exercised.
+The service controller's watchdog must restart the child 600 seconds after
+an owned stop; explicit `start` restores it sooner. The delay outlasts the
+Playwright outage test budget so hosted health/UI assertions cannot race a
+premature restart. Record the actual edge 502/503 observed, never substitute
+middleware or assume both statuses were exercised.
 This does not scale the whole container to zero.
 
-Configure every Next service with the production HTTP evidence source, API URL,
+Configure every Next service with `FEL_DEPLOYMENT_MODE=reader-smoke` and
+`FEL_AUTH_MODE=mock`, the production HTTP evidence source, API URL,
 workspace/entity/as-of values from the same manifest and matching target name.
 The normal service uses the manifest owner's mock token; the unauthorized variant
 uses literal `invalid`; the forbidden variant uses a mock owner claim for the

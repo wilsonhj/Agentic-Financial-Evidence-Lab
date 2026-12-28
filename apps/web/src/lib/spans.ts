@@ -5,9 +5,10 @@ import type { SectionRecord, SourceSpanRecord } from "./contracts";
  * span covering the slice (empty = plain text). Overlapping spans are split
  * at every span boundary so each segment has a stable set of covering spans.
  *
- * `start`/`end` are SECTION-LOCAL render anchors (offsets into `content`),
- * derived from the global canonical coordinates at the last moment — they are
- * a view-model detail and are never written back onto any SourceSpan.
+ * `start`/`end` are SECTION-LOCAL render anchors: UTF-16 indices into
+ * `content` (what `String.prototype.slice` takes), converted from the global
+ * canonical code-point coordinates at the last moment. They are a view-model
+ * detail and are never written back onto any SourceSpan.
  */
 export interface SectionSegment {
   text: string;
@@ -16,20 +17,54 @@ export interface SectionSegment {
   spanIds: string[];
 }
 
+const SURROGATE_PAIR = /[\uD800-\uDBFF][\uDC00-\uDFFF]/g;
+
 /**
- * True when a section's global canonical range is internally consistent:
- * integer bounds, 0 <= start <= end, and `content` is exactly the canonical
- * slice length `end_char - start_char`. A section failing this check cannot
- * anchor any span (fail-closed).
+ * Length of `text` in Unicode code points, the unit canonical offsets use
+ * (Python `len(str)`). Each surrogate pair counts once; a lone surrogate
+ * counts once, as Python counts it.
  */
-export function sectionRangeConsistent(section: SectionRecord): boolean {
-  return (
+export function codePointLength(text: string): number {
+  return text.length - (text.match(SURROGATE_PAIR)?.length ?? 0);
+}
+
+/** Consistency check plus the code-point to UTF-16 offset map for one section. */
+function sectionOffsets(section: SectionRecord) {
+  // Only supplementary characters add an extra UTF-16 code unit. Keep their
+  // code-point positions, leaving the common BMP-only case allocation-free.
+  let supplementary: number[] | undefined;
+  for (const match of section.content.matchAll(SURROGATE_PAIR)) {
+    supplementary ??= [];
+    supplementary.push(match.index - supplementary.length);
+  }
+  const consistent =
     Number.isInteger(section.start_char) &&
     Number.isInteger(section.end_char) &&
     section.start_char >= 0 &&
     section.end_char >= section.start_char &&
-    section.content.length === section.end_char - section.start_char
-  );
+    section.content.length - (supplementary?.length ?? 0) === section.end_char - section.start_char;
+  function renderOffset(offset: number): number {
+    if (!supplementary) return offset;
+    let low = 0;
+    let high = supplementary.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (supplementary[middle]! < offset) low = middle + 1;
+      else high = middle;
+    }
+    return offset + low;
+  }
+  return { consistent, renderOffset };
+}
+
+/**
+ * True when a section's global canonical range is internally consistent:
+ * integer bounds, 0 <= start <= end, and the code-point length of `content`
+ * (see `codePointLength`) equals `end_char - start_char`. A section failing
+ * this check cannot anchor any span (fail-closed).
+ */
+export function sectionRangeConsistent(section: SectionRecord): boolean {
+  return sectionOffsets(section).consistent;
 }
 
 /**
@@ -43,8 +78,7 @@ export type LocalAnchorResult =
   | { ok: false; reason: "section_range_mismatch" | "offsets_out_of_range" };
 
 /**
- * Derives the section-local render anchor for a span:
- * `local = span.start_char - section.start_char`.
+ * Derives UTF-16 render anchors from section-local canonical code-point offsets.
  *
  * Fail-closed, never clamped:
  * - the section's own canonical range must be consistent
@@ -60,24 +94,41 @@ export function deriveLocalSpanAnchor(
   section: SectionRecord,
   record: SourceSpanRecord,
 ): LocalAnchorResult {
-  if (!sectionRangeConsistent(section)) {
-    return { ok: false, reason: "section_range_mismatch" };
-  }
-  const { start_char: start, end_char: end } = record.span;
-  const contained =
-    Number.isInteger(start) &&
-    Number.isInteger(end) &&
-    start >= section.start_char &&
-    end > start &&
-    end <= section.end_char;
-  if (!contained) return { ok: false, reason: "offsets_out_of_range" };
-  return { ok: true, start: start - section.start_char, end: end - section.start_char };
+  return createLocalSpanAnchorResolver(section)(record);
+}
+
+/** Prepare one section's immutable offset mapping for a single reader operation. */
+export function createLocalSpanAnchorResolver(section: SectionRecord) {
+  const { consistent, renderOffset } = sectionOffsets(section);
+  const sectionStart = section.start_char;
+  const sectionEnd = section.end_char;
+  return (record: SourceSpanRecord): LocalAnchorResult => {
+    if (!consistent) {
+      return { ok: false, reason: "section_range_mismatch" };
+    }
+    const { start_char: start, end_char: end } = record.span;
+    const contained =
+      Number.isInteger(start) &&
+      Number.isInteger(end) &&
+      start >= sectionStart &&
+      end > start &&
+      end <= sectionEnd;
+    if (!contained) return { ok: false, reason: "offsets_out_of_range" };
+    const localStart = start - sectionStart;
+    const localEnd = end - sectionStart;
+    return {
+      ok: true,
+      start: renderOffset(localStart),
+      end: renderOffset(localEnd),
+    };
+  };
 }
 
 /**
  * Maps spans onto the section text, producing an ordered, gap-free list of
  * segments covering the whole content. Span offsets are GLOBAL canonical
- * offsets; local anchors are derived per span via `deriveLocalSpanAnchor`.
+ * code-point offsets; UTF-16 local anchors are derived per span by one
+ * `createLocalSpanAnchorResolver` built for the section.
  * Handles overlapping and adjacent spans.
  *
  * Fail-closed: spans whose global offsets fall outside the section's
@@ -92,10 +143,11 @@ export function segmentSection(
   spans: readonly SourceSpanRecord[],
 ): SectionSegment[] {
   const content = section.content;
+  const anchorFor = createLocalSpanAnchorResolver(section);
   const relevant: { id: string; start: number; end: number }[] = [];
   for (const record of spans) {
     if (record.span.section_id !== section.id) continue;
-    const anchor = deriveLocalSpanAnchor(section, record);
+    const anchor = anchorFor(record);
     if (!anchor.ok) continue;
     relevant.push({ id: record.id, start: anchor.start, end: anchor.end });
   }

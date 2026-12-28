@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/data/server", () => ({ getEvidenceSource: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
@@ -22,6 +22,19 @@ function links(markup: string) {
 
 describe("filing list pagination", () => {
   beforeEach(() => vi.resetAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["fixture", false],
+    ["reader-smoke", true],
+  ])("in %s mode offers an original filing link: %s", async (mode, offered) => {
+    vi.stubEnv("FEL_DEPLOYMENT_MODE", mode);
+    vi.mocked(getEvidenceSource).mockReturnValue(new FixtureEvidenceSource());
+    const html = renderToStaticMarkup(await DocumentListPage({}));
+    expect(html).toContain(document.accession);
+    expect(html.includes("Original filing")).toBe(offered);
+    expect(html.includes("filings.example.test")).toBe(offered);
+  });
 
   it("renders exactly the requested HTTP page and keeps entity and order on navigation", async () => {
     const fetchImpl = vi.fn<typeof fetch>(

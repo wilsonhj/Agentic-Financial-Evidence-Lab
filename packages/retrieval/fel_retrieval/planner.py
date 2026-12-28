@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from fel_retrieval.evidence.interfaces import is_period_key
 from fel_retrieval.fusion import LANE_ORDER
 
 SCHEMA_VERSION = "query-plan/v1"
@@ -307,7 +308,7 @@ def _resolve_filters(forms: tuple[str, ...] | None, periods: tuple[str, ...] | N
                 "TOO_MANY_PERIODS", "periods", f"at most {MAX_FILTER_ITEMS} periods"
             )
         for period in periods:
-            if _PERIOD_RE.match(period) is None:
+            if _PERIOD_RE.fullmatch(period) is None and not is_period_key(period):
                 raise PlannerValidationError(
                     "INVALID_PERIOD", "periods", f"unparsable period {period!r}"
                 )
