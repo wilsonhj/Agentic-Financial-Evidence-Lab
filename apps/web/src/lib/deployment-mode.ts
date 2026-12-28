@@ -50,9 +50,9 @@ function mockClaims(token: string | undefined): Record<string, unknown> {
   return claims;
 }
 function upstream(env: DeploymentEnvironment): URL {
-  if (env.FEL_EVIDENCE_SOURCE !== "http" || env.FEL_AUTH_MODE !== "mock" || !env.FEL_API_BASE_URL)
-    refuse();
-  const url = new URL(env.FEL_API_BASE_URL);
+  const baseUrl = env.FEL_API_BASE_URL?.trim() || env.FEL_API_SERVICE_URL?.trim();
+  if (env.FEL_EVIDENCE_SOURCE !== "http" || env.FEL_AUTH_MODE !== "mock" || !baseUrl) refuse();
+  const url = new URL(baseUrl);
   if (
     !["http:", "https:"].includes(url.protocol) ||
     url.username ||
