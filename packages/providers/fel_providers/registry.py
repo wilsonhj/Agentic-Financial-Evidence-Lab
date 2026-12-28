@@ -72,6 +72,7 @@ class ProviderCatalogEntry:
     def __post_init__(self) -> None:
         valid = (
             isinstance(self.route, ProviderRoute)
+            and type(self.allowed_scopes) is frozenset
             and bool(self.allowed_scopes)
             and self.allowed_scopes <= _SCOPES
             and isinstance(self.input_price_per_million, Decimal)
@@ -404,8 +405,18 @@ class ProviderRegistry:
         expected_scope: CredentialScope,
         grant: CredentialGrant | None,
     ) -> ProviderCatalogEntry:
-        if not isinstance(route, ProviderRoute):
+        if type(route) is not ProviderRoute:
             raise ProviderRegistryError("invalid_route")
+        try:
+            ProviderRoute(
+                role=route.role,
+                provider=route.provider,
+                model=route.model,
+                dimensions=route.dimensions,
+                pricebook_version=route.pricebook_version,
+            )
+        except (TypeError, ValueError):
+            raise ProviderRegistryError("invalid_route") from None
         if expected_scope not in _SCOPES:
             raise ProviderRegistryError("invalid_expected_scope")
         entry = self._entries.get(route)

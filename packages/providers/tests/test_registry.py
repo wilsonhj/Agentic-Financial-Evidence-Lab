@@ -527,6 +527,19 @@ def test_mutated_or_invalid_grant_fails_closed() -> None:
     assert SECRET not in repr(caught.value)
 
 
+def test_mutated_or_invalid_route_fails_closed() -> None:
+    mutated = embedding_route()
+    object.__setattr__(mutated, "dimensions", None)
+    with pytest.raises(ProviderRegistryError) as caught:
+        ProviderRegistry().build_embedding(
+            mutated,
+            grant(),
+            expected_scope="evaluation",
+            usage_sink=lambda _event: None,
+        )
+    assert caught.value.code == "invalid_route"
+
+
 def test_custom_catalog_rejects_duplicate_routes() -> None:
     with pytest.raises(ValueError, match="duplicate provider catalog route"):
         ProviderRegistry([DEFAULT_PROVIDER_CATALOG[0], DEFAULT_PROVIDER_CATALOG[0]])
@@ -538,3 +551,8 @@ def test_registry_catalog_entries_are_immutable() -> None:
         cast(dict[object, object], registry._entries)["x"] = None  # type: ignore[index]
     first = replace(DEFAULT_PROVIDER_CATALOG[0], input_price_per_million=Decimal("999"))
     assert first != DEFAULT_PROVIDER_CATALOG[0]
+    with pytest.raises(ValueError, match="invalid provider catalog entry"):
+        replace(
+            DEFAULT_PROVIDER_CATALOG[0],
+            allowed_scopes=cast(frozenset[str], {"evaluation"}),
+        )
