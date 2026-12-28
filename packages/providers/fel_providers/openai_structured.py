@@ -15,7 +15,12 @@ from fel_providers._openai_http import (
     parse_retry_after,
     read_error_body,
 )
-from fel_providers.interfaces import StructuredGenerationRequest, StructuredModelResult
+from fel_providers.interfaces import (
+    StructuredGenerationRequest,
+    StructuredModelResult,
+    StructuredProviderError,
+    StructuredUsage,
+)
 
 if TYPE_CHECKING:
     import httpx
@@ -25,25 +30,52 @@ Validator = Callable[[dict[str, object], dict[str, object]], None]
 Usage = tuple[int, int, int, Decimal]
 
 
-class OpenAIStructuredError(RuntimeError):
-    """Safe failure; None usage/cost means unknown, never a free request."""
+class OpenAIStructuredError(StructuredProviderError):
+    """Safe typed failure; None usage means unknown, never a free request."""
 
     def __init__(
         self,
         code: str,
-        usage: Usage | None = None,
+        usage: Usage | StructuredUsage | None = None,
         *,
         status_code: int | None = None,
         retry_after_seconds: float | None = None,
     ) -> None:
-        super().__init__(f"OpenAI structured generation failed: {code}")
-        self.code = code
-        self.input_tokens = usage[0] if usage else None
-        self.output_tokens = usage[1] if usage else None
-        self.cached_input_tokens = usage[2] if usage else None
-        self.estimated_cost_usd = usage[3] if usage else None
-        self.status_code = status_code
-        self.retry_after_seconds = retry_after_seconds
+        typed_usage: StructuredUsage | None
+        if usage is None or isinstance(usage, StructuredUsage):
+            typed_usage = usage
+        else:
+            try:
+                typed_usage = StructuredUsage(
+                    input_tokens=usage[0],
+                    output_tokens=usage[1],
+                    cached_input_tokens=usage[2],
+                    estimated_cost_usd=usage[3],
+                )
+            except (IndexError, TypeError, ValueError):
+                raise ValueError("invalid structured usage") from None
+        super().__init__(
+            code,
+            typed_usage,
+            status_code=status_code,
+            retry_after_seconds=retry_after_seconds,
+        )
+
+    @property
+    def input_tokens(self) -> int | None:
+        return None if self.usage is None else self.usage.input_tokens
+
+    @property
+    def output_tokens(self) -> int | None:
+        return None if self.usage is None else self.usage.output_tokens
+
+    @property
+    def cached_input_tokens(self) -> int | None:
+        return None if self.usage is None else self.usage.cached_input_tokens
+
+    @property
+    def estimated_cost_usd(self) -> Decimal | None:
+        return None if self.usage is None else self.usage.estimated_cost_usd
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
