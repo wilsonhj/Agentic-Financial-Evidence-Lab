@@ -234,6 +234,11 @@ merged (#290/#306/#313)   (ADR-0037 decisions 1-2: depends on functional review
                                 |
                                 +--> #68 audit, export, 300-question gate, release artifact
                                      (T0509–T0513, T0214b)
+
+#177 live cutover ----------+--> #68 directly (ADR-0037 decision 2: the edge
+                                     moved here from #62, which needs none of
+                                     the cutover; the release artifact's live
+                                     evaluation evidence still requires it)
 ```
 
 ### Known blockers

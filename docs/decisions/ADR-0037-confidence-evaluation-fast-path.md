@@ -65,15 +65,22 @@ release gate.
    invariants (no auto-approval, immutable versions, tenant isolation) are
    behavior-preserving constraints on that redesign, not casualties of it.
 
-2. **#62 does not depend on `RELEASE-LIVE-CUTOVER`.** The edge is removed.
-   In its place, #62 carries one explicit credential precondition: a
-   budget-capped evaluation OpenAI credential recorded in
-   `docs/handoff/CREDENTIALS.md` under the policy in decision 3. Provisioning
-   is an owner action, not a package; the ledger already records the
-   requirement as `credentials: hosted-required`. Everything else #177 owns —
-   corpus ingest, embeddings selection, retrieval gates, stress cohort, Alpha
-   Vantage — stays in #177, which continues to gate the retrieval and release
-   surfaces that actually consume it.
+2. **#62 does not depend on `RELEASE-LIVE-CUTOVER`; the cutover edge moves
+   to `M5-AUDIT-RELEASE`, where the ledger had it before it became redundant.**
+   While #62 carried the cutover edge, the direct #68 edge was dropped as
+   transitively implied under the ledger's minimal-edge rule. Removing #62's
+   edge without restoring #68's would disconnect the release artifact
+   (T0214b/T0513 live evaluation evidence) from the cutover it genuinely
+   requires — so the direct `M5-AUDIT-RELEASE` → `RELEASE-LIVE-CUTOVER` edge
+   is restored in the same change. Calibration needs none of the cutover; the
+   release artifact needs all of it. In place of the edge, #62 carries one
+   explicit credential precondition: a budget-capped evaluation OpenAI
+   credential recorded in `docs/handoff/CREDENTIALS.md` under the policy in
+   decision 3. Provisioning is an owner action, not a package; the ledger
+   already records the requirement as `credentials: hosted-required`.
+   Everything else #177 owns — corpus ingest, embeddings selection, retrieval
+   gates, stress cohort, Alpha Vantage — stays in #177, which continues to
+   gate the retrieval and release surfaces that actually consume it.
 
 3. **A budget-capped evaluation credential is authorized for evaluation lanes
    only, outside ADR-0026's user-operation scope.** The credential is
@@ -86,10 +93,19 @@ release gate.
    - a dedicated service-account API key in that project, with an expiry, the
      per-key monthly hard limit where the platform offers it, and a model
      allowlist limited to the models under evaluation;
-   - the key is stored only as a CI/deployment secret named in
-     `CREDENTIALS.md` (`FEL_OPENAI_EVAL_API_KEY` or the existing
-     `FEL_OPENAI_API_KEY` smoke reservation), never committed, logged, or
-     embedded in fixtures;
+   - the key is stored under the distinct name `FEL_EVAL_OPENAI_API_KEY`,
+     never the runtime `FEL_OPENAI_API_KEY` name, so no runtime code path can
+     accidentally resolve it, and only in a protected CI evaluation
+     environment or an owner-local secret store — never in Vercel, API,
+     worker, preview, or any public runtime environment. It is recorded in
+     `CREDENTIALS.md` by name, ownership and status only; never committed,
+     logged, or embedded in fixtures;
+   - recommended initial budget shape, revisable by the owner at provisioning:
+     provider hard cap USD 25/month, an internal campaign stop at USD 10, and
+     a per-evaluation-run ceiling at or below USD 2, because provider-side cap
+     enforcement is documented as not instantaneous and the internal stop must
+     fire first; the key is rotated or revoked when the campaign ends or
+     immediately on suspicion;
    - the key must never be wired into any user-serving runtime path, queue
      message, or fallback chain: a user-initiated billable operation still
      requires a user-owned credential per ADR-0026, and missing or revoked
@@ -121,6 +137,14 @@ release gate.
   evaluation metrics still require the credential precondition and the human
   adjudication set, which remain open owner/human actions and are tracked as
   such rather than as hidden package edges.
+- Runtime contract gaps this ADR deliberately does not close: there is no
+  evaluator database role for artifact publication, `fel_worker` cannot yet
+  read `confidence_calibrators`, runs do not pin calibrator artifact hashes,
+  and no owner-only threshold/policy API exists. These are implementation
+  design questions for #62's contract slice and need their own reviewed
+  contract-change (a companion ADR specifying the raw-score producer and the
+  runtime calibration contract) before the runtime wiring lands; they do not
+  affect the dependency and credential-policy questions decided here.
 - `RELEASE-LIVE-CUTOVER` is unchanged in scope and status: it remains blocked
   on its own external preconditions. It no longer sits on #62's critical path;
   it still gates `M5-AUDIT-RELEASE` through the retrieval/benchmark chain.

@@ -941,14 +941,16 @@ packages:
     # Fact/scenario dependency is inherited via M5-BACKTEST -> M5-FORECASTING ->
     # M4-FACT-SCENARIOS; the former lineage-UI edge was removed by the audit.
     tasks: [T0509, T0510, T0511, T0512, T0513, T0214b]
-    # RELEASE-LIVE-CUTOVER is inherited via M5-BACKTEST -> M5-FORECASTING ->
-    # M4-FACT-SCENARIOS -> M3-CONFIDENCE-GATE, which gained the edge in this
-    # same commit. A direct edge was added here first, under spec 004 §5.1
-    # (#68 owns T0214b/T0513 but inherited defaults.credentials mock-only) and
-    # was not redundant then, because #62 carried no such edge; adding #62's
-    # made it so. Dropped per this file's own rule at the top: "Dependency
-    # edges are minimal: transitively implied dependencies are not repeated."
-    depends_on: [M5-BACKTEST]
+    # RELEASE-LIVE-CUTOVER was inherited via M5-BACKTEST -> M5-FORECASTING ->
+    # M4-FACT-SCENARIOS -> M3-CONFIDENCE-GATE while #62 carried the cutover
+    # edge, so the direct edge first added here under spec 004 §5.1 (#68 owns
+    # T0214b/T0513 but inherited defaults.credentials mock-only) was dropped as
+    # transitively implied. ADR-0037 decision 2 (2026-12-28) removed #62's
+    # cutover edge, so the inheritance no longer exists and this file's own
+    # minimal-edge rule operates in reverse: the direct edge is restored
+    # because the release artifact's evaluation evidence (T0214b/T0513) still
+    # requires the live cutover even though confidence calibration does not.
+    depends_on: [M5-BACKTEST, RELEASE-LIVE-CUTOVER]
     team: trust
     branch: agent/m5-audit-release
     allowed_paths:
