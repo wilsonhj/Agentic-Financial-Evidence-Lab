@@ -2,14 +2,17 @@
 
 import base64
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
 from app.auth import MockTokenVerifier, TokenVerificationError
 from app.dependencies import get_verifier
@@ -101,6 +104,30 @@ def test_signed_identity_canonicalizes_without_trusting_roles(signing):
     assert (result.org_id, result.user_id, result.role) == (ORG, USER, "viewer")
 
 
+def test_documented_supabase_token_shape_is_accepted(signing):
+    result = verifier(signing).verify(
+        token(
+            signing,
+            claims={
+                "aal": "aal1",
+                "amr": [{"method": "password", "timestamp": NOW}],
+                "app_metadata": {
+                    "provider": "email",
+                    "providers": ["email"],
+                    "org_id": ORG,
+                },
+                "email": "user@example.com",
+                "phone": "",
+                "role": "authenticated",
+                "session_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                "is_anonymous": False,
+                "user_metadata": {"name": "Acceptance User"},
+            },
+        )
+    )
+    assert (result.org_id, result.user_id, result.role) == (ORG, USER, "viewer")
+
+
 @pytest.mark.parametrize(
     "claims",
     [
@@ -183,6 +210,21 @@ def test_bad_signature_and_symmetric_algorithm(signing):
     symmetric = jwt.encode({"sub": USER}, "x" * 32, algorithm="HS256", headers={"kid": "key-1"})
     with pytest.raises(TokenVerificationError):
         verifier(signing).verify(symmetric)
+
+
+def test_ed25519_algorithm_is_rejected_before_key_fetch(signing):
+    def forbidden(_):
+        pytest.fail("Unsupported asymmetric algorithm reached key service")
+
+    payload = jwt.decode(token(signing), options={"verify_signature": False})
+    eddsa = jwt.encode(
+        payload,
+        ed25519.Ed25519PrivateKey.generate(),
+        algorithm="EdDSA",
+        headers={"kid": "key-1"},
+    )
+    with pytest.raises(TokenVerificationError):
+        verifier(signing, handler=forbidden).verify(eddsa)
 
 
 @pytest.mark.parametrize("raw", ["", "mock.anything", "bad.token.data", "x" * 16385, "\ud800"])
@@ -589,3 +631,84 @@ def test_supported_maximum_key_count_is_usable(signing):
     keys = [{**signing[2], "kid": f"key-{index + 1}"} for index in range(32)]
     subject = verifier(signing, handler=lambda _: httpx.Response(200, json={"keys": keys}))
     assert subject.verify(token(signing)).org_id == ORG
+
+
+def _hosted_acceptance_environment() -> tuple[str, str, str, str]:
+    if os.environ.get("FEL_RUN_HOSTED_AUTH_ACCEPTANCE") != "1":
+        pytest.skip("hosted Supabase acceptance is explicitly opt-in")
+    names = (
+        "FEL_API_BASE_URL",
+        "FEL_API_BEARER_TOKEN",
+        "FEL_AUTH_ISSUER",
+    )
+    missing = [name for name in names if not os.environ.get(name)]
+    if missing:
+        pytest.fail("missing hosted acceptance environment: " + ", ".join(missing))
+    base_url = os.environ["FEL_API_BASE_URL"].rstrip("/")
+    parsed = urlsplit(base_url)
+    loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or (parsed.scheme != "https" and not loopback)
+    ):
+        pytest.fail("FEL_API_BASE_URL must be an HTTPS URL, or loopback HTTP for local validation")
+    return (
+        base_url,
+        os.environ["FEL_API_BEARER_TOKEN"],
+        os.environ["FEL_AUTH_ISSUER"],
+        os.environ.get("FEL_AUTH_AUDIENCE", "authenticated"),
+    )
+
+
+def _hosted_claims_without_signature_verification(token_value: str) -> dict:
+    try:
+        header = jwt.get_unverified_header(token_value)
+        claims = jwt.decode(token_value, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        pytest.fail("FEL_API_BEARER_TOKEN is not a decodable JWT")
+    if header.get("alg") not in {"ES256", "RS256"} or not isinstance(header.get("kid"), str):
+        pytest.fail("hosted token must use ES256 or RS256 with a key ID")
+    if len(token_value.split(".")) != 3 or not token_value.split(".")[2]:
+        pytest.fail("hosted token must carry a nonempty signature")
+    return claims
+
+
+def test_hosted_supabase_acceptance_when_explicitly_enabled():
+    """Prove a deployed API accepts a real Supabase token without recording it."""
+    base_url, access_token, issuer, audience = _hosted_acceptance_environment()
+    claims = _hosted_claims_without_signature_verification(access_token)
+    if claims.get("iss") != issuer:
+        pytest.fail("hosted token issuer does not match FEL_AUTH_ISSUER")
+    if claims.get("aud") != audience:
+        pytest.fail("hosted token audience does not match FEL_AUTH_AUDIENCE")
+    metadata = claims.get("app_metadata")
+    try:
+        if not isinstance(metadata, dict):
+            raise TypeError
+        UUID(str(metadata["org_id"]))
+        UUID(str(claims["sub"]))
+    except (KeyError, TypeError, ValueError):
+        pytest.fail("hosted token must carry UUID app_metadata.org_id and sub claims")
+
+    with httpx.Client(base_url=base_url, timeout=5, follow_redirects=False) as client:
+        health = client.get("/health")
+        missing = client.get("/v1/workspaces")
+        verified = client.get("/v1/workspaces", headers={"Authorization": "Bearer " + access_token})
+        parts = access_token.split(".")
+        parts[-1] = ("A" if parts[-1][0] != "A" else "B") + parts[-1][1:]
+        tampered = client.get(
+            "/v1/workspaces", headers={"Authorization": "Bearer " + ".".join(parts)}
+        )
+
+    assert health.status_code == 200
+    assert missing.status_code == 401
+    assert verified.status_code == 200
+    assert isinstance(verified.json(), list)
+    assert tampered.status_code == 401
+    for response in (health, missing, verified, tampered):
+        assert access_token not in response.text
