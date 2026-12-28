@@ -152,6 +152,13 @@ def test_dsn_password_with_spaces_preserves_host_and_following_text() -> None:
     assert out == "connect postgresql://[redacted]@host/db failed after 2 tries"
 
 
+def test_unquoted_credential_masking_stops_at_line_end() -> None:
+    out = redact_job_error_text("password=FAKEA FAKEB\nnext line kept")
+
+    assert "FAKE" not in out
+    assert "next line kept" in out
+
+
 @pytest.mark.parametrize(
     "message",
     [
