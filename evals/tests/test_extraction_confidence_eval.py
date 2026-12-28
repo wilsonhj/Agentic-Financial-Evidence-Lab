@@ -83,6 +83,16 @@ def test_source_prompt_model_and_score_hashes_are_enforced() -> None:
         validate_case_manifest(case)
 
     case = mock_case()
+    case["ontology"]["ontology_hash"] = "sha256:" + "0" * 64
+    with pytest.raises(CaseValidationError, match="ontology.ontology_hash"):
+        validate_case_manifest(case)
+
+    case = mock_case()
+    case["workflow"]["workflow_hash"] = "sha256:" + "0" * 64
+    with pytest.raises(CaseValidationError, match="workflow.workflow_hash"):
+        validate_case_manifest(case)
+
+    case = mock_case()
     case["score_definition"]["score_definition_hash"] = "sha256:" + "0" * 64
     with pytest.raises(CaseValidationError, match="score_definition"):
         validate_case_manifest(case)
