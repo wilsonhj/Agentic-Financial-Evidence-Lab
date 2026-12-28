@@ -91,8 +91,10 @@ release gate.
      limit` turned on at an owner-approved monthly amount and a spend alert
      below it;
    - a dedicated service-account API key in that project, with an expiry, the
-     per-key monthly hard limit where the platform offers it, and a model
-     allowlist limited to the models under evaluation;
+     per-key monthly hard limit where the platform offers it, and the
+     project's model permissions restricted to the models under evaluation
+     (OpenAI documents project-level model allowlists plus key scopes/expiry;
+     a per-key model allowlist is not assumed);
    - the key is stored under the distinct name `FEL_EVAL_OPENAI_API_KEY`,
      never the runtime `FEL_OPENAI_API_KEY` name, so no runtime code path can
      accidentally resolve it, and only in a protected CI evaluation
