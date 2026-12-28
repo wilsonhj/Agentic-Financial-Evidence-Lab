@@ -60,7 +60,10 @@ unknown attempt merely because no vectors were returned.
 other `http_error` statuses using only status codes and exact structured error
 type/code fields; provider message text is never copied. A valid `Retry-After`
 header is exposed as numeric `.retry_after_seconds` for caller-controlled
-reconciliation; the adapter still performs no automatic retry. `.usage` preserves the
+reconciliation; the adapter still performs no automatic retry. For compatibility
+with existing retrieval callers, the human-readable exception text also carries
+the broad `(http_error)` category for those HTTP causes; `.code` remains the exact
+machine-readable cause. `.usage` preserves the
 known or unknown attempted-call metadata; preflight errors have no usage. Callback
 failure raises `usage_sink_failed` with metadata for reconciliation and does not
 return vectors. The callback might have persisted before failing: use a caller-owned

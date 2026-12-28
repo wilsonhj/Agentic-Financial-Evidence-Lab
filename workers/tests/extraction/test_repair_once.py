@@ -5,13 +5,14 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
 
 from fel_providers.interfaces import (
     StructuredGenerationRequest,
     StructuredModelResult,
 )
-from fel_providers.openai_structured import OpenAIStructuredError
+from fel_providers.openai_structured import OpenAIStructuredError, OpenAIStructuredProvider
 from fel_workers.extraction.budget import RunBudget
 from fel_workers.extraction.errors import (
     BudgetExceeded,
@@ -89,20 +90,46 @@ def test_exactly_one_repair_then_schema_invalid() -> None:
 
 
 def test_billed_provider_exception_counts_usage_before_typed_failure() -> None:
-    class FailingProvider:
-        def generate_structured(
-            self, request: StructuredGenerationRequest
-        ) -> StructuredModelResult:
-            del request
-            raise OpenAIStructuredError(
-                "invalid_output",
-                (20, 5, 10, Decimal("0.000070")),
-            )
+    model = "gpt-4.1-2025-04-14"
+    payload = {
+        "id": "resp_truncated",
+        "model": model,
+        "status": "incomplete",
+        "error": None,
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [],
+        "usage": {
+            "input_tokens": 20,
+            "output_tokens": 5,
+            "total_tokens": 25,
+            "input_tokens_details": {"cached_tokens": 10},
+        },
+    }
 
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        wire = httpx.Response(200, json=payload)
+        return httpx.Response(
+            200,
+            headers=wire.headers,
+            stream=httpx.ByteStream(wire.content),
+        )
+
+    provider = OpenAIStructuredProvider(
+        api_key="synthetic-test-key",
+        model=model,
+        input_price_per_million=Decimal("2"),
+        cached_input_price_per_million=Decimal("1"),
+        output_price_per_million=Decimal("8"),
+        validate_output=lambda schema, parsed: None,
+        transport=httpx.MockTransport(handler),
+    )
     budget = RunBudget(max_cost_usd=Decimal("0.000070"))
-    with pytest.raises(ProviderError, match="invalid_output") as caught:
+    with pytest.raises(ProviderError, match="output_truncated") as caught:
         run_model_step(
-            provider=FailingProvider(),  # type: ignore[arg-type]
+            provider=provider,
             spec=ROLE_SPECS[Role.KPI],
             evidence_blocks=[
                 {"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}
@@ -111,9 +138,11 @@ def test_billed_provider_exception_counts_usage_before_typed_failure() -> None:
             run_id="00000000-0000-4000-8000-000000000001",
             step_name="extract_kpi",
             workflow_version=WORKFLOW_VERSION,
-            provider_ref="mock",
-            model_ref="mock-structured-v1",
+            provider_ref="openai",
+            model_ref=model,
+            max_output_tokens=5,
         )
+    assert len(calls) == 1
     assert budget.calls_used == 1
     assert budget.input_tokens_used == 20
     assert budget.output_tokens_used == 5

@@ -52,8 +52,9 @@ output * output_price) / 1_000_000`, computed with an isolated Decimal context.
 and estimated cost. HTTP failures distinguish `authentication_failed`,
 `quota_exceeded`, `rate_limited` and `server_error` from other `http_failure`
 statuses using only status codes and exact structured error type/code fields. A
-valid `Retry-After` header is exposed as numeric `.retry_after_seconds`; the
-adapter still performs no automatic retry. An incomplete response whose exact
+valid `Retry-After` header is exposed as numeric `.retry_after_seconds`, and the
+HTTP status as integer `.status_code`; the adapter still performs no automatic
+retry. An incomplete response whose exact
 incompletion reason is the output-token limit fails as `output_truncated`,
 distinct from malformed output. Valid usage remains attached to billable failures
 after response decoding. Missing, malformed or inconsistent usage, HTTP failures
