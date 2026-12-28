@@ -1962,9 +1962,10 @@ paths:
       operationId: getModelVersionLineage
       summary: Fetch root-first immutable lineage for a model version
       description: >-
-        Returns the bounded ancestor chain for the selected version, root
-        first. Branches are not collapsed by version_number because equal
-        depth values may occur on independent branches.
+        Returns one bounded root-first page of the ancestor chain for the
+        selected version; the final page ends at the selected version.
+        Branches are not collapsed by version_number because equal depth
+        values may occur on independent branches.
       security:
         - bearerAuth: []
       parameters:
@@ -1975,9 +1976,10 @@ paths:
             minimum: 1
             maximum: 200
             default: 50
+        - $ref: "#/components/parameters/PageCursor"
       responses:
         "200":
-          description: Root-first lineage.
+          description: Bounded root-first lineage page.
           content:
             application/json:
               schema:
@@ -4098,18 +4100,18 @@ components:
     ModelVersionLineage:
       type: object
       additionalProperties: false
-      required: [graph_id, items, truncated]
+      required: [graph_id, items, next_cursor, previous_cursor, limit]
       properties:
         graph_id: { type: string, format: uuid }
         items:
           type: array
           maxItems: 200
-          description: Root-first ancestor chain ending at the selected version.
+          description: One root-first ancestor-chain page; the final page ends at the selected version.
           items:
             $ref: "#/components/schemas/ModelGraphVersionSummary"
-        truncated:
-          type: boolean
-          description: True when the requested limit omitted older ancestors.
+        next_cursor: { type: ["string", "null"], maxLength: 2048 }
+        previous_cursor: { type: ["string", "null"], maxLength: 2048 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
     ModelScenarioCreate:
       type: object
       additionalProperties: false

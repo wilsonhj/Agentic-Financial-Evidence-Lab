@@ -773,7 +773,7 @@ export interface paths {
     };
     /**
      * Fetch root-first immutable lineage for a model version
-     * @description Returns the bounded ancestor chain for the selected version, root first. Branches are not collapsed by version_number because equal depth values may occur on independent branches.
+     * @description Returns one bounded root-first page of the ancestor chain for the selected version; the final page ends at the selected version. Branches are not collapsed by version_number because equal depth values may occur on independent branches.
      */
     get: operations["getModelVersionLineage"];
     put?: never;
@@ -1688,10 +1688,11 @@ export interface components {
     ModelVersionLineage: {
       /** Format: uuid */
       graph_id: string;
-      /** @description Root-first ancestor chain ending at the selected version. */
+      /** @description One root-first ancestor-chain page; the final page ends at the selected version. */
       items: components["schemas"]["ModelGraphVersionSummary"][];
-      /** @description True when the requested limit omitted older ancestors. */
-      truncated: boolean;
+      next_cursor: string | null;
+      previous_cursor: string | null;
+      limit: number;
     };
     ModelScenarioCreate: {
       /** @description Stable identity of the logical scenario across immutable revisions. */
@@ -2291,7 +2292,7 @@ export interface components {
        * @description Required non-null exactly when kind is source_fact; null for every other kind.
        */
       primary_source_span_id: string | null;
-    };
+    } & unknown;
     /** ModelEdgeProjection */
     "model-edge-projection.schema": {
       edge_order: number;
@@ -2300,7 +2301,7 @@ export interface components {
       role: string;
       /** @description Exactly the bracketed index for operand[N]/reference[N]; null for seed, overrides, source and iteration_seed. */
       operand_order: number | null;
-    };
+    } & unknown;
     /** ModelScenarioOverride */
     "model-scenario-override.schema": {
       target_node_id: string;
@@ -4395,6 +4396,8 @@ export interface operations {
     parameters: {
       query?: {
         limit?: number;
+        /** @description Opaque scope-bound continuation; reauthenticate every request. Not a cross-request MVCC snapshot. */
+        cursor?: components["parameters"]["PageCursor"];
       };
       header?: never;
       path: {
@@ -4404,7 +4407,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Root-first lineage. */
+      /** @description Bounded root-first lineage page. */
       200: {
         headers: {
           [name: string]: unknown;

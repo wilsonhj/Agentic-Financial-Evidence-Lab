@@ -128,5 +128,43 @@
       "format": "uuid",
       "description": "Required non-null exactly when kind is source_fact; null for every other kind."
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "source_fact"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "approved_extraction_record_id": {
+            "type": "string"
+          },
+          "approved_extraction_version_id": {
+            "type": "string"
+          },
+          "primary_source_span_id": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "approved_extraction_record_id": {
+            "const": null
+          },
+          "approved_extraction_version_id": {
+            "const": null
+          },
+          "primary_source_span_id": {
+            "const": null
+          }
+        }
+      }
+    }
+  ]
 }

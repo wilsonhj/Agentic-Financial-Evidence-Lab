@@ -178,12 +178,12 @@ activation endpoint is added.
 
 Requests use the existing API conventions: Bearer auth, organization tenancy,
 Idempotency-Key for mutations, If-Match for optimistic concurrency, bounded
-cursor pagination for lists, standard error envelopes, and request-scoped
-receipts. Canonical snapshots are transmitted as exact canonical JSON strings,
-not base64 or a parallel serialization. Request canonical snapshots are bounded
-to 4,194,304 characters (ASCII canonical bytes), source bindings to 10,000
-entries, and scenario overrides to 256 entries. All object and binary payload
-limits are fail-closed `413` boundaries.
+cursor pagination for lists and lineage pages, standard error envelopes, and
+request-scoped receipts. Canonical snapshots are transmitted as exact canonical
+JSON strings, not base64 or a parallel serialization. Request canonical
+snapshots are bounded to 4,194,304 characters (ASCII canonical bytes), source
+bindings to 10,000 entries, and scenario overrides to 256 entries. All object
+and binary payload limits are fail-closed `413` boundaries.
 
 Hidden or foreign objects are indistinguishable from absent objects (`404` for
 object reads; validation errors never enumerate another tenant's identifiers).

@@ -28,5 +28,31 @@
       "minimum": 0,
       "description": "Exactly the bracketed index for operand[N]/reference[N]; null for seed, overrides, source and iteration_seed."
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "role": {
+            "pattern": "^(operand|reference)\\[[0-9]+\\]$"
+          }
+        },
+        "required": ["role"]
+      },
+      "then": {
+        "properties": {
+          "operand_order": {
+            "type": "integer"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "operand_order": {
+            "const": null
+          }
+        }
+      }
+    }
+  ]
 }

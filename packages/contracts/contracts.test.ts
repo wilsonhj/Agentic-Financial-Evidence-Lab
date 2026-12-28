@@ -117,6 +117,37 @@ describe("contract schemas", () => {
     }
   });
 
+  it("model projections enforce binding and edge operand shape", () => {
+    const validateNode = ajv.getSchema(SCHEMA_IDS.modelNodeProjection)!;
+    const node = load("fixtures/model-node-projection.json");
+    expect(validateNode(node), JSON.stringify(validateNode.errors)).toBe(true);
+    expect(validateNode({ ...node, approved_extraction_version_id: null })).toBe(false);
+    expect(
+      validateNode({
+        ...node,
+        kind: "formula",
+        provenance: "derived",
+      }),
+    ).toBe(false);
+    expect(
+      validateNode({
+        ...node,
+        kind: "formula",
+        provenance: "derived",
+        approved_extraction_record_id: null,
+        approved_extraction_version_id: null,
+        primary_source_span_id: null,
+      }),
+    ).toBe(true);
+
+    const validateEdge = ajv.getSchema(SCHEMA_IDS.modelEdgeProjection)!;
+    const edge = load("fixtures/model-edge-projection.json");
+    expect(validateEdge(edge), JSON.stringify(validateEdge.errors)).toBe(true);
+    expect(validateEdge({ ...edge, operand_order: null })).toBe(false);
+    expect(validateEdge({ ...edge, role: "seed" })).toBe(false);
+    expect(validateEdge({ ...edge, role: "seed", operand_order: null })).toBe(true);
+  });
+
   it("claim status and citation entailment are the closed spec sets", () => {
     const claim = load("schemas/claim.schema.json");
     expect(claim.properties.status.enum).toEqual([
