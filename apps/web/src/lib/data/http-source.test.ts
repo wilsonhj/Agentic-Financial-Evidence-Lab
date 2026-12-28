@@ -243,6 +243,42 @@ describe("HttpEvidenceSource composite reader", () => {
     ).rejects.toBeInstanceOf(EvidenceContractError);
   });
 
+  it.each([-1, 0, 1])(
+    "uses the target public_at boundary rather than its filing date (cutoff %+i second)",
+    async (cutoffOffset) => {
+      const body = structuredClone(readerFixture);
+      const publication = AS_OF;
+      body.as_of = new Date(Date.parse(publication) + cutoffOffset * 1000).toISOString();
+      Object.assign(body.document.meta, {
+        accepted_at: publication,
+        public_at: publication,
+        public_at_basis: "acceptance",
+        timestamp_precision: "second",
+      });
+      const request = makeSource(
+        vi.fn(async () => jsonResponse(body)) as unknown as typeof fetch,
+      ).getReader(DOCUMENT_ID);
+      if (cutoffOffset < 0) await expect(request).rejects.toBeInstanceOf(EvidenceContractError);
+      else
+        await expect(request).resolves.toMatchObject({ document: { meta: { id: DOCUMENT_ID } } });
+    },
+  );
+
+  it("rejects a sibling whose public_at is after the cutoff despite an earlier filing date", async () => {
+    const body = structuredClone(readerFixture);
+    Object.assign(body.siblings[0]!.meta, {
+      accepted_at: "2026-07-01T00:00:01Z",
+      public_at: "2026-07-01T00:00:01Z",
+      public_at_basis: "acceptance",
+      timestamp_precision: "second",
+    });
+    await expect(
+      makeSource(vi.fn(async () => jsonResponse(body)) as unknown as typeof fetch).getReader(
+        DOCUMENT_ID,
+      ),
+    ).rejects.toBeInstanceOf(EvidenceContractError);
+  });
+
   it("rejects non-JSON success bodies as contract failures", async () => {
     const source = makeSource(
       vi.fn(async () => new Response("not json", { status: 200 })) as unknown as typeof fetch,
@@ -367,11 +403,61 @@ describe("HttpEvidenceSource document listing", () => {
       ).rejects.toBeInstanceOf(EvidenceContractError);
     }
   });
+
+  it.each([-1, 0, 1])(
+    "uses public_at for listing cutoff validation (cutoff %+i second)",
+    async (cutoffOffset) => {
+      const publication = AS_OF;
+      const cutoff = new Date(Date.parse(publication) + cutoffOffset * 1000).toISOString();
+      const document = {
+        ...doc(DOCUMENT_ID, ENTITY_A, "2026-06-30T00:00:00Z"),
+        accepted_at: publication,
+        public_at: publication,
+        public_at_basis: "acceptance",
+        timestamp_precision: "second",
+      } satisfies DocumentMeta;
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(JSON.stringify([document]), {
+            status: 200,
+            headers: { "Content-Type": "application/json", "X-FEL-Page-Limit": "50" },
+          }),
+      );
+      const request = makeSource(fetchImpl as unknown as typeof fetch, {
+        asOf: cutoff,
+      }).listDocuments(ENTITY_A);
+      if (cutoffOffset < 0) await expect(request).rejects.toBeInstanceOf(EvidenceContractError);
+      else await expect(request).resolves.toMatchObject({ items: [{ id: DOCUMENT_ID }] });
+    },
+  );
   it("rejects missing pagination headers instead of accepting a silently partial array", async () => {
     await expect(
       makeSource(async () => jsonResponse([])).listDocuments(ENTITY_A),
     ).rejects.toBeInstanceOf(EvidenceContractError);
   });
+});
+
+describe("HttpEvidenceSource document metadata", () => {
+  it.each([-1, 0, 1])(
+    "hides metadata until public_at when a cutoff is configured (cutoff %+i second)",
+    async (cutoffOffset) => {
+      const publication = AS_OF;
+      const cutoff = new Date(Date.parse(publication) + cutoffOffset * 1000).toISOString();
+      const document = {
+        ...doc(DOCUMENT_ID, ENTITY_A, "2026-06-30T00:00:00Z"),
+        accepted_at: publication,
+        public_at: publication,
+        public_at_basis: "acceptance",
+        timestamp_precision: "second",
+      } satisfies DocumentMeta;
+      const result = await makeSource(
+        vi.fn(async () => jsonResponse(document)) as unknown as typeof fetch,
+        { asOf: cutoff },
+      ).getDocument(DOCUMENT_ID);
+      if (cutoffOffset < 0) expect(result).toBeNull();
+      else expect(result?.id).toBe(DOCUMENT_ID);
+    },
+  );
 });
 
 describe("reader integrity error classification", () => {
