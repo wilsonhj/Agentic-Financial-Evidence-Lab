@@ -295,14 +295,21 @@ class PermanentFailure(RuntimeError):
     """
 
 
-def dead_letter(conn: psycopg.Connection, job: ClaimedJob, message: str) -> bool:
+def dead_letter(
+    conn: psycopg.Connection,
+    job: ClaimedJob,
+    message: str,
+    *,
+    code: str = "JOB_DEAD_LETTERED",
+) -> bool:
     """Park the job ``failed`` NOW, regardless of attempts left (#146).
 
     ``fail`` requeues until ``max_attempts``; that is wrong for a job whose
     extraction run is already terminal, because frozen 0004 will never let a
     retry reopen the run. False means the lease was lost and nothing was written.
+    ``code`` is the bounded operator-facing cause in the durable error envelope.
     """
-    return _terminal_write(conn, job, status="failed", code="JOB_DEAD_LETTERED", message=message)
+    return _terminal_write(conn, job, status="failed", code=code, message=message)
 
 
 def cancel(conn: psycopg.Connection, job: ClaimedJob, message: str) -> bool:
