@@ -34,6 +34,30 @@ OpenAPI paths equal the FastAPI route table in both directions,
 `workers/tests/extraction/test_vendored_contract_schema.py` keeps the worker's
 vendored extraction-payload schema byte-identical to `schemas/`.
 
+## Model graph and scenario storage 0.11.0 (ADR-0023, proposed ADR-0038)
+
+Issue #64's pre-dispatch contract slice freezes the storage/HTTP prerequisite
+for model graphs, immutable graph versions, lineage/restore and sparse
+base/bull/bear scenario revisions. Every new path is marked
+`x-fel-status: planned`; this package certifies the wire contract only, not
+calculation, extraction import, forecasting, active-scenario activation, or
+M4-FACT-SCENARIOS dispatch.
+
+Canonical snapshots travel as exact canonical JSON strings bounded at
+4,194,304 characters. They are never base64 or a parallel encoding. The closed
+engine decoder and content hash, not the projection envelope, are the exact
+node-payload authority. Version creation requires explicit immutable approved
+extraction record/version/source-span bindings. `model-input-manifest/v1` is
+the server-generated canonical input-pin manifest; `input_hash` is its
+content hash.
+
+New standalone schemas start at `x-fel-version` 1.0.0:
+`model-source-binding/v1`, `model-input-manifest/v1`,
+`model-node-projection/v1`, `model-edge-projection/v1`, and
+`model-scenario-override/v1`. `model-input-manifest/v1` uses a local file
+reference to `model-source-binding`, so the offline reference-alias table
+below is part of the consumer contract.
+
 ## MCP evidence surface 0.10.0 (ADR-0034)
 
 Issue #392 adds 20 schemas for the read-only MCP server. Each starts at
@@ -173,12 +197,13 @@ Schema validators resolve those references against each canonical `$id`, rather
 than the physical file path. Register every schema by its `$id`, then register
 `SCHEMA_REFERENCE_ALIASES` exported from `src/index.ts`. Each alias is a schema
 `{ "$id": alias, "$ref": target }`; no network retrieval is needed. Other runtime
-registries must register the same two mappings:
+registries must register the same mappings:
 
 | Alias URI                                                                                    | Canonical target URI                                      |
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | `https://contracts.fel.dev/schemas/extraction-review-command/extraction-payload.schema.json` | `https://contracts.fel.dev/schemas/extraction-payload/v1` |
 | `https://contracts.fel.dev/schemas/extraction-event-page/extraction-event.schema.json`       | `https://contracts.fel.dev/schemas/extraction-event/v1`   |
+| `https://contracts.fel.dev/schemas/model-input-manifest/model-source-binding.schema.json`    | `https://contracts.fel.dev/schemas/model-source-binding/v1` |
 
 The shared contract tests use that exported mapping. The IDs identify schemas;
 they do not require an HTTP server. This follows [Ajv's reference resolution](https://ajv.js.org/guide/combining-schemas.html).

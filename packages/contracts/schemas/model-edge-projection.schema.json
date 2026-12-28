@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.fel.dev/schemas/model-edge-projection/v1",
+  "x-fel-version": "1.0.0",
+  "title": "ModelEdgeProjection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["edge_order", "source_node_id", "target_node_id", "role", "operand_order"],
+  "properties": {
+    "edge_order": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "source_node_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "target_node_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "role": {
+      "type": "string",
+      "pattern": "^(seed|overrides|source|iteration_seed|(operand|reference)\\[[0-9]+\\])$"
+    },
+    "operand_order": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "Exactly the bracketed index for operand[N]/reference[N]; null for seed, overrides, source and iteration_seed."
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.fel.dev/schemas/model-source-binding/v1",
+  "x-fel-version": "1.0.0",
+  "title": "ModelSourceBinding",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "node_id",
+    "approved_extraction_record_id",
+    "approved_extraction_version_id",
+    "primary_source_span_id"
+  ],
+  "properties": {
+    "node_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "approved_extraction_record_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "approved_extraction_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "primary_source_span_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

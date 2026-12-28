@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.fel.dev/schemas/model-scenario-override/v1",
+  "x-fel-version": "1.0.0",
+  "title": "ModelScenarioOverride",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["target_node_id", "value", "assumption_id", "provenance"],
+  "properties": {
+    "target_node_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "value": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+      "description": "Finite Decimal text. Binary floats and non-finite values are invalid."
+    },
+    "assumption_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Assumption provenance/evidence metadata. It must not contain source text secrets or credentials."
+    }
+  }
+}
