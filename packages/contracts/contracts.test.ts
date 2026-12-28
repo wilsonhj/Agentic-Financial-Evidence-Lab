@@ -148,6 +148,14 @@ describe("contract schemas", () => {
     expect(validateEdge({ ...edge, role: "seed", operand_order: null })).toBe(true);
   });
 
+  it("scenario override input cannot supply server-derived engine lineage", () => {
+    const validate = ajv.getSchema(SCHEMA_IDS.modelScenarioOverrideInput)!;
+    const input = load("fixtures/model-scenario-override-input.json");
+    expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...input, assumption_id: "caller:invented" })).toBe(false);
+    expect(validate({ ...input, scenario_id: "caller-engine-id" })).toBe(false);
+  });
+
   it("claim status and citation entailment are the closed spec sets", () => {
     const claim = load("schemas/claim.schema.json");
     expect(claim.properties.status.enum).toEqual([

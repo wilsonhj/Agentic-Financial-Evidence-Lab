@@ -1736,9 +1736,10 @@ paths:
         Frozen contract for the #64 storage slice. The server validates the
         canonical snapshot byte-for-byte with the closed calculation-engine
         decoder, derives node/edge projections, validates every immutable
-        source binding, and publishes the graph head in one transaction. This
-        path is contract-frozen but not implemented while x-fel-status is
-        planned.
+        source binding against the exact approved version, its sole verified
+        supporting span, the pinned corpus version, and the publication cutoff,
+        and publishes the graph head in one transaction. This path is
+        contract-frozen but not implemented while x-fel-status is planned.
       security:
         - bearerAuth: []
       parameters:
@@ -1768,7 +1769,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, invalid source binding, or inconsistent projection.
+          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
           content:
             application/json:
               schema:
@@ -1843,7 +1844,9 @@ paths:
       summary: Append and atomically publish a model graph version
       description: >-
         Appends a verified child of the current graph head and moves the head
-        in the same transaction. If-Match carries the graph head ETag; a
+        in the same transaction. Source bindings must resolve to exact approved
+        versions whose sole verified supporting span is inside the pinned
+        corpus and publication cutoff. If-Match carries the graph head ETag; a
         concurrent publication fails 412 and no partial version or projection
         rows are committed.
       security:
@@ -1888,7 +1891,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, parent mismatch, invalid source binding, or inconsistent projection.
+          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
           content:
             application/json:
               schema:
@@ -2048,10 +2051,11 @@ paths:
       description: >-
         Uses the path version as the pinned base. A base revision references
         the unchanged base snapshot and must have no overrides. A bull/bear
-        revision supplies a complete sparse replacement override set and the
-        server derives, verifies and stores its resulting immutable child
-        snapshot in the same transaction. Scenario creation never activates
-        the revision in the workspace.
+        revision supplies a complete sparse replacement override set. The
+        server generates a fresh engine scenario ID, derives every exact engine
+        assumption lineage ID, verifies and stores the resulting immutable
+        child snapshot in the same transaction. Scenario creation never
+        activates the revision in the workspace.
       security:
         - bearerAuth: []
       parameters:
@@ -2087,7 +2091,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: VALIDATION_ERROR. Ineligible target, empty non-base overrides, invalid Decimal, or inconsistent derived snapshot.
+          description: VALIDATION_ERROR. Ineligible target, empty non-base overrides, invalid Decimal, generated override id overflow, or inconsistent derived snapshot.
           content:
             application/json:
               schema:
@@ -4013,6 +4017,8 @@ components:
       $ref: ../schemas/model-edge-projection.schema.json
     ModelScenarioOverride:
       $ref: ../schemas/model-scenario-override.schema.json
+    ModelScenarioOverrideInput:
+      $ref: ../schemas/model-scenario-override-input.schema.json
     ModelGraphCreate:
       type: object
       additionalProperties: false
@@ -4038,7 +4044,7 @@ components:
           type: array
           maxItems: 10000
           uniqueItems: true
-          description: Exact immutable approved-version bindings for every source-fact node; empty when the graph has no source facts.
+          description: Exact immutable approved-version bindings for every source-fact node; empty when the graph has no source facts. Each primary_source_span_id must be the sole verified supports evidence edge in that approved version and must satisfy the pinned corpus/cutoff.
           items:
             $ref: "#/components/schemas/ModelSourceBinding"
     ModelGraph:
@@ -4120,12 +4126,12 @@ components:
         scenario_key:
           type: string
           pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
-          description: Stable identity of the logical scenario across immutable revisions.
+          description: Stable identity of the logical scenario across immutable revisions. Unique among parentless roots for one graph and pinned base version.
         label: { type: string, enum: [base, bull, bear] }
         parent_scenario_id:
           type: string
           format: uuid
-          description: Optional prior revision in the same logical lineage; lineage/audit only, never merge semantics.
+          description: Optional prior revision in the same stable scenario_key and label lineage over the same pinned base; lineage/audit only, never merge semantics. Must be absent for base.
         as_of: { type: string, format: date-time }
         overrides:
           type: array
@@ -4133,13 +4139,15 @@ components:
           uniqueItems: true
           description: Complete sparse replacement set. Empty exactly for base; non-empty for bull/bear; target_node_id values must be unique.
           items:
-            $ref: "#/components/schemas/ModelScenarioOverride"
+            $ref: "#/components/schemas/ModelScenarioOverrideInput"
       allOf:
         - if:
             properties:
               label: { const: base }
             required: [label]
           then:
+            not:
+              required: [parent_scenario_id]
             properties:
               overrides: { maxItems: 0 }
           else:

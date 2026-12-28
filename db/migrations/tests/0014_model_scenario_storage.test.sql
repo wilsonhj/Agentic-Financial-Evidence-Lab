@@ -353,6 +353,72 @@ INSERT INTO scenarios (
      '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
      'bull', 'bull', NULL, 'bull-engine', now(), '36400000-0000-4000-8000-000000000003');
 
+SELECT pg_temp.expect_rejection('duplicate root scenario key is rejected', $sql$
+    INSERT INTO scenarios (
+        id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id,
+        scenario_key, label, parent_scenario_id, engine_scenario_id, as_of, created_by
+    ) VALUES (
+        '36400000-0000-4000-8000-000000000015', '36400000-0000-4000-8000-000000000001',
+        '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+        '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+        'bull', 'bull', NULL,
+        'bull-engine-duplicate-root', now(), '36400000-0000-4000-8000-000000000003'
+    )
+$sql$, ARRAY['23505']);
+
+SELECT pg_temp.expect_rejection('scenario revision cannot change stable scenario key', $sql$
+    INSERT INTO scenarios (
+        id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id,
+        scenario_key, label, parent_scenario_id, engine_scenario_id, as_of, created_by
+    ) VALUES (
+        '36400000-0000-4000-8000-000000000012', '36400000-0000-4000-8000-000000000001',
+        '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+        '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+        'other-key', 'bull', '36400000-0000-4000-8000-000000000010',
+        'bull-engine-other-key', now(), '36400000-0000-4000-8000-000000000003'
+    )
+$sql$, ARRAY['23503']);
+
+SELECT pg_temp.expect_rejection('scenario revision cannot change stable label', $sql$
+    INSERT INTO scenarios (
+        id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id,
+        scenario_key, label, parent_scenario_id, engine_scenario_id, as_of, created_by
+    ) VALUES (
+        '36400000-0000-4000-8000-000000000013', '36400000-0000-4000-8000-000000000001',
+        '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+        '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+        'bull', 'bear', '36400000-0000-4000-8000-000000000010',
+        'bear-engine-other-label', now(), '36400000-0000-4000-8000-000000000003'
+    )
+$sql$, ARRAY['23503']);
+
+INSERT INTO model_graph_versions (
+    id, org_id, workspace_id, graph_id, engine_model_id, parent_version_id, version_number,
+    snapshot_id, snapshot_schema, canonical_snapshot, calculation_version,
+    cutoff, corpus_version_id, input_manifest, input_hash, created_by
+) VALUES (
+    '36400000-0000-4000-8000-000000000017', '36400000-0000-4000-8000-000000000001',
+    '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+    'model-364harness', '36400000-0000-4000-8000-00000000000e', 2,
+    'sha256:cda14146e5fb8c3d6ca33c5b7d2abedef1913928ea3e5e6982a5a0b85925019d',
+    'fel-calc-snapshot/v1',
+    convert_to($canonical${"model_id":"model-364harness","nodes":[{"$type":"FormulaNode","formula_version":"formula-v1","label":"Adjusted revenue","node_id":"adjusted_revenue","operands":["reported_revenue","revenue_adjustment--bull-engine-revision"],"operator":"add","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null}},{"$type":"SourceFactNode","as_of":{"$datetime":"2024-05-01T00:00:00+00:00"},"fact_id":null,"label":"Reported revenue","node_id":"reported_revenue","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"source_span_id":"36400000-0000-4000-8000-00000000000a","unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null},"value":{"$decimal":"100"}},{"$type":"AnalystAssumptionNode","as_of":{"$datetime":"2024-05-01T00:00:00+00:00"},"assumption_id":"assumption-adjustment","label":"Revenue adjustment","node_id":"revenue_adjustment","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null},"value":{"$decimal":"2"}},{"$type":"ScenarioOverrideNode","as_of":{"$datetime":"2024-05-02T00:00:00+00:00"},"assumption_id":"bull-engine-revision:revenue_adjustment","label":"Bull: Revenue adjustment","node_id":"revenue_adjustment--bull-engine-revision","period":{"$type":"FiscalQuarter","fiscal_year":2024,"quarter":1},"scenario_id":"bull-engine-revision","target":"revenue_adjustment","unit":{"$type":"Unit","currency":"USD","kind":"currency","per_period":null},"value":{"$decimal":"3"}}],"parent_snapshot_id":"sha256:0752aa41193c425cc5f582e26e50d683d71d6f184b07812bfce5f8ade093a233","scenario_id":"bull-engine-revision","schema":"fel-calc-snapshot/v1","version":2}$canonical$, 'UTF8'),
+    'fel-calculation-engine/v1', now(),
+    '36400000-0000-4000-8000-000000000006', '{}'::jsonb,
+    'sha256:' || repeat('9', 64), '36400000-0000-4000-8000-000000000003'
+);
+
+INSERT INTO scenarios (
+    id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id,
+    scenario_key, label, parent_scenario_id, engine_scenario_id, as_of, created_by
+) VALUES (
+    '36400000-0000-4000-8000-000000000014', '36400000-0000-4000-8000-000000000001',
+    '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+    '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000017',
+    'bull', 'bull', '36400000-0000-4000-8000-000000000010',
+    'bull-engine-revision', now(), '36400000-0000-4000-8000-000000000003'
+);
+
 SELECT pg_temp.expect_rejection('base scenario cannot carry overrides', $sql$
     INSERT INTO scenario_overrides (
         scenario_id, org_id, workspace_id, graph_id, base_version_id,
@@ -375,6 +441,45 @@ INSERT INTO scenario_overrides (
     'bull-engine:revenue_adjustment', '{"kind":"analyst","note":"harness"}'::jsonb
 );
 
+SELECT pg_temp.expect_rejection('override assumption id must match engine lineage', $sql$
+    INSERT INTO scenario_overrides (
+        scenario_id, org_id, workspace_id, graph_id, base_version_id,
+        target_node_id, value, assumption_id, provenance
+    ) VALUES (
+        '36400000-0000-4000-8000-000000000010', '36400000-0000-4000-8000-000000000001',
+        '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+        '36400000-0000-4000-8000-00000000000e', 'revenue_adjustment', '4',
+        'caller-invented-assumption', '{}'::jsonb
+    )
+$sql$, ARRAY['P0001']);
+
+SELECT pg_temp.expect_rejection('generated override node id cannot exceed engine safe-id bound', $sql$
+    DO $long_override$
+    DECLARE
+        long_engine_id text := 'e' || repeat('x', 108);
+    BEGIN
+        INSERT INTO scenarios (
+            id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id,
+            scenario_key, label, engine_scenario_id, as_of, created_by
+        ) VALUES (
+            '36400000-0000-4000-8000-000000000016', '36400000-0000-4000-8000-000000000001',
+            '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+            '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+            'long-engine', 'bull', long_engine_id, now(), '36400000-0000-4000-8000-000000000003'
+        );
+        INSERT INTO scenario_overrides (
+            scenario_id, org_id, workspace_id, graph_id, base_version_id,
+            target_node_id, value, assumption_id, provenance
+        ) VALUES (
+            '36400000-0000-4000-8000-000000000016', '36400000-0000-4000-8000-000000000001',
+            '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
+            '36400000-0000-4000-8000-00000000000e', 'revenue_adjustment', '4',
+            long_engine_id || ':revenue_adjustment', '{}'::jsonb
+        );
+    END
+    $long_override$;
+$sql$, ARRAY['P0001']);
+
 SELECT pg_temp.expect_rejection('duplicate sparse target is rejected', $sql$
     INSERT INTO scenario_overrides (
         scenario_id, org_id, workspace_id, graph_id, base_version_id,
@@ -383,7 +488,7 @@ SELECT pg_temp.expect_rejection('duplicate sparse target is rejected', $sql$
         '36400000-0000-4000-8000-000000000010', '36400000-0000-4000-8000-000000000001',
         '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
         '36400000-0000-4000-8000-00000000000e', 'revenue_adjustment', '4',
-        'duplicate', '{}'::jsonb
+        'bull-engine:revenue_adjustment', '{}'::jsonb
     )
 $sql$, ARRAY['23505']);
 

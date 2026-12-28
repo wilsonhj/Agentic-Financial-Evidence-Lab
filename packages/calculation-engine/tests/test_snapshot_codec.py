@@ -141,6 +141,17 @@ def test_malformed_decimal_wrapper_is_rejected() -> None:
         decode_snapshot(encoded)
 
 
+def test_exponent_decimal_notation_is_rejected_before_expansion() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    payload = json.loads(snapshot.canonical_json())
+    first_leaf = next(node for node in payload["nodes"] if "value" in node)
+    first_leaf["value"] = {"$decimal": "1E+250000"}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+    with pytest.raises(SnapshotError, match="canonical Decimal text"):
+        decode_snapshot(encoded)
+
+
 def test_resource_bounds_are_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     import fel_calculation_engine.snapshot_codec as codec
 

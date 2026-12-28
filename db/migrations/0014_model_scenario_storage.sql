@@ -254,14 +254,21 @@ CREATE TABLE scenarios (
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (id, workspace_id, org_id),
     UNIQUE (id, org_id, workspace_id, graph_id, base_version_id),
+    UNIQUE (id, org_id, workspace_id, graph_id, base_version_id, scenario_key, label),
     FOREIGN KEY (graph_id, org_id, workspace_id)
         REFERENCES model_graphs (id, org_id, workspace_id),
     FOREIGN KEY (base_version_id, org_id, workspace_id, graph_id)
         REFERENCES model_graph_versions (id, org_id, workspace_id, graph_id),
     FOREIGN KEY (resulting_version_id, org_id, workspace_id, graph_id)
         REFERENCES model_graph_versions (id, org_id, workspace_id, graph_id),
-    FOREIGN KEY (parent_scenario_id, org_id, workspace_id, graph_id, base_version_id)
-        REFERENCES scenarios (id, org_id, workspace_id, graph_id, base_version_id),
+    FOREIGN KEY (
+        parent_scenario_id, org_id, workspace_id, graph_id,
+        base_version_id, scenario_key, label
+    )
+        REFERENCES scenarios (
+            id, org_id, workspace_id, graph_id,
+            base_version_id, scenario_key, label
+        ),
     FOREIGN KEY (org_id, created_by)
         REFERENCES memberships (org_id, user_id),
     CHECK (
@@ -281,6 +288,9 @@ CREATE INDEX scenarios_graph_idx
     ON scenarios (org_id, workspace_id, graph_id, scenario_key, created_at);
 CREATE INDEX scenarios_base_version_idx
     ON scenarios (org_id, workspace_id, graph_id, base_version_id);
+CREATE UNIQUE INDEX scenarios_root_key_uniq
+    ON scenarios (org_id, workspace_id, graph_id, base_version_id, scenario_key)
+    WHERE parent_scenario_id IS NULL;
 CREATE UNIQUE INDEX scenarios_engine_scenario_uniq
     ON scenarios (graph_id, engine_scenario_id)
     WHERE engine_scenario_id IS NOT NULL;
@@ -288,7 +298,7 @@ CREATE UNIQUE INDEX scenarios_engine_scenario_uniq
 COMMENT ON TABLE scenarios IS
     'Immutable scenario revisions; scenario_key is stable logical identity and id is one revision.';
 COMMENT ON COLUMN scenarios.parent_scenario_id IS
-    'Lineage/audit parent only; revisions are complete replacement sparse layers over the same pinned base.';
+    'Lineage/audit parent in the same stable scenario_key/label chain only; revisions are complete replacement sparse layers over the same pinned base.';
 
 CREATE TABLE scenario_overrides (
     scenario_id uuid NOT NULL,
@@ -433,9 +443,10 @@ SET search_path = pg_catalog, public
 AS $$
 DECLARE
     scenario_label text;
+    scenario_engine_id text;
     target_kind text;
 BEGIN
-    SELECT label INTO scenario_label
+    SELECT label, engine_scenario_id INTO scenario_label, scenario_engine_id
     FROM scenarios
     WHERE id = NEW.scenario_id
       AND org_id = NEW.org_id
@@ -461,6 +472,12 @@ BEGIN
     END IF;
     IF target_kind NOT IN ('analyst_assumption', 'operational_driver') THEN
         RAISE EXCEPTION 'scenario override target kind % is not an eligible assumption/driver', target_kind;
+    END IF;
+    IF char_length(NEW.target_node_id) + 2 + char_length(scenario_engine_id) > 128 THEN
+        RAISE EXCEPTION 'scenario override target and engine scenario id exceed the engine node id bound';
+    END IF;
+    IF NEW.assumption_id <> (scenario_engine_id || ':' || NEW.target_node_id) THEN
+        RAISE EXCEPTION 'scenario override assumption id must be the engine lineage id for its target';
     END IF;
     RETURN NEW;
 END

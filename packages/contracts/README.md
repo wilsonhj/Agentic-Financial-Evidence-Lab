@@ -47,16 +47,20 @@ Canonical snapshots travel as exact canonical JSON strings bounded at
 4,194,304 characters. They are never base64 or a parallel encoding. The closed
 engine decoder and content hash, not the projection envelope, are the exact
 node-payload authority. Version creation requires explicit immutable approved
-extraction record/version/source-span bindings. `model-input-manifest/v1` is
-the server-generated canonical input-pin manifest; `input_hash` is its
-content hash.
+extraction record/version/source-span bindings. Each primary span must be the
+sole verified `supports` edge in the exact approved version and satisfy the
+pinned corpus/cutoff. `model-input-manifest/v1` is the server-generated
+canonical input-pin manifest; `input_hash` is its content hash.
 
 New standalone schemas start at `x-fel-version` 1.0.0:
 `model-source-binding/v1`, `model-input-manifest/v1`,
-`model-node-projection/v1`, `model-edge-projection/v1`, and
-`model-scenario-override/v1`. `model-input-manifest/v1` uses a local file
-reference to `model-source-binding`, so the offline reference-alias table
-below is part of the consumer contract.
+`model-node-projection/v1`, `model-edge-projection/v1`,
+`model-scenario-override-input/v1`, and `model-scenario-override/v1`. Scenario
+creation accepts the input shape only: target, Decimal value, and provenance;
+the server derives fresh engine scenario and assumption lineage ids. The stored
+override shape returns those derived ids. `model-input-manifest/v1` uses a
+local file reference to `model-source-binding`, so the offline reference-alias
+table below is part of the consumer contract.
 
 ## MCP evidence surface 0.10.0 (ADR-0034)
 

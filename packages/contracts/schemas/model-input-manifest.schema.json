@@ -37,7 +37,7 @@
       "type": "array",
       "maxItems": 10000,
       "uniqueItems": true,
-      "description": "Sorted by node_id by the server before canonical hashing. node_id values must be unique; uniqueItems is only the JSON Schema-visible part of that rule.",
+      "description": "Sorted by node_id by the server before canonical hashing. node_id values must be unique; uniqueItems is only the JSON Schema-visible part of that rule. Each binding must name the sole verified supports evidence edge in its exact approved version and satisfy the model corpus/cutoff pins.",
       "items": {
         "$ref": "model-source-binding.schema.json"
       }

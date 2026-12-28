@@ -26,7 +26,8 @@
     },
     "primary_source_span_id": {
       "type": "string",
-      "format": "uuid"
+      "format": "uuid",
+      "description": "The sole verified supports evidence edge in the exact approved extraction version; the full evidence manifest remains anchored by that version."
     }
   }
 }

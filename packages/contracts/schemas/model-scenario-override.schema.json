@@ -19,7 +19,8 @@
     },
     "assumption_id": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$",
+      "description": "Server-derived engine assumption lineage ID, exactly '<engine_scenario_id>:<target_node_id>' for the revision."
     },
     "provenance": {
       "type": "object",

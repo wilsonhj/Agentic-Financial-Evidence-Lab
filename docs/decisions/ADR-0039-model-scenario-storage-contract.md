@@ -40,11 +40,13 @@ Migration `0014_model_scenario_storage.sql` creates:
   approved-extraction record/version binding for source-fact nodes.
 - `model_edges`: immutable version-scoped projections of edges derived from
   `Node.inputs()`, with role and operand order.
-- `scenarios`: immutable scenario revisions with stable scenario identity,
-  `base`/`bull`/`bear` label, base and resulting graph versions, temporal
-  as-of, optional parent revision, and engine scenario identity.
+- `scenarios`: immutable scenario revisions with stable scenario identity and
+  label, base and resulting graph versions, temporal as-of, optional parent
+  revision in the same stable chain, and server-generated engine scenario
+  identity.
 - `scenario_overrides`: immutable sparse target-node override rows carrying
-  exact Decimal text and assumption provenance.
+  exact Decimal text, the server-derived engine assumption lineage id, and
+  caller-supplied assumption provenance metadata.
 
 Every cross-table reference is composite and carries the relevant
 organization/workspace/graph/version scope. Parent versions and parent scenario
@@ -100,11 +102,29 @@ lookup.
 ### 3. Source-fact bindings are exact immutable approved versions
 
 A source-fact node projection must bind exactly one approved extraction record
-and exact approved extraction version in the same organization/workspace, plus
-a deterministic primary source span. The projected primary span column must
-equal the canonical payload's `source_span_id`; the database must not store two
-divergent primary-span claims. It never binds an unreviewed proposal, mutable
-record head, or mutable latest-version lookup.
+and exact approved extraction version in the same organization/workspace. The
+first contract uses a deliberately strict primary-span rule: the approved
+version's evidence manifest must contain exactly one `supports` edge with
+`citation_status = verified`, and that edge is the primary source span. If zero
+or multiple verified supporting spans exist, import fails closed as ambiguous
+rather than choosing an arbitrary citation. The exact approved version remains
+the anchor for the complete evidence manifest; the model projection's primary
+span is navigation/projection metadata, not permission to discard the other
+citations. The projected primary span column must equal the canonical payload's
+`source_span_id`; the database must not store two divergent primary-span
+claims. It never binds an unreviewed proposal, mutable record head, or mutable
+latest-version lookup.
+
+Before accepting a version, the runtime must verify that the primary span is
+part of the exact approved version's evidence manifest, that its document
+version belongs to the pinned corpus version, and that the document satisfies
+the model cutoff under the existing visibility expression
+`GREATEST(COALESCE(public_at, published_at), published_at) <= cutoff`. Source
+publication time determines historical availability; approval and correction
+times remain audit facts and must not be substituted for source publication.
+Missing validation context, corpus linkage, or publication evidence fails
+closed. SQL stores the pins and exact foreign keys but does not parse arbitrary
+evidence manifests; this is an application transaction requirement.
 
 The first feature implementation is deliberately narrow: it may import only
 approved reported scalar facts with an explicit supported unit/period mapping.
@@ -119,24 +139,46 @@ slice does not implement that import.
 
 `scenario_key` is the stable client-visible identity of a logical scenario;
 `scenarios.id` identifies one immutable revision. The label is closed to
-`base`, `bull`, or `bear` for this contract. A base revision references the
-unchanged base graph version as its resulting version, has no engine scenario
-identity, and has no override rows.
+`base`, `bull`, or `bear` for this contract and is stable within one revision
+chain. A parent revision must carry the same `scenario_key` and `label` over
+the same pinned base; the composite database reference enforces that chain.
+Within one graph and pinned base version, at most one parentless root may use a
+`scenario_key`, so a client-visible logical scenario cannot have two competing
+roots. Reusing the key under a different pinned base starts a separate explicit
+lineage rather than mutating the old one. A base revision references the
+unchanged base graph version as its resulting version, has no parent revision,
+no engine scenario identity, and no override rows.
 
 A bull/bear revision supplies a complete sparse replacement override set
 against the same pinned base graph version. Reapplying a revision never merges
 or inherits a previous revision's overrides. Parent revision references are
 lineage/audit only and are constrained to the same graph, workspace,
-organization, and pinned base version. The first storage contract admits
-override targets only where the target node kind is `analyst_assumption` or
-`operational_driver`, even though the engine can also layer over prior
-scenario-override nodes.
+organization, pinned base version, stable scenario key, and label. The first
+storage contract admits override targets only where the target node kind is
+`analyst_assumption` or `operational_driver`, even though the engine can also
+layer over prior scenario-override nodes.
+
+The server generates a fresh engine scenario id for every bull/bear revision.
+Callers supply only target node, Decimal value, and provenance metadata for an
+override. The stored `assumption_id` is exactly the engine-generated lineage id
+`<engine_scenario_id>:<target_node_id>`, matching the resulting
+`ScenarioOverrideNode`; the database rejects a divergent caller-invented or
+copied value. Because the merged engine names the override node
+`<target_node_id>--<engine_scenario_id>` inside its existing 128-character
+safe-id bound, a target/engine-id pair that cannot fit fails closed instead of
+being truncated or re-identified. This preserves the merged engine's
+calculation-version semantics instead of inventing a second
+assumption-identity contract.
 
 Scenario creation never silently activates the new revision. Workspace active
 scenario selection remains the existing explicit workspace PATCH operation
 with optimistic concurrency. Restore never rewinds a graph head: it creates a
 new child of the current head containing the selected historical snapshot
-content and a `restored_from` audit reference.
+content and a `restored_from` audit reference. Restore is reproduction of the
+historical artifact under its original immutable input pins, not a silent
+re-import under a wider current cutoff and not permission to drop historical
+source bindings; any different current-constraints operation would need a
+separate explicit contract.
 
 ### 5. Database boundary enforces immutability and least privilege
 
@@ -209,7 +251,10 @@ The same change must demonstrate on isolated PostgreSQL:
 - `fel_app` can perform only the granted operations, and `fel_worker` has no
   model/scenario access;
 - strict v1/v2 decode re-encodes byte-for-byte and validates the supplied
-  content hash, while malformed or non-canonical payloads fail closed.
+  content hash, while malformed, resource-amplifying or non-canonical payloads
+  fail closed;
+- scenario parent revisions cannot change stable key/label, and override
+  assumption ids cannot diverge from generated engine lineage.
 
 End-to-end HTTP idempotency, active-scenario selection, extraction import,
 calculation, and restore behavior are verified only when the dependent feature

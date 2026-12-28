@@ -30,6 +30,7 @@ export const SCHEMA_IDS = {
   modelNodeProjection: "https://contracts.fel.dev/schemas/model-node-projection/v1",
   modelEdgeProjection: "https://contracts.fel.dev/schemas/model-edge-projection/v1",
   modelScenarioOverride: "https://contracts.fel.dev/schemas/model-scenario-override/v1",
+  modelScenarioOverrideInput: "https://contracts.fel.dev/schemas/model-scenario-override-input/v1",
   mcpEvidenceContext: "https://contracts.fel.dev/schemas/mcp-evidence-context/v1",
   mcpCitation: "https://contracts.fel.dev/schemas/mcp-citation/v1",
   mcpVerificationReport: "https://contracts.fel.dev/schemas/mcp-verification-report/v1",

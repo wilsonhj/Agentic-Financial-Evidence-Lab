@@ -692,7 +692,7 @@ export interface paths {
     put?: never;
     /**
      * Create a model graph and atomically publish its initial version
-     * @description Frozen contract for the #64 storage slice. The server validates the canonical snapshot byte-for-byte with the closed calculation-engine decoder, derives node/edge projections, validates every immutable source binding, and publishes the graph head in one transaction. This path is contract-frozen but not implemented while x-fel-status is planned.
+     * @description Frozen contract for the #64 storage slice. The server validates the canonical snapshot byte-for-byte with the closed calculation-engine decoder, derives node/edge projections, validates every immutable source binding against the exact approved version, its sole verified supporting span, the pinned corpus version, and the publication cutoff, and publishes the graph head in one transaction. This path is contract-frozen but not implemented while x-fel-status is planned.
      */
     post: operations["createModelGraph"];
     delete?: never;
@@ -734,7 +734,7 @@ export interface paths {
     put?: never;
     /**
      * Append and atomically publish a model graph version
-     * @description Appends a verified child of the current graph head and moves the head in the same transaction. If-Match carries the graph head ETag; a concurrent publication fails 412 and no partial version or projection rows are committed.
+     * @description Appends a verified child of the current graph head and moves the head in the same transaction. Source bindings must resolve to exact approved versions whose sole verified supporting span is inside the pinned corpus and publication cutoff. If-Match carries the graph head ETag; a concurrent publication fails 412 and no partial version or projection rows are committed.
      */
     post: operations["appendModelGraphVersion"];
     delete?: never;
@@ -819,7 +819,7 @@ export interface paths {
     put?: never;
     /**
      * Create an immutable base, bull, or bear scenario revision
-     * @description Uses the path version as the pinned base. A base revision references the unchanged base snapshot and must have no overrides. A bull/bear revision supplies a complete sparse replacement override set and the server derives, verifies and stores its resulting immutable child snapshot in the same transaction. Scenario creation never activates the revision in the workspace.
+     * @description Uses the path version as the pinned base. A base revision references the unchanged base snapshot and must have no overrides. A bull/bear revision supplies a complete sparse replacement override set. The server generates a fresh engine scenario ID, derives every exact engine assumption lineage ID, verifies and stores the resulting immutable child snapshot in the same transaction. Scenario creation never activates the revision in the workspace.
      */
     post: operations["createModelScenario"];
     delete?: never;
@@ -1613,6 +1613,7 @@ export interface components {
     ModelNodeProjection: components["schemas"]["model-node-projection.schema"];
     ModelEdgeProjection: components["schemas"]["model-edge-projection.schema"];
     ModelScenarioOverride: components["schemas"]["model-scenario-override.schema"];
+    ModelScenarioOverrideInput: components["schemas"]["model-scenario-override-input.schema"];
     ModelGraphCreate: {
       name: string;
       /** Format: uuid */
@@ -1626,7 +1627,7 @@ export interface components {
       cutoff: string;
       /** Format: uuid */
       corpus_version_id: string;
-      /** @description Exact immutable approved-version bindings for every source-fact node; empty when the graph has no source facts. */
+      /** @description Exact immutable approved-version bindings for every source-fact node; empty when the graph has no source facts. Each primary_source_span_id must be the sole verified supports evidence edge in that approved version and must satisfy the pinned corpus/cutoff. */
       source_bindings: components["schemas"]["model-source-binding.schema"][];
     };
     ModelGraph: {
@@ -1695,19 +1696,19 @@ export interface components {
       limit: number;
     };
     ModelScenarioCreate: {
-      /** @description Stable identity of the logical scenario across immutable revisions. */
+      /** @description Stable identity of the logical scenario across immutable revisions. Unique among parentless roots for one graph and pinned base version. */
       scenario_key: string;
       /** @enum {string} */
       label: "base" | "bull" | "bear";
       /**
        * Format: uuid
-       * @description Optional prior revision in the same logical lineage; lineage/audit only, never merge semantics.
+       * @description Optional prior revision in the same stable scenario_key and label lineage over the same pinned base; lineage/audit only, never merge semantics. Must be absent for base.
        */
       parent_scenario_id?: string;
       /** Format: date-time */
       as_of: string;
       /** @description Complete sparse replacement set. Empty exactly for base; non-empty for bull/bear; target_node_id values must be unique. */
-      overrides: components["schemas"]["model-scenario-override.schema"][];
+      overrides: components["schemas"]["model-scenario-override-input.schema"][];
     } & unknown;
     ModelScenarioSummary: {
       /** Format: uuid */
@@ -2217,7 +2218,10 @@ export interface components {
       approved_extraction_record_id: string;
       /** Format: uuid */
       approved_extraction_version_id: string;
-      /** Format: uuid */
+      /**
+       * Format: uuid
+       * @description The sole verified supports evidence edge in the exact approved extraction version; the full evidence manifest remains anchored by that version.
+       */
       primary_source_span_id: string;
     };
     /** ModelInputManifest */
@@ -2231,7 +2235,7 @@ export interface components {
       cutoff: string;
       /** Format: uuid */
       corpus_version_id: string;
-      /** @description Sorted by node_id by the server before canonical hashing. node_id values must be unique; uniqueItems is only the JSON Schema-visible part of that rule. */
+      /** @description Sorted by node_id by the server before canonical hashing. node_id values must be unique; uniqueItems is only the JSON Schema-visible part of that rule. Each binding must name the sole verified supports evidence edge in its exact approved version and satisfy the model corpus/cutoff pins. */
       source_bindings: components["schemas"]["model-source-binding.schema"][];
     };
     /** ModelNodeProjection */
@@ -2302,11 +2306,25 @@ export interface components {
       /** @description Exactly the bracketed index for operand[N]/reference[N]; null for seed, overrides, source and iteration_seed. */
       operand_order: number | null;
     } & unknown;
+    /**
+     * ModelScenarioOverrideInput
+     * @description Client input for one sparse override. The server derives the fresh engine scenario ID and exact engine assumption lineage ID; callers cannot supply either one.
+     */
+    "model-scenario-override-input.schema": {
+      target_node_id: string;
+      /** @description Finite Decimal text. Binary floats and non-finite values are invalid. */
+      value: string;
+      /** @description Assumption provenance/evidence metadata. It must not contain source text secrets or credentials. */
+      provenance: {
+        [key: string]: unknown;
+      };
+    };
     /** ModelScenarioOverride */
     "model-scenario-override.schema": {
       target_node_id: string;
       /** @description Finite Decimal text. Binary floats and non-finite values are invalid. */
       value: string;
+      /** @description Server-derived engine assumption lineage ID, exactly '<engine_scenario_id>:<target_node_id>' for the revision. */
       assumption_id: string;
       /** @description Assumption provenance/evidence metadata. It must not contain source text secrets or credentials. */
       provenance: {
@@ -4206,7 +4224,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, invalid source binding, or inconsistent projection. */
+      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4347,7 +4365,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, parent mismatch, invalid source binding, or inconsistent projection. */
+      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4524,7 +4542,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description VALIDATION_ERROR. Ineligible target, empty non-base overrides, invalid Decimal, or inconsistent derived snapshot. */
+      /** @description VALIDATION_ERROR. Ineligible target, empty non-base overrides, invalid Decimal, generated override id overflow, or inconsistent derived snapshot. */
       422: {
         headers: {
           [name: string]: unknown;

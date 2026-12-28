@@ -125,6 +125,11 @@ def _typed_wrapper(value: Any, field: str, tag: str) -> str:
 
 def _decode_decimal(value: Any, field: str) -> Decimal:
     text = _typed_wrapper(value, field, "$decimal")
+    # Canonical decimal text is fixed notation. Reject compact exponent forms
+    # before Decimal canonicalization can expand one small input token into a
+    # much larger in-memory representation.
+    if "e" in text.lower():
+        raise SnapshotError(f"{field} is not canonical Decimal text", value=text)
     try:
         result = Decimal(text)
     except (InvalidOperation, ValueError) as exc:
