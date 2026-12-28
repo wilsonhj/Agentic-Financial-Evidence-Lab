@@ -6,7 +6,7 @@ Date: 2026-12-28
 
 Issues: #62 (M3-CONFIDENCE-GATE)
 
-Related: [ADR-0007](ADR-0007-agentic-extraction-contract.md), [ADR-0015](ADR-0015-claims-output-contract.md), [ADR-0028](ADR-0028-offline-calibration-primitives.md), [ADR-0037](ADR-0037-confidence-evaluation-fast-path.md) (Proposed; dependency and credential policy)
+Related: [ADR-0007](ADR-0007-agentic-extraction-contract.md), [ADR-0015](ADR-0015-claims-output-contract.md), [ADR-0028](ADR-0028-offline-calibration-primitives.md), ADR-0037 (Proposed in [PR #542](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/542); dependency and credential policy — relative link intentionally deferred until that ADR lands on main, since the offline link check cannot see unmerged files)
 
 ## Context
 
