@@ -165,6 +165,16 @@ def test_input_pinset_is_not_mutated_and_can_be_json_round_tripped() -> None:
     assert result.proposals[0].record_confidence == Decimal("0.800")
 
 
+def test_non_json_pinset_content_is_malformed_fail_closed_not_a_crash() -> None:
+    bad = pinset("kpi")
+    bad["artifacts"]["kpi"]["metrics"]["evaluation"] = {"samples": (1, 2)}
+    result = _validate([_kpi()], bad)
+    draft = result.proposals[0]
+    assert draft.record_confidence == Decimal("0.000")
+    assert draft.review_priority == "high"
+    assert draft.validation_summary["confidence"]["status"] == "malformed_calibration"
+
+
 def test_artifact_parser_reuses_merged_isotonic_validation() -> None:
     artifact = family_artifact("kpi")
     artifact["breakpoints"]["identity_scope"] = {"schema_version": "isotonic-v1"}

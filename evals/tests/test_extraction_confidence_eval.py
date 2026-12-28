@@ -151,3 +151,8 @@ def test_mock_case_runs_end_to_end_in_disposable_database(confidence_database: s
     }
     assert proposal["validation_summary"]["confidence"]["artifact"]["version"] == "mock-eval-v1"
     assert proposal["validation_summary"]["blockers"] == []
+    with psycopg.connect(confidence_database) as conn:
+        job = conn.execute(
+            "SELECT status,attempts,queue FROM jobs WHERE id=%s", (result["job_id"],)
+        ).fetchone()
+    assert job == ("succeeded", 1, "extraction")

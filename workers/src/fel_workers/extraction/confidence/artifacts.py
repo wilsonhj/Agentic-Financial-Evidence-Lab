@@ -9,6 +9,7 @@ row per output family, with per-logical-field isotonic artifacts inside
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -70,6 +71,13 @@ def artifact_content_hash(artifact: dict[str, Any]) -> str:
 
 def parse_confidence_pinset(value: Any) -> ConfidencePinset:
     """Parse and validate a run-pinned confidence artifact set, fail closed."""
+    try:
+        roundtripped = json.loads(json.dumps(value, sort_keys=True, allow_nan=False))
+    except (TypeError, ValueError):
+        raise ConfidenceArtifactError("malformed_pinset") from None
+    if roundtripped != value:
+        raise ConfidenceArtifactError("malformed_pinset")
+    value = roundtripped
     if type(value) is not dict or set(value) != _PINSET_KEYS:
         raise ConfidenceArtifactError("malformed_pinset")
     if value["schema_version"] != "confidence-calibration-pinset/v1":

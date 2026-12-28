@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import tempfile
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -23,13 +24,16 @@ from jsonschema import Draft202012Validator, FormatChecker  # type: ignore[impor
 from psycopg.rows import dict_row
 
 from fel_providers.interfaces import StructuredLLMProvider
+from fel_providers.mocks import MockSecClient
 from fel_providers.openai_structured import OpenAIStructuredProvider
+from fel_workers.consumer import run_worker
 from fel_workers.extraction.confidence.features import CHECK_CATALOG, SCORE_DEFINITION_VERSION
-from fel_workers.extraction.handler import handle_extraction_run
 from fel_workers.extraction.hashing import hash_json, sha256_hex
 from fel_workers.extraction.isotonic import fit
 from fel_workers.extraction.roles.base import load_role_specs
 from fel_workers.extraction.types import WORKFLOW_VERSION
+from fel_workers.queue import enqueue
+from fel_workers.storage import LocalDirStorageProvider, apply_worker_db_role
 from harness.extraction_cross_stack import ScopedMock
 
 SCHEMA_VERSION = "extraction-confidence-eval-case/v1"
@@ -359,7 +363,17 @@ def _create_run(
             "max_wall_seconds": budget["max_wall_seconds"],
         },
     )
-    return {"run_id": run_id, "input_manifest": input_manifest, "input_hash": input_hash}
+    return {
+        "run_id": run_id,
+        "input_manifest": input_manifest,
+        "input_hash": input_hash,
+        "payload": {
+            "run_id": run_id,
+            "org_id": ids["org"],
+            "workspace_id": ids["workspace"],
+            "entity_id": ids["entity"],
+        },
+    }
 
 
 def _jsonschema_validate(schema_value: dict[str, Any], parsed: Any) -> None:
@@ -398,12 +412,8 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
     with psycopg.connect(database_url) as conn:
         conn.execute("SELECT set_config('app.org_id', %s, false)", (ids["org"],))
         run = _create_run(conn, ids, case)
-        provider = _provider_for(case, ids)
         payload = {
-            "run_id": run["run_id"],
-            "org_id": ids["org"],
-            "workspace_id": ids["workspace"],
-            "entity_id": ids["entity"],
+            **run["payload"],
             "issuer_label": case["issuer"]["issuer_label"],
             "evidence": [
                 {
@@ -415,7 +425,29 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
                 }
             ],
         }
-        state = handle_extraction_run(conn, provider, payload, job_org_id=ids["org"])
+        job_id = enqueue(
+            conn,
+            kind="extraction_run",
+            queue="extraction",
+            payload=payload,
+            idempotency_key="confidence-eval|" + run["run_id"],
+            org_id=ids["org"],
+        )
+
+    provider = _provider_for(case, ids)
+    with tempfile.TemporaryDirectory(prefix="fel-confidence-eval-") as storage_dir:
+        with psycopg.connect(database_url, autocommit=True) as conn:
+            apply_worker_db_role(conn)
+            completed = run_worker(
+                conn,
+                LocalDirStorageProvider(Path(storage_dir)),
+                MockSecClient(),
+                queue_name="extraction",
+                max_iterations=1,
+                structured_llm=provider,
+            )
+    if completed != 1:
+        raise RuntimeError("evaluation extraction job was not claimed and completed exactly once")
 
     with psycopg.connect(database_url, row_factory=dict_row) as conn:
         run_row = conn.execute(
@@ -423,6 +455,10 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
             "output_tokens_used,cost_usd::text FROM extraction_runs "
             "WHERE id=%s AND org_id=%s",
             (run["run_id"], ids["org"]),
+        ).fetchone()
+        job_row = conn.execute(
+            "SELECT status,attempts FROM jobs WHERE id=%s AND org_id=%s",
+            (job_id, ids["org"]),
         ).fetchone()
         proposals = conn.execute(
             "SELECT id::text,kind,state,record_confidence::text,field_confidences,"
@@ -436,13 +472,14 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("durable evaluation run persisted no proposals")
     if any(proposal["state"] != "needs_review" for proposal in proposals):
         raise RuntimeError("evaluation proposal escaped needs_review")
-    if state.status != "waiting_review":
-        raise RuntimeError("worker state did not reach waiting_review")
+    if job_row != {"status": "succeeded", "attempts": 1}:
+        raise RuntimeError("evaluation extraction job did not complete in exactly one claim")
 
     return {
         "schema_version": "extraction-confidence-eval-result/v1",
         "case_id": case["case_id"],
         "run_id": run["run_id"],
+        "job_id": job_id,
         "source_hash": case["source"]["source_hash"],
         "prompt_hash": case["prompt"]["template_hash"],
         "model_hash": case["model"]["model_hash"],
