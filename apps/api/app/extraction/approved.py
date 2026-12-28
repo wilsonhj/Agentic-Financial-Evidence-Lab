@@ -177,13 +177,12 @@ def create_many(
                 },
                 "comparability_key": draft.comparability_key,
                 "evidence_manifest": manifest,
-                "evidence_manifest_hash": hash_json(manifest),
                 "ontology_version": context["source_runs"][0]["ontology_version"],
                 "validation_context": context,
             }
         )
-    shared = []
-    shared_pools = {
+    shared: list[Any] = []
+    shared_pools: dict[str, list[int]] = {
         key: []
         for key in (
             "comparability_key",
@@ -204,8 +203,13 @@ def create_many(
         pool.append(index)
         return index
 
+    manifest_hashes: dict[int, str] = {}
     version_inputs = []
     for entry in entries:
+        manifest_index = shared_index("evidence_manifest", entry["evidence_manifest"])
+        if manifest_index not in manifest_hashes:
+            manifest_hashes[manifest_index] = hash_json(entry["evidence_manifest"])
+        entry["evidence_manifest_hash"] = manifest_hashes[manifest_index]
         version_inputs.append(
             {
                 **{
@@ -220,9 +224,7 @@ def create_many(
                 "comparability_key_index": shared_index(
                     "comparability_key", entry["comparability_key"]
                 ),
-                "evidence_manifest_index": shared_index(
-                    "evidence_manifest", entry["evidence_manifest"]
-                ),
+                "evidence_manifest_index": manifest_index,
                 "evidence_manifest_hash_index": shared_index(
                     "evidence_manifest_hash", entry["evidence_manifest_hash"]
                 ),

@@ -119,3 +119,25 @@ variation has that cause. The Docker VM has approximately 7.65 GiB, shared with
 other local services, below the reference database resources. Durability and
 pool settings remain unchanged. [Diagnostic samples](benchmarks/results/2026-09-14-diagnostic/)
 are retained separately from all three failed acceptance runs.
+
+## December 27 optimization diagnostic
+
+A direct in-process profile of the production review path for one 100-item accept
+compared current `main` (`aa24d7d`) with this branch's transport/projection
+checkpoint on the same 8-CPU Linux VM and local PostgreSQL 18 container. This was
+not a 25-client HTTP wave and is not acceptance evidence.
+
+| Checkpoint | Median elapsed ms (n=3) | SQL operations | Version-insert JSON bytes |
+| ---------- | ----------------------: | -------------: | ------------------------: |
+| `main` baseline | 178.4 | 35 | 198,100 |
+| shared transport + `RETURNING` | 132.5 | 33 | 85,582 |
+
+The byte count is the Python JSON binding sent for the immutable version insert:
+84,500 bytes of per-row payload/identity data plus 1,082 bytes of distinct shared
+provenance in the optimized checkpoint. The 56.8% reduction is transport work
+only. Comparability keys, evidence manifests, ontology versions and validation
+contexts are still copied into every immutable version row; no history is shared
+or mutated in storage. Removing two post-insert re-reads preserves receipt/detail
+ETag agreement in the focused regression test. These diagnostics
+establish reduced Python/query/serialization work only; the strict 25-client
+bulk-review latency gate remains unproven.
