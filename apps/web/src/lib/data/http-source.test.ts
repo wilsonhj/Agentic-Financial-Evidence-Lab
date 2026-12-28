@@ -430,6 +430,34 @@ describe("HttpEvidenceSource document listing", () => {
       else await expect(request).resolves.toMatchObject({ items: [{ id: DOCUMENT_ID }] });
     },
   );
+  it("keeps the filing-date bound when public_at is earlier than published_at", async () => {
+    const document = {
+      ...doc(DOCUMENT_ID, ENTITY_A, "2026-07-02T00:00:00Z"),
+      accepted_at: "2026-06-30T20:00:00Z",
+      public_at: "2026-06-30T20:00:00Z",
+      public_at_basis: "acceptance",
+      timestamp_precision: "second",
+    } satisfies DocumentMeta;
+    const fetchImpl = vi.fn(async () => jsonResponse([document]));
+    await expect(
+      makeSource(fetchImpl as unknown as typeof fetch, { asOf: AS_OF }).listDocuments(ENTITY_A),
+    ).rejects.toBeInstanceOf(EvidenceContractError);
+  });
+
+  it("falls back to published_at when public_at is unknown", async () => {
+    const document = doc(DOCUMENT_ID, ENTITY_A, AS_OF);
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify([document]), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-FEL-Page-Limit": "50" },
+        }),
+    );
+    await expect(
+      makeSource(fetchImpl as unknown as typeof fetch, { asOf: AS_OF }).listDocuments(ENTITY_A),
+    ).resolves.toMatchObject({ items: [{ id: DOCUMENT_ID }] });
+  });
+
   it("rejects missing pagination headers instead of accepting a silently partial array", async () => {
     await expect(
       makeSource(async () => jsonResponse([])).listDocuments(ENTITY_A),
