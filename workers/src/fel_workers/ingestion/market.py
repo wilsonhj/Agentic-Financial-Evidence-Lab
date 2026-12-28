@@ -54,6 +54,41 @@ COMPACT_WINDOW_DAYS = 100
 class MarketDataError(Exception):
     """Provider request failed or returned data without required adjustments."""
 
+    def __init__(self, message: str, *, code: str = "market_data_error") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _refusal_code(key: str, value: object) -> str:
+    """Classify Alpha Vantage's 200-with-text refusals without echoing them."""
+    if not isinstance(value, str):
+        return "provider_refused"
+    text = value.lower()
+    rate_limit = (
+        "rate limit" in text
+        or "api call frequency" in text
+        or "requests per day" in text
+        or "requests per minute" in text
+    )
+    entitlement = (
+        "not available in your current plan" in text
+        or "not in your plan" in text
+        or "premium endpoint" in text
+        or ("premium plans" in text and key == "Information")
+        or ("subscription" in text and key == "Information")
+    )
+    # The throttling Note itself advertises premium plans, so the key-scoped
+    # rate-limit test must win over those marketing words.
+    if key == "Note" and rate_limit:
+        return "rate_limited"
+    if key == "Information" and entitlement:
+        return "plan_entitlement"
+    if rate_limit:
+        return "rate_limited"
+    if entitlement:
+        return "plan_entitlement"
+    return "provider_refused"
+
 
 class FeatureAssemblyError(Exception):
     """FOR-005: forecast features cannot be assembled from deficient bars."""
@@ -164,9 +199,15 @@ class AlphaVantageMarketDataProvider:
         refusal = next((key for key in _REFUSAL_KEYS if key in payload), None)
         if refusal is not None and _SERIES_KEY not in payload:
             # The upstream text is not echoed: it is free-form and unbounded.
+            code = _refusal_code(refusal, payload.get(refusal))
+            reason = {
+                "rate_limited": "rate limit",
+                "plan_entitlement": "plan entitlement",
+            }.get(code, "provider refusal")
             raise MarketDataError(
-                f"Alpha Vantage refused the request for {ticker!r} ({refusal!r}: "
-                "rate limit or plan entitlement); no data was returned"
+                f"Alpha Vantage refused the request for {ticker!r} ({reason}); "
+                "no data was returned",
+                code=code,
             )
         series = payload.get(_SERIES_KEY)
         if not isinstance(series, dict):

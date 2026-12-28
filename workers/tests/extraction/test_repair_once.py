@@ -11,8 +11,14 @@ from fel_providers.interfaces import (
     StructuredGenerationRequest,
     StructuredModelResult,
 )
+from fel_providers.openai_structured import OpenAIStructuredError
 from fel_workers.extraction.budget import RunBudget
-from fel_workers.extraction.errors import ProviderRefused, SchemaInvalid
+from fel_workers.extraction.errors import (
+    BudgetExceeded,
+    ProviderError,
+    ProviderRefused,
+    SchemaInvalid,
+)
 from fel_workers.extraction.roles import ROLE_SPECS, Role
 from fel_workers.extraction.runner import Abstention, run_model_step
 from fel_workers.extraction.types import WORKFLOW_VERSION
@@ -80,6 +86,98 @@ def test_exactly_one_repair_then_schema_invalid() -> None:
             model_ref="mock-structured-v1",
         )
     assert provider.calls == 2
+
+
+def test_billed_provider_exception_counts_usage_before_typed_failure() -> None:
+    class FailingProvider:
+        def generate_structured(
+            self, request: StructuredGenerationRequest
+        ) -> StructuredModelResult:
+            del request
+            raise OpenAIStructuredError(
+                "invalid_output",
+                (20, 5, 10, Decimal("0.000070")),
+            )
+
+    budget = RunBudget(max_cost_usd=Decimal("0.000070"))
+    with pytest.raises(ProviderError, match="invalid_output") as caught:
+        run_model_step(
+            provider=FailingProvider(),  # type: ignore[arg-type]
+            spec=ROLE_SPECS[Role.KPI],
+            evidence_blocks=[
+                {"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}
+            ],
+            budget=budget,
+            run_id="00000000-0000-4000-8000-000000000001",
+            step_name="extract_kpi",
+            workflow_version=WORKFLOW_VERSION,
+            provider_ref="mock",
+            model_ref="mock-structured-v1",
+        )
+    assert budget.calls_used == 1
+    assert budget.input_tokens_used == 20
+    assert budget.output_tokens_used == 5
+    assert budget.cost_usd == Decimal("0.000070")
+    assert "provider message text" not in str(caught.value)
+
+
+def test_billed_provider_failure_can_cross_the_cost_cap() -> None:
+    class FailingProvider:
+        def generate_structured(
+            self, request: StructuredGenerationRequest
+        ) -> StructuredModelResult:
+            del request
+            raise OpenAIStructuredError(
+                "output_truncated",
+                (20, 100, 10, Decimal("0.000070")),
+            )
+
+    budget = RunBudget(max_cost_usd=Decimal("0.000069"))
+    with pytest.raises(BudgetExceeded, match="cost cap crossed"):
+        run_model_step(
+            provider=FailingProvider(),  # type: ignore[arg-type]
+            spec=ROLE_SPECS[Role.KPI],
+            evidence_blocks=[
+                {"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}
+            ],
+            budget=budget,
+            run_id="00000000-0000-4000-8000-000000000001",
+            step_name="extract_kpi",
+            workflow_version=WORKFLOW_VERSION,
+            provider_ref="mock",
+            model_ref="mock-structured-v1",
+        )
+    assert budget.cost_usd == Decimal("0.000070")
+    assert budget.calls_used == 1
+
+
+def test_unmetered_provider_exception_is_not_recorded_as_free_success() -> None:
+    class FailingProvider:
+        def generate_structured(
+            self, request: StructuredGenerationRequest
+        ) -> StructuredModelResult:
+            del request
+            raise RuntimeError("network failed before a provider response")
+
+    budget = RunBudget()
+    with pytest.raises(ProviderError):
+        run_model_step(
+            provider=FailingProvider(),  # type: ignore[arg-type]
+            spec=ROLE_SPECS[Role.KPI],
+            evidence_blocks=[
+                {"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}
+            ],
+            budget=budget,
+            run_id="00000000-0000-4000-8000-000000000001",
+            step_name="extract_kpi",
+            workflow_version=WORKFLOW_VERSION,
+            provider_ref="mock",
+            model_ref="mock-structured-v1",
+        )
+    assert budget.calls_used == 0
+    assert budget.input_tokens_used == 0
+    assert budget.output_tokens_used == 0
+    assert budget.cost_usd == Decimal("0")
 
 
 def test_refusal_is_not_abstention() -> None:

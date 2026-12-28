@@ -13,6 +13,7 @@ import pytest
 
 from fel_workers.http import (
     HttpRequestError,
+    RetryLaterError,
     SourceClock,
     ThrottledRetryingClient,
     base_url_host,
@@ -74,6 +75,78 @@ def test_retryable_statuses_back_off_exponentially_then_succeed() -> None:
     response = client.get("https://example.invalid/x")
     assert response.content == b"payload"
     assert clock.sleeps == [0.5, 1.0, 2.0]
+
+
+def test_retry_after_replaces_exponential_backoff() -> None:
+    statuses = iter([429])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        try:
+            next(statuses)
+            return httpx.Response(429, headers={"Retry-After": "2"})
+        except StopIteration:
+            return httpx.Response(200, content=b"payload")
+
+    clock = FakeClock()
+    client = _client(handler, clock, min_interval_seconds=0.0)
+    assert client.get("https://example.invalid/x").content == b"payload"
+    assert clock.sleeps == [2.0]
+
+
+def test_retry_after_above_cap_fails_without_retrying() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(429, headers={"Retry-After": "120"})
+
+    clock = FakeClock()
+    client = _client(
+        handler,
+        clock,
+        min_interval_seconds=0.0,
+        max_retry_after_seconds=30.0,
+    )
+    with pytest.raises(RetryLaterError, match="retry after 120") as caught:
+        client.get("https://example.invalid/x")
+    assert caught.value.retry_after_seconds == 120.0
+    assert caught.value.status_code == 429
+    assert len(calls) == 1
+    assert clock.sleeps == []
+
+
+def test_retry_after_is_propagated_when_retries_are_exhausted() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    clock = FakeClock()
+    client = _client(handler, clock, min_interval_seconds=0.0, max_retries=1)
+    with pytest.raises(RetryLaterError, match="after 2 attempts") as caught:
+        client.get("https://example.invalid/x")
+    assert caught.value.retry_after_seconds == 1.0
+    assert caught.value.status_code == 429
+    assert clock.sleeps == [1.0]
+
+
+def test_retry_after_http_date_is_honored() -> None:
+    statuses = iter([503])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        try:
+            next(statuses)
+            return httpx.Response(503, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:03 GMT"})
+        except StopIteration:
+            return httpx.Response(200, content=b"payload")
+
+    clock = FakeClock()
+    client = _client(
+        handler,
+        clock,
+        min_interval_seconds=0.0,
+        now=lambda: datetime(2026, 10, 21, 7, 28, tzinfo=UTC),
+    )
+    assert client.get("https://example.invalid/x").content == b"payload"
+    assert clock.sleeps == [3.0]
 
 
 def test_transport_errors_are_retried() -> None:
@@ -362,6 +435,8 @@ def test_slow_drip_body_hits_the_attempt_deadline_and_is_retried() -> None:
         ({"max_response_bytes": True}, "max_response_bytes"),
         ({"deadline_seconds": 0}, "deadline_seconds"),
         ({"allowed_hosts": set()}, "allowed_hosts"),
+        ({"max_retry_after_seconds": -1}, "max_retry_after_seconds"),
+        ({"max_retry_after_seconds": True}, "max_retry_after_seconds"),
     ],
 )
 def test_invalid_bounds_are_rejected(kwargs: dict, message: str) -> None:
