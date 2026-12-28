@@ -204,6 +204,24 @@ SELECT pg_temp.expect_rejection('node projection label cannot diverge from paylo
       AND node_id = 'adjusted_revenue'
 $sql$, ARRAY['23514']);
 
+SELECT pg_temp.expect_rejection('source fact primary span cannot diverge from payload', $sql$
+    INSERT INTO model_nodes (
+        org_id, workspace_id, graph_id, model_version_id, node_order, node_id, kind,
+        label, unit, period, provenance, payload,
+        approved_extraction_record_id, approved_extraction_version_id, primary_source_span_id
+    )
+    SELECT org_id, workspace_id, graph_id, model_version_id, 92, 'span_tampered_fact', kind,
+           label, unit, period, provenance,
+           jsonb_set(
+               jsonb_set(payload, '{node_id}', '"span_tampered_fact"'::jsonb),
+               '{source_span_id}', '"44444444-4444-4444-8444-444444444444"'::jsonb
+           ),
+           approved_extraction_record_id, approved_extraction_version_id, primary_source_span_id
+    FROM model_nodes
+    WHERE model_version_id = '36400000-0000-4000-8000-00000000000e'
+      AND node_id = 'reported_revenue'
+$sql$, ARRAY['23514']);
+
 SELECT pg_temp.expect_rejection('edge operand order must match role', $sql$
     INSERT INTO model_edges (
         org_id, workspace_id, graph_id, model_version_id, edge_order,

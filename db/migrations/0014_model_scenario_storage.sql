@@ -163,6 +163,10 @@ CREATE TABLE model_nodes (
         ) AND provenance = 'derived')
         OR (kind = 'source_fact' AND provenance = 'reported')
     ),
+    CHECK (
+        kind <> 'source_fact'
+        OR (payload ->> 'source_span_id' = primary_source_span_id::text) IS TRUE
+    ),
     CHECK ((payload ->> 'node_id' = node_id) IS TRUE),
     CHECK ((payload ->> 'label' = label) IS TRUE),
     CHECK ((payload -> 'unit' = unit) IS TRUE),

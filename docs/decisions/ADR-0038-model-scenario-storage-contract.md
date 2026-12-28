@@ -101,8 +101,10 @@ lookup.
 
 A source-fact node projection must bind exactly one approved extraction record
 and exact approved extraction version in the same organization/workspace, plus
-a deterministic primary source span. It never binds an unreviewed proposal,
-mutable record head, or mutable latest-version lookup.
+a deterministic primary source span. The projected primary span column must
+equal the canonical payload's `source_span_id`; the database must not store two
+divergent primary-span claims. It never binds an unreviewed proposal, mutable
+record head, or mutable latest-version lookup.
 
 The first feature implementation is deliberately narrow: it may import only
 approved reported scalar facts with an explicit supported unit/period mapping.
