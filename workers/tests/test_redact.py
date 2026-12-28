@@ -122,6 +122,8 @@ _ISSUE447_CREDENTIAL_SHAPES = [
     ("api_key: FAKEA FAKEB", ("FAKEA", "FAKEB")),
     ("aws_secret_access_key=FAKEA FAKEB", ("FAKEA", "FAKEB")),
     ("awsSecretAccessKey=FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("{'api_key': FAKEA FAKEB, 'ticker': 'CRM'}", ("FAKEA", "FAKEB")),
+    ('{"password": FAKEA,FAKEB}', ("FAKEA", "FAKEB")),
     ("password=FAKEA,FAKEB", ("FAKEA", "FAKEB")),
     ("password=FAKEA;FAKEB", ("FAKEA", "FAKEB")),
     ("Bearer FAKEA FAKEB", ("FAKEA", "FAKEB")),
@@ -287,6 +289,7 @@ _ADVERSARIAL = {
     "bearer-spaces": "bearer" + " " * 200_000,
     "bearer-word-run": "Bearer " + "FAKE " * 40_000,
     "password-word-run": "password=" + "FAKE " * 40_000,
+    "quoted-key-bare-word-run": "'password': " + "FAKE " * 40_000,
     "password-comma-run": "password=" + "FAKE," * 30_000,
     "password-semicolon-run": "password=" + "FAKE;" * 30_000,
     "dsn-space-password-run": "postgresql://u:" + "FAKE " * 30_000 + "@host/db",
@@ -455,6 +458,8 @@ def test_dsn_password_with_comma_cut_by_the_bound_leaks_no_fragment(redact) -> N
 
 _ISSUE447_BOUND_SHAPES = (
     "api_key: FAKEA FAKEB FAKEC end",
+    "{'api_key': FAKEA FAKEB, 'ticker': 'CRM'} end",
+    '{"password": FAKEA,FAKEB} end',
     "password=FAKEA,FAKEB;FAKEC end",
     "Bearer FAKEA FAKEB FAKEC end",
     "Basic FAKEA FAKEB FAKEC end",
