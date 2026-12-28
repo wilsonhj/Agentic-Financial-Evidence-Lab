@@ -2,8 +2,9 @@
 
 This is an offline-tested provider implementation, not live wiring, BYOK storage,
 provider promotion, index publication or benchmark acceptance. Import directly from
-`fel_providers.openai_embeddings`; existing provider interfaces and exports are
-unchanged. `embed(list[str]) -> list[list[float]]` preserves `EmbeddingProvider`.
+`fel_providers.openai_embeddings` or construct through the scoped registry in
+[`REGISTRY.md`](REGISTRY.md). `embed(list[str]) -> list[list[float]]` preserves
+`EmbeddingProvider`; the registry adds no second canonical metered method.
 
 Construct `OpenAIEmbeddingProvider` with an explicit user-authorized `api_key`,
 `model` (`text-embedding-3-small` or `text-embedding-3-large`), finite nonnegative
@@ -42,13 +43,16 @@ The [index builder](../retrieval/EMBEDDING_BATCHES.md) handles batch sizing and 
 
 ## Usage and failures
 
-`EmbeddingUsage` contains only pinned provider/model, input/total tokens, estimated
-Decimal cost and HTTP status. The callback runs once per attempted request, including
-failed responses and network failures. Missing or malformed usage is `None` (unknown),
+`EmbeddingUsageEvent` contains only pinned provider/model, input/total tokens,
+estimated Decimal cost and HTTP status. `EmbeddingUsage` remains a compatibility
+name for that provider-neutral type. The callback runs once per attempted request,
+including failed responses and network failures. Missing or malformed usage is
+`None` (unknown),
 never zero or free. Valid prompt/total counts must agree and be positive integers
 within the documented request token ceiling. Pricing accepts at most 12 fractional
 places, bounded to 0–1000 USD/million tokens; cost arithmetic uses a local Decimal
-context independent of the caller's precision.
+context independent of the caller's precision. Registry construction requires the
+sink even though the method signature cannot carry usage.
 
 Known usage is delivered before vector validation, so a billable malformed vector
 still carries its charge. Unparseable/oversized/duplicate JSON, missing usage and

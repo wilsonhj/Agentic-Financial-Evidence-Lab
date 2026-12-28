@@ -307,6 +307,19 @@ def test_grant_provider_scope_and_route_scope_mismatches_fail_closed() -> None:
     assert route_scope.value.code == "route_scope_forbidden"
 
 
+def test_mock_requires_explicit_validated_mode_opt_in() -> None:
+    with pytest.raises(ProviderRegistryError) as caught:
+        ProviderRegistry().build_embedding(
+            mock_embedding_route(),
+            None,
+            expected_scope="user",
+            usage_sink=lambda _event: None,
+        )
+    assert caught.value.code == "mock_disabled"
+    with pytest.raises(ValueError, match="invalid mock policy"):
+        ProviderRegistry(allow_mock=cast(bool, "yes"))
+
+
 def test_none_is_keyword_index_metadata_never_a_dense_provider() -> None:
     route = embedding_route(provider="none", model="none", pricebook_version="none")
     with pytest.raises(ProviderRegistryError) as caught:
@@ -320,7 +333,7 @@ def test_none_is_keyword_index_metadata_never_a_dense_provider() -> None:
 
 
 def test_mock_routes_need_no_grant_and_remain_deterministic() -> None:
-    registry = ProviderRegistry()
+    registry = ProviderRegistry(allow_mock=True)
     first = registry.build_structured(
         mock_structured_route(),
         None,
@@ -354,7 +367,7 @@ def test_mock_routes_need_no_grant_and_remain_deterministic() -> None:
 
 
 def test_mock_construction_still_requires_explicit_callable_shapes() -> None:
-    registry = ProviderRegistry()
+    registry = ProviderRegistry(allow_mock=True)
     with pytest.raises(ProviderRegistryError, match="invalid_validator"):
         registry.build_structured(
             mock_structured_route(),
@@ -398,6 +411,24 @@ def test_registered_structured_construction_uses_exact_pins_and_neutral_usage() 
     assert seen[0].headers["authorization"] == f"Bearer {SECRET}"
     assert json.loads(seen[0].content)["model"] == OPENAI_STRUCTURED_MODEL
     assert SECRET not in repr(grant()) + repr(provider) + repr(result.raw)
+
+
+def test_registered_structured_catalog_enforces_pinned_output_ceiling() -> None:
+    seen = []
+    provider = ProviderRegistry().build_structured(
+        structured_route(),
+        grant(),
+        expected_scope="evaluation",
+        validate_output=validate,
+        transport=structured_transport(
+            lambda request: seen.append(request) or httpx.Response(200, json=structured_response())
+        ),
+    )
+    too_large = replace(REQUEST, max_output_tokens=32769)
+    with pytest.raises(OpenAIStructuredError) as caught:
+        provider.generate_structured(too_large)
+    assert caught.value.code == "invalid_request"
+    assert seen == []
 
 
 def test_structured_response_identity_mismatch_fails_with_typed_usage_and_no_canary() -> None:

@@ -281,7 +281,7 @@ DEFAULT_PROVIDER_CATALOG: tuple[ProviderCatalogEntry, ...] = (
         deadline_seconds=60.0,
         max_response_bytes=2 * 1024 * 1024,
         max_input_bytes=2 * 1024 * 1024,
-        max_output_tokens=100000,
+        max_output_tokens=32768,
         privacy_policy_version=OPENAI_PRIVACY_POLICY_VERSION,
     ),
     _entry(
@@ -298,7 +298,7 @@ DEFAULT_PROVIDER_CATALOG: tuple[ProviderCatalogEntry, ...] = (
         deadline_seconds=60.0,
         max_response_bytes=2 * 1024 * 1024,
         max_input_bytes=2 * 1024 * 1024,
-        max_output_tokens=100000,
+        max_output_tokens=32768,
         privacy_policy_version=OPENAI_PRIVACY_POLICY_VERSION,
     ),
 )
@@ -307,7 +307,14 @@ DEFAULT_PROVIDER_CATALOG: tuple[ProviderCatalogEntry, ...] = (
 class ProviderRegistry:
     """Build providers only for exact registered routes and scoped grants."""
 
-    def __init__(self, entries: Iterable[ProviderCatalogEntry] | None = None) -> None:
+    def __init__(
+        self,
+        entries: Iterable[ProviderCatalogEntry] | None = None,
+        *,
+        allow_mock: bool = False,
+    ) -> None:
+        if type(allow_mock) is not bool:
+            raise ValueError("invalid mock policy")
         catalog_entries = tuple(DEFAULT_PROVIDER_CATALOG if entries is None else entries)
         mapping: dict[ProviderRoute, ProviderCatalogEntry] = {}
         for entry in catalog_entries:
@@ -319,6 +326,7 @@ class ProviderRegistry:
         if not mapping:
             raise ValueError("empty provider catalog")
         self._entries = MappingProxyType(mapping)
+        self._allow_mock = allow_mock
 
     @property
     def catalog_entries(self) -> tuple[ProviderCatalogEntry, ...]:
@@ -354,6 +362,7 @@ class ProviderRegistry:
             max_response_bytes=entry.max_response_bytes,
             timeout_seconds=entry.timeout_seconds,
             deadline_seconds=entry.deadline_seconds,
+            max_output_tokens_limit=cast(int, entry.max_output_tokens),
         )
 
     def build_embedding(
@@ -405,6 +414,8 @@ class ProviderRegistry:
         if route.provider == "mock":
             if grant is not None:
                 raise ProviderRegistryError("grant_forbidden")
+            if not self._allow_mock:
+                raise ProviderRegistryError("mock_disabled")
             return entry
         if grant is None:
             raise ProviderRegistryError("grant_required")

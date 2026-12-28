@@ -78,12 +78,12 @@ class ProviderRoute:
 class CredentialGrant:
     """Transient authorized credential material resolved by a composition root.
 
-    The secret is excluded from dataclass representation, equality and hashing.
-    Registry code passes it directly to a fixed-endpoint adapter and never copies
-    it into diagnostics, metadata or durable payloads.
+    The secret is excluded from dataclass representation. Registry code passes
+    it directly to a fixed-endpoint adapter and never copies it into
+    diagnostics, metadata or durable payloads.
     """
 
-    secret: str = field(repr=False, compare=False)
+    secret: str = field(repr=False)
     provider: str
     credential_id: str
     credential_version: int

@@ -133,6 +133,7 @@ class OpenAIStructuredProvider:
         max_response_bytes: int = 2 * 1024 * 1024,
         timeout_seconds: float = 30.0,
         deadline_seconds: float = 60.0,
+        max_output_tokens_limit: int = 100000,
     ) -> None:
         valid = (
             isinstance(api_key, str)
@@ -150,6 +151,8 @@ class OpenAIStructuredProvider:
             and type(deadline_seconds) in (int, float)
             and math.isfinite(deadline_seconds)
             and 0 < deadline_seconds <= 600
+            and type(max_output_tokens_limit) is int
+            and 1 <= max_output_tokens_limit <= 100000
         )
         prices = (input_price_per_million, cached_input_price_per_million, output_price_per_million)
         if not valid or any(
@@ -168,6 +171,7 @@ class OpenAIStructuredProvider:
         self._max_response_bytes = max_response_bytes
         self._timeout_seconds = float(timeout_seconds)
         self._deadline_seconds = float(deadline_seconds)
+        self._max_output_tokens_limit = max_output_tokens_limit
 
     def _usage(self, data: dict[str, Any]) -> Usage:
         usage = data["usage"]
@@ -224,7 +228,7 @@ class OpenAIStructuredProvider:
     def _generate(self, request: StructuredGenerationRequest) -> StructuredModelResult:
         if (
             type(request.max_output_tokens) is not int
-            or not 1 <= request.max_output_tokens <= 100000
+            or not 1 <= request.max_output_tokens <= self._max_output_tokens_limit
             or not isinstance(request.schema_name, str)
             or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request.schema_name) is None
             or not isinstance(request.json_schema, dict)
