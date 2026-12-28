@@ -36,8 +36,12 @@ from psycopg import conninfo
 from fel_providers.mocks import MockStorageProvider
 from fel_workers import queue
 from fel_workers.consumer import entity_id_for_cik, run_worker
-from fel_workers.ingestion.discovery import JOB_KIND_SEC_DISCOVERY, JOB_KIND_SEC_FILING_FETCH
-from fel_workers.ingestion.sec_client import normalize_cik
+from fel_workers.ingestion.discovery import (
+    JOB_KIND_SEC_DISCOVERY,
+    JOB_KIND_SEC_FILING_FETCH,
+    fetch_job_key,
+)
+from fel_workers.ingestion.sec_client import SEC_USER_AGENT, normalize_cik
 from harness import corpus_qa
 from harness.corpus_qa import (
     ACCEPTANCE_DEFERRED_LIVE_REASON,
@@ -640,7 +644,7 @@ def test_preexisting_expected_fetch_key_is_refused_fail_closed(
             kind=JOB_KIND_SEC_FILING_FETCH,
             payload={"accession": accession},
             queue="ingestion",
-            idempotency_key=f"sec-fetch|{accession}",
+            idempotency_key=fetch_job_key(accession),
         )
     monkeypatch.setenv("TEST_DATABASE_URL", qa_database_url)
     rc = main(
@@ -734,7 +738,13 @@ class _LateFilingClient:
             self._snapshotted.add(cik)
             self.late_documents.add(str(recent["primaryDocument"][-1]))
             self.late_accessions.add(str(recent["accessionNumber"][-1]))
-            for field in ("accessionNumber", "form", "filingDate", "primaryDocument"):
+            for field in (
+                "accessionNumber",
+                "form",
+                "filingDate",
+                "primaryDocument",
+                "acceptanceDateTime",
+            ):
                 recent[field] = recent[field][:-1]
         return payload
 
@@ -743,6 +753,18 @@ class _LateFilingClient:
         if self._late_fetch_fails and name in self.late_documents:
             raise RuntimeError("synthetic outage: late-arriving filing fetch refused")
         return self._inner.fetch_document(url)
+
+
+def test_late_filing_snapshot_preserves_parallel_submissions_arrays() -> None:
+    cik = _synthetic_ciks()[0]
+    client = _LateFilingClient(SyntheticCohortSecClient([cik]), late_fetch_fails=False)
+    initial_payload: Any = client.submissions(cik)
+    later_payload: Any = client.submissions(cik)
+    initial, later = initial_payload["filings"]["recent"], later_payload["filings"]["recent"]
+    fields = ("accessionNumber", "form", "filingDate", "primaryDocument", "acceptanceDateTime")
+    assert len({len(initial[field]) for field in fields}) == 1
+    for field in fields:
+        assert initial[field] == later[field][:-1]
 
 
 def test_surplus_fetch_job_failure_is_a_run_failure(
@@ -985,7 +1007,7 @@ def test_expected_key_race_guard_is_the_gates_second_half(qa_database_url: str) 
     expected fetch keys between the empty-queue gate and enqueue is still
     refused fail-closed."""
     accession = build_plan(_synthetic_ciks()[0], 0)[0].accession
-    key = f"sec-fetch|{accession}"
+    key = fetch_job_key(accession)
     with psycopg.connect(qa_database_url, autocommit=True) as conn:
         corpus_qa.ensure_expected_keys_unclaimed(conn, [key])  # empty queue: passes
         queue.enqueue(
@@ -1186,7 +1208,7 @@ def test_report_counts_only_this_runs_rows(
 _UNROUTABLE_DB = "postgresql://fel@sec-identity.invalid:1/fel_test"
 
 
-@pytest.mark.parametrize("user_agent", [None, "", "   ", "missing contact marker"])
+@pytest.mark.parametrize("user_agent", [None, "", "   ", "missing contact marker", SEC_USER_AGENT])
 def test_live_mode_requires_sec_user_agent_before_any_network(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, user_agent: str | None
 ) -> None:

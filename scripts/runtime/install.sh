@@ -13,7 +13,7 @@ trap 'rm -rf "$runtime_builder"' EXIT
 # resolution are disabled so this step cannot fetch an unpinned dependency.
 "$runtime_builder/venv/bin/python" -m pip wheel --no-deps --no-build-isolation \
   --wheel-dir "$runtime_builder/wheels" ./packages/providers \
-  ./packages/ontology ./packages/retrieval ./workers ./apps/api
+  ./packages/ontology ./packages/retrieval ./packages/mcp-server ./workers ./apps/api
 "$runtime_python" -m pip install --force-reinstall --no-deps "$runtime_builder"/wheels/*.whl
 "$runtime_python" -m pip check
 "$runtime_python" -I scripts/runtime/verify.py

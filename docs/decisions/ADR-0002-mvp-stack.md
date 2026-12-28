@@ -2,6 +2,8 @@
 
 Status: Accepted
 Date: 2026-07-12
+Superseded in part (Railway hosting line) by
+[ADR-0035](ADR-0035-vercel-hosting.md).
 
 ## Decision
 
@@ -31,6 +33,8 @@ This ADR is the single source of truth for the MVP technology stack. `specs/001-
 ### Runtime and operations
 
 - Railway hosts the web, API, and worker processes from one monorepo.
+  Superseded by [ADR-0035](ADR-0035-vercel-hosting.md): Vercel hosts the web
+  app and API.
 - Sentry plus structured JSON logs for observability; full OpenTelemetry is deferred.
 - GitHub Actions for CI and deployment gates.
 
@@ -45,3 +49,16 @@ This ADR is the single source of truth for the MVP technology stack. `specs/001-
 ## Change rule
 
 Product-scope changes require a new specification version. Implementation-stack changes require a new ADR with benchmark evidence that the current default fails a requirement.
+
+## Related decisions
+
+Added under [ADR-0032](ADR-0032-documentation-status-reconciliation.md). This
+section is appended at the end so the `ADR-0002:NN` line citations elsewhere
+stay valid; it changes nothing above.
+
+- [ADR-0012](ADR-0012-llm-provider-substitution.md) (Proposed) proposes to
+  supersede only the "OpenAI for generation" clause of the AI and retrieval
+  section. Until it is ratified, that clause stands.
+- [ADR-0026](ADR-0026-public-workspaces-and-user-funded-inference.md)
+  authorizes user-funded inference (OpenRouter first, direct OpenAI and
+  Anthropic keys later) and keeps OpenAI as the accepted model baseline.

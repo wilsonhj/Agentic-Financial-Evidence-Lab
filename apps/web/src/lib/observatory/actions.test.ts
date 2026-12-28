@@ -58,8 +58,13 @@ beforeEach(() => {
 });
 
 describe("per-endpoint Idempotency-Key derivation", () => {
-  it("dedupes feedback: same (run_id, item_id, label) yields the same key", async () => {
-    const form = feedbackForm({ runId: "run-1", itemId: "item-1", label: "relevant" });
+  it("dedupes feedback: resubmitting the same form yields the same key", async () => {
+    const form = feedbackForm({
+      runId: "run-1",
+      itemId: "item-1",
+      label: "relevant",
+      reason: "on point",
+    });
     await run(() => sendFeedbackAction(form));
     await run(() => sendFeedbackAction(form));
 
@@ -80,6 +85,19 @@ describe("per-endpoint Idempotency-Key derivation", () => {
 
     const keys = submitFeedback.mock.calls.map((call) => call[2]);
     expect(new Set(keys).size).toBe(3);
+  });
+
+  it("distinguishes feedback when the reason differs", async () => {
+    const fields = { runId: "r", itemId: "i", label: "relevant" };
+    await run(() => sendFeedbackAction(feedbackForm(fields)));
+    await run(() => sendFeedbackAction(feedbackForm({ ...fields, reason: "on point" })));
+    await run(() => sendFeedbackAction(feedbackForm({ ...fields, reason: "off topic" })));
+    // Only what is sent counts: the action trims the reason before sending it.
+    await run(() => sendFeedbackAction(feedbackForm({ ...fields, reason: " off topic " })));
+
+    const keys = submitFeedback.mock.calls.map((call) => call[2]);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys[3]).toBe(keys[2]);
   });
 
   it("mints a fresh key for each createQuery call", async () => {

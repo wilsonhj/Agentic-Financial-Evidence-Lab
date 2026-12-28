@@ -38,8 +38,12 @@ export default defineConfig({
     env: {
       // Fixture mode binds both the Observatory mock source and the reader
       // evidence source to the committed synthetic trace/filing — no network,
-      // no bearer token. This is the only env the suite needs.
+      // no bearer token.
+      FEL_DEPLOYMENT_MODE: "fixture",
+      FEL_API_BEARER_TOKEN: "",
       FEL_EVIDENCE_SOURCE: "fixture",
+      // A production build is read-only in fixture mode unless it opts in.
+      FEL_FIXTURE_WRITES: "1",
     },
   },
 });

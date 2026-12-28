@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg import sql
 
 from tests.extraction.test_conflicts import alternative, decision
@@ -134,3 +135,50 @@ def test_finite_nested_json_and_numeric_strings_are_preserved(
     ).json()
     assert record["payload"]["qualifiers"]["preserved"] == preserved
     assert record["payload"]["value"] == body["patch"][0]["payload"]["value"]
+
+
+@pytest.mark.parametrize("text", ["a\x00b", "a\ud800b"])
+@pytest.mark.parametrize("command_name", ["rerun", "review", "edit_key", "edit_value", "correct"])
+def test_unstorable_text_rejected_without_any_writes(
+    extraction_client,
+    extraction_tenant,
+    extraction_url,
+    waiting_review_fixture,
+    source_fixture,
+    command_name,
+    text,
+):
+    tenant, fixture = extraction_tenant, waiting_review_fixture
+    headers = {**tenant["headers"], "Content-Type": "application/json"}
+    path = "/v1/extractions/review"
+    if command_name == "rerun":
+        path, body = f"/v1/extraction-runs/{fixture['run']}/rerun", {"reason": text}
+    elif command_name == "review":
+        body = {**command(fixture["proposal"]), "reason": text}
+    elif command_name == "correct":
+        accepted = extraction_client.post(
+            path,
+            json=command(fixture["proposal"]),
+            headers={**tenant["headers"], "Idempotency-Key": str(uuid4())},
+        )
+        assert accepted.status_code == 200, accepted.text
+        record = "/v1/approved-extractions/" + accepted.json()["approved_record_ids"][0]
+        current = extraction_client.get(record, headers=tenant["headers"])
+        path, headers["If-Match"] = record + "/corrections", current.headers["ETag"]
+        body = {
+            "reason": text,
+            "payload": {**current.json()["payload"], "value": "101", "raw_value": "$101 million"},
+            "evidence": current.json()["evidence"],
+        }
+    else:
+        body = edit_body(fixture, source_fixture)
+        body["patch"][0]["payload"]["qualifiers"] = (
+            {text: 1} if command_name == "edit_key" else {"note": [text]}
+        )
+    before = snapshot(extraction_url, tenant["org"])
+    result = TestClient(extraction_client.app, raise_server_exceptions=False).post(
+        path, content=json.dumps(body), headers={**headers, "Idempotency-Key": str(uuid4())}
+    )
+    assert result.status_code == 422, result.text
+    assert result.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert snapshot(extraction_url, tenant["org"]) == before

@@ -3,9 +3,18 @@
 Config-as-code for the Railway services. Each service in the Railway
 dashboard points its "config file path" at the matching JSON file here.
 
-- `api.json` — FastAPI service (`uvicorn`, `/health` healthcheck).
+- `api.json` — FastAPI service (`uvicorn`, `/health` healthcheck). Its
+  pre-deploy command applies migrations; the worker's only checks them.
+- `web.json` — Next.js production server (`@fel/web`, `/api/health` healthcheck).
 - `worker.json` — job-queue consumer (the role-pinned command in `worker.json`) with a
-  `/health` startup check. Railway health checks gate deployments; they do
+  `/health` startup check. It starts `python -m fel_workers run` without
+  `--queue`, so it serves the default `ingestion` queue only. Hosted
+  extraction is intentionally not deployed: without `FEL_ALLOW_MOCK_LLM` the
+  API refuses to create extraction runs (503 `EXTRACTION_NOT_CONFIGURED`, no
+  job inserted), and with it the run is enqueued on the `extraction` queue
+  (provided an extraction policy and an active corpus exist; otherwise the same
+  503 is returned), which no hosted worker serves. A live model (#62) and an `extraction`
+  worker service (#362) are both still needed. Railway health checks gate deployments; they do
   not continuously restart an already deployed service. The worker therefore
   also runs an in-process watchdog. If neither the idle consumer loop nor a
   successful job lease heartbeat advances for 120 seconds, the process exits
@@ -13,7 +22,7 @@ dashboard points its "config file path" at the matching JSON file here.
 
 ## Builder
 
-Both files pin `"builder": "RAILPACK"`, per review, following the current
+The service files pin `"builder": "RAILPACK"`, per review, following the current
 Railway Config-as-Code reference (which lists `RAILPACK` and `DOCKERFILE`).
 Flagged as unverifiable from CI: the config schema is platform-validated at
 deploy time, not by this repo's checks.
@@ -101,3 +110,35 @@ long handler runs, so that job remains healthy. It cannot prove that the
 handler itself is advancing; provider and job-stage time bounds remain the
 separate control for that failure mode. Hosted restart acceptance still
 requires a Railway deployment with the real service environment.
+
+## Web service prerequisite for the reader smoke
+
+Select config file `/infra/railway/web.json` and keep the service root at the
+repository root, not `apps/web`: the application imports shared workspace
+contracts and uses the root pnpm lockfile. The existing Node 24 engine and
+pnpm version pins remain authoritative. Railpack installs workspace dependencies;
+the configured build command selects `@fel/web`. The start command explicitly
+sets production mode and binds to `0.0.0.0` on Railway's injected `PORT`.
+The existing `/api/health` endpoint checks web startup without contacting the API.
+
+This follows Railway's [shared-monorepo guidance](https://docs.railway.com/deployments/monorepo)
+and [Railpack start-command semantics](https://docs.railway.com/deployments/start-command).
+Railpack runs start commands in a shell, so `PORT` expansion is supported.
+
+Public is the default deployment mode. Until request-scoped sessions are
+implemented, public web business routes return503 while `/api/health` remains
+available. Do not use a smoke mode to expose ordinary public data. Public API
+clients continue with `FEL_AUTH_MODE=supabase` and verified tenant membership.
+
+For the separately approved #108 smoke, provision `FEL_DEPLOYMENT_MODE=reader-smoke`,
+`FEL_AUTH_MODE=mock`, matching `FEL_READER_SMOKE_TARGET`, `FEL_EVIDENCE_SOURCE=http`,
+`FEL_API_BASE_URL`, `FEL_API_BEARER_TOKEN`, and `FEL_ENTITY_IDS` through service
+variables. The token is server-only; do not use a `NEXT_PUBLIC_` variable or
+commit its value. Missing HTTP configuration fails closed. The accepted smoke
+uses its separately scoped mock-auth environment; production identity rollout
+remains #292. Keep the web build free of hosted credentials.
+
+Issue #303 supplies this offline configuration prerequisite only. Local build,
+start and health checks do not validate a Railway-built image, provision an
+environment or complete #108's worker-to-browser acceptance. Hosted deployment,
+fixture ingestion, evidence screenshots and failure injection remain separate.

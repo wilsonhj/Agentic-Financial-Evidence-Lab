@@ -22,6 +22,10 @@ Two modes:
     and complete them with fabricated output, so they must never point at
     a production database or queue.
 
+  - ``FEL_FIXTURE_INGEST`` set truthy — pinned local SEC bytes through the
+    real ingestion pipeline, requiring ``FEL_FIXTURE_DIR`` (manifest/assets)
+    and ``FEL_STORAGE_DIR`` (durable blobs). Isolated acceptance use only.
+
   The structured MODEL binding is a separate, equally explicit opt-in:
   ``FEL_ALLOW_MOCK_LLM`` (see :func:`build_structured_llm`). Nothing else
   binds a model, so an unconfigured worker cannot answer ``extraction_run``
@@ -36,7 +40,7 @@ Two modes:
   after stripping whitespace, case-insensitive ``1``/``true``/``yes``/``on``
   means set; absent or empty means unset; ANY other non-empty value (e.g.
   the typo ``ture``, or ``0``) exits with status 2 rather than being
-  guessed at. With neither (or both) mode set, the process exits with
+  guessed at. Without exactly one mode set, the process exits with
   status 2 before any database connection is attempted. ``--max-iterations``
   bounds the loop for tests/one-shot drains.
 
@@ -164,23 +168,38 @@ def build_run_providers() -> tuple[SecClient, StorageProvider]:
     Direct (library/test) calls default to the deterministic mocks when
     ``FEL_SEC_LIVE`` is unset; the DEPLOYMENT path never relies on that
     default — :func:`run_entry` gates provider mode explicitly (exit 2
-    unless exactly one of ``FEL_SEC_LIVE``/``FEL_MOCK_SMOKE`` is set truthy;
+    unless exactly one of ``FEL_SEC_LIVE``/``FEL_MOCK_SMOKE``/
+    ``FEL_FIXTURE_INGEST`` is set truthy;
     see :func:`_read_mode_flag`) before this function is reached.
 
     Live mode (``FEL_SEC_LIVE`` truthy): fails closed unless ``FEL_STORAGE_DIR``
     is set — live ingestion with in-memory mock storage would record
     storage_key/canonical_text_key rows whose blobs vanish with the process,
     silently breaking citation resolution. Raises ``RuntimeError`` naming
-    both variables when the pairing is invalid. When ``FEL_SEC_USER_AGENT``
-    is set, it is passed to :class:`LiveSecClient` as the SEC fair-access
-    identity (required on the deployment path, enforced by
-    :func:`run_entry`; the in-code default identity is for library/tests
-    only).
+    both variables when the pairing is invalid. ``FEL_SEC_USER_AGENT`` is
+    then required and validated (:func:`validate_live_user_agent`) and passed
+    to :class:`LiveSecClient` as the SEC fair-access identity — on every
+    path, not only behind :func:`run_entry`, so the in-code placeholder
+    default can never reach SEC.
     """
     from fel_providers.mocks import MockSecClient, MockStorageProvider
     from fel_workers.ingestion.sec_client import LiveSecClient
     from fel_workers.storage import LocalDirStorageProvider
 
+    if _read_mode_flag("FEL_FIXTURE_INGEST"):
+        # Check all flags even for direct callers: never silently prefer a
+        # synthetic transport over an explicitly selected live mode.
+        resolve_provider_mode()
+        fixture_dir = os.environ.get("FEL_FIXTURE_DIR", "").strip()
+        fixture_storage_dir = os.environ.get("FEL_STORAGE_DIR", "").strip()
+        if not fixture_dir or not fixture_storage_dir:
+            raise RuntimeError("FEL_FIXTURE_INGEST requires FEL_FIXTURE_DIR and FEL_STORAGE_DIR")
+        from fel_workers.ingestion.fixture_sec_client import FixtureSecClient
+
+        try:
+            return FixtureSecClient(fixture_dir), LocalDirStorageProvider(fixture_storage_dir)
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise RuntimeError("FEL_FIXTURE_INGEST fixture/storage validation failed") from exc
     if not _read_mode_flag("FEL_SEC_LIVE"):
         return MockSecClient(), MockStorageProvider()
     storage_dir = os.environ.get("FEL_STORAGE_DIR")
@@ -192,8 +211,7 @@ def build_run_providers() -> tuple[SecClient, StorageProvider]:
             " unresolvable when the process exits. Set FEL_STORAGE_DIR to a"
             " writable directory or unset FEL_SEC_LIVE."
         )
-    user_agent = os.environ.get("FEL_SEC_USER_AGENT", "").strip()
-    sec = LiveSecClient(user_agent=user_agent) if user_agent else LiveSecClient()
+    sec = LiveSecClient(user_agent=validate_live_user_agent())
     return sec, LocalDirStorageProvider(storage_dir)
 
 
@@ -313,19 +331,26 @@ def validate_extraction_model_binding(queue_name: str) -> None:
 
 
 def resolve_provider_mode() -> str:
-    """Resolve the explicit provider mode: ``"live"`` or ``"mock"``.
+    """Resolve the explicit provider mode: ``"live"``, ``"mock"`` or ``"fixture"``.
 
     The consumer never guesses: an unconfigured worker attached to a real
     database/queue with mock providers would mark real ``sec_discovery``
     jobs successful with empty output and could persist mock bytes under
-    real accessions. Raises ``RuntimeError`` when neither — or both — of
-    ``FEL_SEC_LIVE`` / ``FEL_MOCK_SMOKE`` is set truthy, or when either
+    real accessions. Raises ``RuntimeError`` unless exactly one of
+    ``FEL_SEC_LIVE`` / ``FEL_MOCK_SMOKE`` / ``FEL_FIXTURE_INGEST`` is set truthy,
+    or when any
     carries an unrecognized value (strict parsing via
     :func:`_read_mode_flag`; a typo like ``FEL_SEC_LIVE=ture`` fails closed
     instead of silently reading as unset).
     """
     live = _read_mode_flag("FEL_SEC_LIVE")
     mock = _read_mode_flag("FEL_MOCK_SMOKE")
+    fixture = _read_mode_flag("FEL_FIXTURE_INGEST")
+    if fixture and (live or mock):
+        raise RuntimeError(
+            "FEL_FIXTURE_INGEST conflicts with FEL_SEC_LIVE/FEL_MOCK_SMOKE —"
+            " provider mode is ambiguous; set exactly one and restart."
+        )
     if live and mock:
         raise RuntimeError(
             "both FEL_SEC_LIVE and FEL_MOCK_SMOKE are set — provider mode"
@@ -335,11 +360,15 @@ def resolve_provider_mode() -> str:
         return "live"
     if mock:
         return "mock"
+    if fixture:
+        return "fixture"
     raise RuntimeError(
         "provider mode is not configured — refusing to start. Set"
         " FEL_SEC_LIVE=1 for live SEC ingestion (also requires"
         " FEL_STORAGE_DIR and FEL_SEC_USER_AGENT), or FEL_MOCK_SMOKE=1 to"
-        " explicitly opt in to the deterministic mock providers. WARNING:"
+        " explicitly opt in to the deterministic mock providers, or"
+        " FEL_FIXTURE_INGEST=1 with FEL_FIXTURE_DIR and FEL_STORAGE_DIR for"
+        " isolated fixture ingestion. WARNING:"
         " mock mode claims real queued jobs and completes them with"
         " fabricated output; it must never point at a production database"
         " or queue."
@@ -359,7 +388,7 @@ def validate_live_user_agent() -> str:
     """Return the deployment SEC identity from ``FEL_SEC_USER_AGENT``.
 
     Live mode must not fall back to the in-code default User-Agent (a
-    personal contact literal kept only for library/tests). Raises
+    placeholder with no contact address, kept only for library/tests). Raises
     ``RuntimeError`` unless the stripped value is at least 8 characters
     long and contains a plausible contact address (``_CONTACT_MARKER_RE``:
     local part, ``@``, and a dotted domain with a >= 2-letter TLD).

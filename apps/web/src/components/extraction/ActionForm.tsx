@@ -9,16 +9,19 @@ import {
   type PendingRequest,
 } from "../../lib/extraction/review-state";
 import { PayloadFields } from "./display";
+import { StatusBadge, blockedReason } from "./labels";
 
 export function ActionForm({
   action,
   path,
   permitted,
+  readOnly,
   initialEtag = null,
 }: {
   action: "create" | "cancel" | "rerun" | "correct";
   path: string;
   permitted: boolean;
+  readOnly: boolean;
   initialEtag?: string | null;
 }) {
   const [draft, setDraft] = useState("");
@@ -47,7 +50,9 @@ export function ActionForm({
       const response = await sendPrepared(pending.current);
       if (!response.ok) {
         setMessage(statusMessage(response.status));
-        if (response.status === 412) setStale(true);
+        // A create has no current version to compare against, so it must not
+        // enter the stale state its refresh control cannot clear.
+        if (response.status === 412 && action !== "create") setStale(true);
         return;
       }
       const value: unknown = await response.json();
@@ -71,7 +76,8 @@ export function ActionForm({
   async function refresh() {
     setBusy(true);
     try {
-      const resource = path.replace(/\/corrections$/, "");
+      // Both mutation suffixes must come off: `runs/<id>/rerun` has no GET route.
+      const resource = path.replace(/\/(corrections|rerun)$/, "");
       const response = await fetch(`/api/extraction/${resource}`, { cache: "no-store" });
       const value: unknown = await response.json();
       if (!response.ok || (!guards.run(value) && !guards.approved(value)))
@@ -92,7 +98,7 @@ export function ActionForm({
         ? "Run request JSON (entity_id, as_of, modes, source_span_ids; optional corpus_version_id)"
         : "Rerun reason";
   return (
-    <section aria-label={`${action} extraction`}>
+    <section aria-label={`${action} extraction`} className="extraction-card extraction-action">
       <h2>
         {action === "correct"
           ? "Append correction"
@@ -102,6 +108,7 @@ export function ActionForm({
         <p>Creates a new immutable version. Prior approved values and evidence remain unchanged.</p>
       )}
       <form
+        className="extraction-form"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
@@ -112,6 +119,9 @@ export function ActionForm({
             <label htmlFor={`${action}-draft`}>{label}</label>
             <textarea
               id={`${action}-draft`}
+              className={
+                action === "rerun" ? "extraction-control" : "extraction-control extraction-code"
+              }
               rows={action === "rerun" ? 2 : 12}
               value={draft}
               required
@@ -126,6 +136,11 @@ export function ActionForm({
         )}
         <button
           type="submit"
+          className={
+            action === "cancel"
+              ? "extraction-button extraction-button-danger"
+              : "extraction-button extraction-button-primary"
+          }
           disabled={!permitted || busy || stale || (action !== "cancel" && !draft.trim())}
         >
           {action === "correct"
@@ -137,14 +152,19 @@ export function ActionForm({
                 : "Create unchanged child run"}
         </button>
       </form>
-      {!permitted && <p>Your current permissions do not allow this action.</p>}
+      {!permitted && <p className="extraction-hint">{blockedReason(readOnly)}</p>}
       {stale && (
-        <button type="button" disabled={busy} onClick={() => void refresh()}>
+        <button
+          type="button"
+          className="extraction-button"
+          disabled={busy}
+          onClick={() => void refresh()}
+        >
           Refresh current version for comparison
         </button>
       )}
       {comparison && (
-        <section>
+        <section className="extraction-compare">
           <h3>Current version {comparison.version}</h3>
           {"payload" in comparison ? (
             <>
@@ -163,10 +183,13 @@ export function ActionForm({
               </section>
             </>
           ) : (
-            <p>{comparison.status}</p>
+            <p>
+              <StatusBadge status={comparison.status} />
+            </p>
           )}
           <button
             type="button"
+            className="extraction-button extraction-button-primary"
             onClick={() => {
               setStale(false);
               setComparison(null);
@@ -179,7 +202,7 @@ export function ActionForm({
           </button>
         </section>
       )}
-      <p role="status" aria-live="polite">
+      <p role="status" aria-live="polite" className="extraction-status">
         {message}
       </p>
       {result &&

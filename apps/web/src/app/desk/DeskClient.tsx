@@ -1,15 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { EvidenceGraph3D } from "../../components/EvidenceGraph3D";
 import {
   buildAppliedFacts,
   buildReviewDecision,
   canApplyApprovedFacts,
   canSaveResolution,
   resolveVisibleClaimId,
-  writeStoredTheme,
   type AppliedFacts,
-  type DeskTheme,
   type EvidenceSourceId,
   type GuidanceApproval,
   type ReviewDecision,
@@ -44,13 +43,7 @@ const claims = [
     status: "Reported",
   },
 ] satisfies { id: ClaimId; title: string; detail: string; status: string }[];
-const themeLabels: Record<DeskTheme, string> = {
-  system: "System",
-  light: "Light",
-  oled: "OLED Black",
-};
-
-export default function DeskClient({ initialTheme }: { initialTheme: DeskTheme }) {
+export default function DeskClient() {
   const [section, setSection] = useState<Section>("coverage");
   const [claim, setClaim] = useState<ClaimId | null>("nrr");
   const [search, setSearch] = useState("");
@@ -63,9 +56,7 @@ export default function DeskClient({ initialTheme }: { initialTheme: DeskTheme }
   ]);
   const [scenario, setScenario] = useState("Base");
   const [inspector, setInspector] = useState(true);
-  const [theme, setTheme] = useState<DeskTheme>(initialTheme);
   const [appliedFacts, setAppliedFacts] = useState<AppliedFacts | null>(null);
-  const [themeOpen, setThemeOpen] = useState(false);
   const gatesReady = canApplyApprovedFacts(decision, approvals);
   const applied = appliedFacts !== null;
   const visibleClaims = useMemo(
@@ -76,10 +67,6 @@ export default function DeskClient({ initialTheme }: { initialTheme: DeskTheme }
     [search],
   );
 
-  useEffect(() => {
-    writeStoredTheme(theme);
-    document.cookie = `fel-theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax`;
-  }, [theme]);
   useEffect(() => {
     setClaim((current) =>
       resolveVisibleClaimId(
@@ -93,13 +80,9 @@ export default function DeskClient({ initialTheme }: { initialTheme: DeskTheme }
     setSection(next);
   };
   return (
-    <main className="desk-shell" data-testid="desk-shell" data-fel-theme={theme}>
+    <main id="main-content" tabIndex={-1} className="desk-shell" data-testid="desk-shell">
       <aside className="desk-sidebar" aria-label="Desk sections">
-        <div className="desk-brand">
-          <span className="brand-dot" />
-          Evidence Lab<small>Update desk</small>
-        </div>
-        <nav>
+        <nav aria-label="Update Desk sections">
           {sections.map((item) => (
             <button
               key={item.id}
@@ -146,40 +129,19 @@ export default function DeskClient({ initialTheme }: { initialTheme: DeskTheme }
           >
             i
           </button>
-          <button
-            data-testid="button-theme-menu"
-            className="icon-button"
-            onClick={() => setThemeOpen(!themeOpen)}
-            aria-expanded={themeOpen}
-            aria-label="Choose appearance"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20 15.4A8.5 8.5 0 0 1 8.6 4 8.5 8.5 0 1 0 20 15.4Z" />
-            </svg>
-          </button>
-          {themeOpen && (
-            <div className="theme-popover" data-testid="theme-popover">
-              <b>Appearance</b>
-              {(["system", "light", "oled"] as DeskTheme[]).map((value) => (
-                <button
-                  data-testid={`button-theme-${value}`}
-                  key={value}
-                  onClick={() => {
-                    setTheme(value);
-                    setThemeOpen(false);
-                  }}
-                  aria-pressed={theme === value}
-                >
-                  {themeLabels[value]}
-                  {theme === value && <span>Active</span>}
-                </button>
-              ))}
-            </div>
-          )}
         </header>
         <div className={`desk-grid ${inspector ? "" : "inspector-hidden"}`}>
           <section className="desk-content">
-            {section === "coverage" && <Coverage onOpen={() => selectSection("research")} />}
+            {section === "coverage" && (
+              <Coverage
+                onOpen={() => selectSection("research")}
+                scenario={scenario}
+                source={source}
+                decision={decision}
+                approvals={approvals}
+                applied={applied}
+              />
+            )}
             {section === "research" && (
               <Research
                 visibleClaims={visibleClaims}
@@ -204,17 +166,45 @@ export default function DeskClient({ initialTheme }: { initialTheme: DeskTheme }
               />
             )}
             {section === "model" && (
-              <Model scenario={scenario} setScenario={setScenario} applied={applied} />
+              <Model
+                scenario={scenario}
+                setScenario={setScenario}
+                applied={applied}
+                source={source}
+                decision={decision}
+                approvals={approvals}
+              />
             )}
           </section>
-          {inspector && <Inspector gatesReady={gatesReady} applied={applied} />}
+          {inspector && (
+            <Inspector
+              gatesReady={gatesReady}
+              applied={applied}
+              decision={decision}
+              approvals={approvals}
+            />
+          )}
         </div>
       </section>
     </main>
   );
 }
 
-function Coverage({ onOpen }: { onOpen: () => void }) {
+function Coverage({
+  onOpen,
+  scenario,
+  source,
+  decision,
+  approvals,
+  applied,
+}: {
+  onOpen: () => void;
+  scenario: string;
+  source: EvidenceSourceId | null;
+  decision: ReviewDecision | null;
+  approvals: GuidanceApproval[];
+  applied: boolean;
+}) {
   return (
     <>
       <p className="desk-intro">Earnings events, filing freshness, and update deadlines.</p>
@@ -250,9 +240,17 @@ function Coverage({ onOpen }: { onOpen: () => void }) {
         </span>
         <em>Current</em>
       </div>
+      <EvidenceGraph3D
+        scenario={scenario}
+        source={source}
+        decision={decision}
+        approvals={approvals}
+        applied={applied}
+      />
     </>
   );
 }
+
 function Research({
   visibleClaims,
   claim,
@@ -464,14 +462,207 @@ function Review(props: {
     </div>
   );
 }
+
+// The bars and totals are static fixture geometry: nothing here is computed
+// from the selected retention rate. The NRR step names the selected source and
+// rate only, because the fixed `842.4 - 782.0` residual matches neither 108% nor
+// 109% of ARR and must not be shown as that rate's dollar effect.
+export function nrrStepLabel(decision: ReviewDecision | null): string {
+  if (decision?.sourceId === "call-turn-48") return "NRR 109% · Call";
+  if (decision?.sourceId === "sec-10q-nrr") return "NRR 108% · 10-Q";
+  return "NRR pending";
+}
+
+export function ScenarioWaterfallChart({
+  scenario,
+  decision,
+}: {
+  scenario: string;
+  decision: ReviewDecision | null;
+}) {
+  const nrrLabel = nrrStepLabel(decision);
+  const scenarioDelta: Record<
+    string,
+    { delta: string; total: string; barHeight: number; color: string }
+  > = {
+    Base: { delta: "+$0.0m (Base)", total: "$842.4m", barHeight: 132, color: "#388bfd" },
+    Bull: { delta: "+$14.7m (Bull)", total: "$857.1m", barHeight: 146, color: "#2ea043" },
+    Bear: { delta: "-$18.6m (Bear)", total: "$823.8m", barHeight: 114, color: "#d29922" },
+  };
+  const active = scenarioDelta[scenario] ?? scenarioDelta.Base!;
+  const outputTopY = 170 - active.barHeight;
+  const overrideBarY = scenario === "Bear" ? 38 : outputTopY;
+  const overrideBarHeight = Math.max(8, Math.abs(38 - outputTopY));
+
+  return (
+    <section
+      className="waterfall-card"
+      data-testid="scenario-waterfall-chart"
+      aria-label="FY27 Revenue Bridge and Scenario Sensitivity Chart"
+    >
+      <div className="waterfall-header">
+        <div>
+          <p className="eyebrow">Illustrative fixture · FY26 → FY27 · not computed</p>
+          <h3>Scenario Waterfall &amp; Guidance Corridor</h3>
+        </div>
+        <span className="waterfall-badge">{scenario} Scenario Active</span>
+      </div>
+      <svg
+        viewBox="0 0 640 210"
+        className="waterfall-svg"
+        role="img"
+        aria-label={`Illustrative fixture waterfall from Q2 ARR $782.0m to the static ${active.total} ${scenario} preview; the steps are not computed`}
+      >
+        {/* Background grid lines */}
+        <line x1="40" y1="30" x2="610" y2="30" stroke="currentColor" strokeOpacity="0.12" />
+        <line x1="40" y1="80" x2="610" y2="80" stroke="currentColor" strokeOpacity="0.12" />
+        <line x1="40" y1="130" x2="610" y2="130" stroke="currentColor" strokeOpacity="0.12" />
+        <line x1="40" y1="170" x2="610" y2="170" stroke="currentColor" strokeOpacity="0.24" />
+
+        {/* Bar 1: Q2 ARR Base */}
+        <g>
+          <rect x="64" y="62" width="96" height="108" rx="6" fill="#388bfd" fillOpacity="0.85" />
+          <text
+            x="112"
+            y="54"
+            textAnchor="middle"
+            fill="currentColor"
+            fontSize="11"
+            fontWeight="700"
+          >
+            $782.0m
+          </text>
+          <text x="112" y="188" textAnchor="middle" fill="currentColor" fontSize="10.5">
+            Q2 ARR Base
+          </text>
+        </g>
+
+        {/* Connector 1 -> 2 */}
+        <line
+          x1="160"
+          y1="62"
+          x2="196"
+          y2="62"
+          stroke="currentColor"
+          strokeDasharray="3 3"
+          strokeOpacity="0.4"
+        />
+
+        {/* Bar 2: NRR Expansion */}
+        <g>
+          <rect x="196" y="38" width="96" height="24" rx="5" fill="#2ea043" />
+          <text
+            x="244"
+            y="30"
+            textAnchor="middle"
+            fill="currentColor"
+            fontSize="10.5"
+            fontWeight="700"
+          >
+            {nrrLabel}
+          </text>
+          <text x="244" y="188" textAnchor="middle" fill="currentColor" fontSize="10.5">
+            Net Retention
+          </text>
+        </g>
+
+        {/* Connector 2 -> 3 */}
+        <line
+          x1="292"
+          y1="38"
+          x2="328"
+          y2="38"
+          stroke="currentColor"
+          strokeDasharray="3 3"
+          strokeOpacity="0.4"
+        />
+
+        {/* Bar 3: Scenario Override */}
+        <g>
+          <rect
+            x="328"
+            y={overrideBarY}
+            width="96"
+            height={overrideBarHeight}
+            rx="4"
+            fill={active.color}
+          />
+          <text
+            x="376"
+            y="18"
+            textAnchor="middle"
+            fill="currentColor"
+            fontSize="10.5"
+            fontWeight="700"
+          >
+            {active.delta}
+          </text>
+          <text x="376" y="188" textAnchor="middle" fill="currentColor" fontSize="10.5">
+            Scenario Override
+          </text>
+        </g>
+
+        {/* Connector 3 -> 4 */}
+        <line
+          x1="424"
+          y1={outputTopY}
+          x2="468"
+          y2={outputTopY}
+          stroke="currentColor"
+          strokeDasharray="3 3"
+          strokeOpacity="0.4"
+        />
+
+        {/* Bar 4: FY27 Revenue Output */}
+        <g>
+          <rect
+            x="468"
+            y={outputTopY}
+            width="112"
+            height={active.barHeight}
+            rx="6"
+            fill={active.color}
+          />
+          <text
+            x="524"
+            y={outputTopY - 8}
+            textAnchor="middle"
+            fill="currentColor"
+            fontSize="12"
+            fontWeight="700"
+          >
+            {active.total}
+          </text>
+          <text
+            x="524"
+            y="188"
+            textAnchor="middle"
+            fill="currentColor"
+            fontSize="10.5"
+            fontWeight="600"
+          >
+            FY27 Revenue
+          </text>
+        </g>
+      </svg>
+    </section>
+  );
+}
+
 function Model({
   scenario,
   setScenario,
   applied,
+  source,
+  decision,
+  approvals,
 }: {
   scenario: string;
   setScenario: (value: string) => void;
   applied: boolean;
+  source: EvidenceSourceId | null;
+  decision: ReviewDecision | null;
+  approvals: GuidanceApproval[];
 }) {
   const values: Record<string, string> = { Base: "$842.4m", Bull: "$857.1m", Bear: "$823.8m" };
   return (
@@ -497,6 +688,14 @@ function Model({
             : "Awaiting approved facts"}
         </span>
       </div>
+      <ScenarioWaterfallChart scenario={scenario} decision={decision} />
+      <EvidenceGraph3D
+        scenario={scenario}
+        source={source}
+        decision={decision}
+        approvals={approvals}
+        applied={applied}
+      />
       <div className="packet-card">
         <h3>PM packet</h3>
         <p data-testid="text-packet-readiness">
@@ -511,7 +710,20 @@ function Model({
     </>
   );
 }
-function Inspector({ gatesReady, applied }: { gatesReady: boolean; applied: boolean }) {
+
+function Inspector({
+  gatesReady,
+  applied,
+  decision,
+  approvals,
+}: {
+  gatesReady: boolean;
+  applied: boolean;
+  decision: ReviewDecision | null;
+  approvals: GuidanceApproval[];
+}) {
+  const completedCount =
+    (decision !== null ? 1 : 0) + approvals.filter((item) => item.approved).length;
   return (
     <aside className="inspector" data-testid="evidence-inspector">
       <h3>Impact Inspector</h3>
@@ -533,10 +745,12 @@ function Inspector({ gatesReady, applied }: { gatesReady: boolean; applied: bool
             ? "Rationale and approvals captured"
             : "Resolve NRR conflict and approve guidance"}
         </span>
+        <small className="gate-note">Gate progress: {completedCount} / 3 verified</small>
       </div>
     </aside>
   );
 }
+
 function Metric({ label, value, note }: { label: string; value: string; note: string }) {
   return (
     <div className="metric-card">

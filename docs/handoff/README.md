@@ -2,14 +2,25 @@
 
 This directory is the restart point for all implementation agents. Fable must be able to reconstruct the queue solely from GitHub and `workstreams.yaml`; conversation history is optional context.
 
+> **Which entry point?** For a first session in this repository, follow the
+> reading order in [`AGENTS.md`](../../AGENTS.md#read-before-changing-code).
+> To resume assigned work, follow the [resume sequence](#resume-sequence) in
+> this file. It is the single resume entry; [`CLAUDE.md`](../../CLAUDE.md) and
+> [`FABLE_ORCHESTRATION.md`](FABLE_ORCHESTRATION.md) link here instead of
+> repeating it.
+
 ## Current state
 
 Resolve the live queue from GitHub, then read [`STATUS.md`](STATUS.md) and
 [`workstreams.yaml`](workstreams.yaml). Those files include dated evidence;
 do not infer current dispatchability from a historical commit or issue list.
-The [September 9 issue audit](../research/2026-09-09-open-issue-audit.md) and
-[resolution plan](../superpowers/plans/2026-09-09-backlog-resolution.md) distinguish
-merged implementations from outstanding acceptance evidence.
+Read the [November 19 merge record](STATUS.md#november-19-merges-410-411-and-412)
+for the three merged fixes and their follow-ups. The
+[November 16 owner decisions](STATUS.md#november-16-owner-decisions) record the
+remaining merge order and dispatch rules. The November 15 section records the
+verified-finding repair and review wave. The October snapshot retains the
+earlier dependency order and hosted blockers. Earlier sections are in the
+[archived status history](../archive/handoff/STATUS-history-2026-09.md).
 
 - `main` is the implementation base; `integration/m0` is retired. Use one
   issue/branch/worktree per implementation and required CI before merge.
@@ -32,12 +43,56 @@ merged implementations from outstanding acceptance evidence.
   permission to work merely because a historical blocker has cleared; confirm
   dependencies, path ownership and the current lead registration first.
 
+## Briefs in this directory
+
+Dated briefs are dispatch context, not sources of truth; the
+[source-of-truth order](#source-of-truth) still governs. Live pointers:
+
+- [#363](https://github.com/wilsonhj/financial-evidence-lab/issues/363) —
+  tracking issue for the documentation drift remediation (slices S1–S4).
+- [`STATUS.md`](STATUS.md) — open integration-lead items, dependency order
+  and blockers, as of its newest dated section.
+- [`codex-review-2026-11-14.md`](codex-review-2026-11-14.md) — brief for an
+  external Codex reviewer covering draft PRs #413–#418, written 2026-11-14.
+- [`decision-brief-2026-11-14.md`](decision-brief-2026-11-14.md) — the
+  integration-lead decisions open on 2026-11-14 (G1–G8, A1–A3, B1–B3, C1–C5,
+  D1–D3, R1–R2), with options, recommendations and research questions for
+  external agents; G8 and D3 were added after the external review.
+
+Historical records (archived under [`docs/archive/`](../archive/README.md)):
+
+- [`remaining-work-2026-10-27.md`](../archive/handoff/2026-10/remaining-work-2026-10-27.md)
+  — the October 27 snapshot. Its "Do now" items closed in #359; its
+  integration-lead items are carried in [`STATUS.md`](STATUS.md).
+- [`implementation-agents-2026-09-16.md`](../archive/handoff/2026-09/implementation-agents-2026-09-16.md)
+  and [`external-agents-2026-09-16.md`](../archive/handoff/2026-09/external-agents-2026-09-16.md) — the
+  September 16 implementation and research cards. #340 closed #336, and
+  #339 and #351 landed the calibrator while #337 stays open for lead
+  review; do not dispatch from these cards.
+- The [September 9 issue audit](../archive/research/2026-09-09-open-issue-audit.md) and
+  [resolution plan](../superpowers/plans/2026-09-09-backlog-resolution.md) —
+  the September backlog baseline (audit and its
+  [specification](../archive/research/2026-09-09-backlog-resolution-spec.md)
+  archived).
+- [`execution-2026-09-09.md`](../archive/handoff/2026-09/execution-2026-09-09.md) — per-issue execution
+  evidence from the September 9 backlog run and its continuations.
+- [`EXTERNAL_AGENT_BRIEF.md`](../archive/handoff/2026-07-ext/EXTERNAL_AGENT_BRIEF.md) (issued 2026-07-13),
+  [`SESSION_BRIEF_SEC_EGRESS.md`](../archive/handoff/2026-07-ext/SESSION_BRIEF_SEC_EGRESS.md) (2026-07-13) and
+  [`EXT_EXECUTOR_BRIEF_V2.md`](../archive/handoff/2026-07-ext/EXT_EXECUTOR_BRIEF_V2.md) (2026-07-14) — the July
+  EXT-1/2/3 briefs, now archived, for PRs #74–#76. The [status history](../archive/handoff/STATUS-history-2026-09.md) records the
+  #74/#75 research as recovered onto `main`, and `EXTERNAL_AGENT_BRIEF.md`
+  bases branches on the retired `integration/m0`; do not dispatch from them.
+
 ## Source of truth
 
 1. GitHub merged commits, issues, and PRs
 2. `workstreams.yaml`
 3. `STATUS.md`
 4. Spec Kit artifacts under `specs/001-financial-evidence-lab/`
+
+This list is the single statement of precedence. Other pages, including dated
+briefs and archived snapshots, defer to it
+wherever they state a different order.
 
 Only the integration lead changes bundle status to `merged`, checks tasks, changes dependencies, or updates shared contracts.
 
@@ -74,12 +129,33 @@ A package is ready only when:
 - any credential requirement has been explicitly fulfilled; and
 - an issue and isolated branch/worktree exist.
 
-Cap concurrency at four packages at all times. Prefer PRs below roughly 600 changed lines and split work that cannot be reviewed independently.
+The general ceiling is four packages. ADR-0034 Amendment 2 sets a stricter
+limit: "at most three implementation agents plus the coordinator". The
+November 15 repair wave applied that limit to every implementer, including
+non-MCP fix and research writers. That wider reading was open decision G8 in the
+[November 14 decision brief](decision-brief-2026-11-14.md) until 2026-11-16.
+ADR-0034 Amendment 3 then decided it: the limit is three implementers in
+total. Independent
+read-only reviewers do not own implementation packages. Serialize shared-file
+changes through the coordinator. Prefer PRs below roughly 600 changed lines and
+split work that cannot be reviewed independently.
 
-## Emergency resume
+## Resume sequence
 
-1. Fetch `main` and inspect `STATUS.md`.
-2. Reconcile `workstreams.yaml` against open GitHub issues and PRs.
-3. Treat pushed PR commits as authoritative over uncommitted agent work.
-4. Reassign only packages with no active heartbeat or after explicitly closing the previous attempt.
-5. Resume the lowest-numbered ready gate; do not bypass milestone exit criteria.
+This is the one resume sequence, for agents resuming assigned work and for
+Fable recovering the queue. A first session in the repository follows the
+[`AGENTS.md` reading order](../../AGENTS.md#read-before-changing-code) first.
+
+1. Fetch `main`, read `STATUS.md` and `workstreams.yaml`, and reconcile them
+   against open GitHub issues and PRs in the [source-of-truth order](#source-of-truth).
+2. Confirm the assigned GitHub issue, branch, base SHA, dependencies, and
+   allowed paths. Treat pushed PR commits as authoritative over uncommitted
+   agent work.
+3. Read only the relevant portions of the constitution, spec, plan, and task list.
+4. Check out the assigned branch in a dedicated worktree. Reassign only
+   packages with no active heartbeat or after explicitly closing the previous
+   attempt.
+5. Run the package-specific baseline checks before editing.
+6. Implement the smallest acceptance-complete change and open or update a
+   draft PR. When picking new work, resume the lowest-numbered ready gate; do
+   not bypass milestone exit criteria.

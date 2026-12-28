@@ -62,17 +62,17 @@ Use an explicit transaction and `SELECT id FROM extraction_runs WHERE id=%s AND 
 5. Exercise a competing API-shaped run-FOR-UPDATE transaction using SQL in this new worker test: run-first acquisition, event append and permitted state update; show completion without lock inversion. Preserve existing checkpoint repair, stale lease and terminal no-mutation tests unchanged.
 6. Run focused tests, full PostgreSQL extraction suite and existing golden/ontology tests. Check ruff, black and mypy; then full required CI with independent review. Record actual commands, test counts and commit SHA in the draft PR. Do not lower coverage floors.
 
-Commands from the registered implementation checkout, with its own migrated test database configured and the existing locked environment:
+Commands from the registered implementation checkout, with its own migrated test database configured and the existing locked `.venv`. Put the project’s Node and pnpm versions on `PATH` before running:
 
 ```sh
 export FEL_REQUIRE_DB=1
 : "${TEST_DATABASE_URL:?Set the dedicated local test database URL before running tests}"
-/private/tmp/fel203-dev/bin/pytest workers/tests/extraction/test_event_commit_order.py -q
-/private/tmp/fel203-dev/bin/pytest workers/tests/extraction -q
-/private/tmp/fel203-dev/bin/ruff check workers/src/fel_workers/extraction/persist.py workers/src/fel_workers/extraction/persist_events.py workers/src/fel_workers/extraction/persist_checkpoint.py workers/tests/extraction/test_event_commit_order.py
-/private/tmp/fel203-dev/bin/black --check workers/src/fel_workers/extraction/persist.py workers/src/fel_workers/extraction/persist_events.py workers/src/fel_workers/extraction/persist_checkpoint.py workers/tests/extraction/test_event_commit_order.py
-/private/tmp/fel203-dev/bin/mypy workers/src
-PATH=/Users/hirokazu/.nvm/versions/node/v24.20.0/bin:$PATH make ci PY=/private/tmp/fel203-dev/bin
+.venv/bin/pytest workers/tests/extraction/test_event_commit_order.py -q
+.venv/bin/pytest workers/tests/extraction -q
+.venv/bin/ruff check workers/src/fel_workers/extraction/persist.py workers/src/fel_workers/extraction/persist_events.py workers/src/fel_workers/extraction/persist_checkpoint.py workers/tests/extraction/test_event_commit_order.py
+.venv/bin/black --check workers/src/fel_workers/extraction/persist.py workers/src/fel_workers/extraction/persist_events.py workers/src/fel_workers/extraction/persist_checkpoint.py workers/tests/extraction/test_event_commit_order.py
+.venv/bin/mypy workers/src
+make ci
 ```
 
 ## Reproduction core

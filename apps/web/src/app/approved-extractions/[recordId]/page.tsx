@@ -15,7 +15,7 @@ export default async function ApprovedPage({ params }: { params: Promise<{ recor
     ]);
     return (
       <ExtractionShell title={`${approved.data.metric_id} approved record`} mode={source.mode}>
-        <p>
+        <p className="extraction-lede">
           <Link href={`/approved-extractions/${recordId}/versions`}>
             Browse immutable version history
           </Link>
@@ -27,6 +27,7 @@ export default async function ApprovedPage({ params }: { params: Promise<{ recor
           path={`approved/${recordId}/corrections`}
           initialEtag={approved.etag}
           permitted={permissions.data.allowed_actions.includes("correct")}
+          readOnly={source.readOnly}
         />
       </ExtractionShell>
     );

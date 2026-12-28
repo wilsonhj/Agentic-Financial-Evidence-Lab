@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --color-bg: #eaf0f7;
   --color-surface: #f5f8fc;
   --color-border: #c5d1df;
@@ -32,8 +33,9 @@
   --color-on-accent: #f8fbff;
 }
 
-.desk-shell[data-fel-theme="oled"],
-body:has(.desk-shell[data-fel-theme="oled"]) {
+/* Site-wide appearance: <html data-fel-theme> is set before paint by layout.tsx. */
+html[data-fel-theme="oled"] {
+  color-scheme: dark;
   --color-bg: #000000;
   --color-surface: #0d1219;
   --color-border: #29384a;
@@ -53,8 +55,8 @@ body:has(.desk-shell[data-fel-theme="oled"]) {
   --color-on-accent: #081428;
 }
 @media (prefers-color-scheme: dark) {
-  .desk-shell[data-fel-theme="system"],
-  body:has(.desk-shell[data-fel-theme="system"]) {
+  html[data-fel-theme="system"] {
+    color-scheme: dark;
     --color-bg: #000000;
     --color-surface: #0d1219;
     --color-border: #29384a;
@@ -152,8 +154,9 @@ a {
 
 .site-header {
   display: flex;
-  align-items: baseline;
-  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
   padding: 0.75rem 1.25rem;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
@@ -161,6 +164,7 @@ a {
 
 .site-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.35rem;
   margin-left: auto;
   align-items: center;
@@ -177,6 +181,36 @@ a {
 }
 .site-nav a:hover {
   background: var(--color-info-bg);
+}
+.site-nav a[aria-current="page"] {
+  background: var(--color-info-bg);
+  color: var(--color-text);
+  box-shadow: inset 0 -3px 0 var(--color-accent);
+}
+/* Stays in view, because a citation link scrolls past the page header. Every
+   scroll target, focus target and sticky panel must start below it. */
+html:has(.demo-notice) {
+  --demo-notice-height: 2.25rem;
+  scroll-padding-top: var(--demo-notice-height);
+}
+.demo-notice {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  min-height: var(--demo-notice-height);
+  padding: 0.35rem 1.25rem;
+  border-bottom: 1px solid var(--color-info-border);
+  background: var(--color-info-bg);
+  color: var(--color-text);
+  font-size: 0.86rem;
+}
+.theme-switcher {
+  position: relative;
+}
+.theme-switcher .theme-popover {
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
 }
 
 /* Update Desk — iPadOS-inspired split workspace */
@@ -195,29 +229,11 @@ a {
   display: flex;
   flex-direction: column;
 }
-.desk-brand {
-  font-weight: 730;
-  letter-spacing: -0.02em;
-  padding: 4px 12px 26px;
-  font-size: 1.04rem;
-  display: grid;
-  grid-template-columns: 12px 1fr;
-  gap: 8px;
-  align-items: center;
-}
-.desk-brand small,
 .desk-user small {
   grid-column: 2;
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--color-muted);
-}
-.brand-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-accent), transparent 82%);
 }
 .desk-sidebar nav {
   display: grid;
@@ -557,7 +573,7 @@ a {
   padding: 17px;
   align-self: start;
   position: sticky;
-  top: 16px;
+  top: calc(16px + var(--demo-notice-height, 0px));
 }
 .inspector h3 {
   margin: 0;
@@ -742,9 +758,6 @@ a {
 .site-header {
   background: var(--color-surface);
 }
-body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
-  border-color: var(--color-border);
-}
 @media (prefers-reduced-transparency: reduce) {
   .desk-sidebar,
   .desk-toolbar {
@@ -754,30 +767,22 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
 }
 @media (max-width: 850px) {
   .desk-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .desk-sidebar {
     padding: 10px 12px;
-    position: sticky;
-    top: 0;
-    z-index: 4;
     flex-direction: row;
     align-items: center;
     gap: 12px;
     border-right: 0;
     border-bottom: 1px solid var(--color-border);
   }
-  .desk-brand {
-    padding: 0;
-    white-space: nowrap;
-  }
-  .desk-brand small,
   .desk-user {
     display: none;
   }
   .desk-sidebar nav {
     display: flex;
-    overflow: auto;
+    flex-wrap: wrap;
   }
   .desk-sidebar nav button {
     min-width: max-content;
@@ -787,7 +792,7 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
     padding: 10px;
   }
   .desk-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .inspector {
     position: static;
@@ -795,20 +800,25 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
   .desk-search input {
     width: 20vw;
   }
-  .site-header {
-    flex-wrap: wrap;
-  }
-  .site-nav {
-    margin-left: 0;
-  }
 }
 @media (max-width: 580px) {
+  .site-header {
+    padding: 0.6rem 1rem;
+  }
   .site-header .tagline {
     display: none;
   }
+  .site-header h1 {
+    flex: 1 0 100%;
+  }
   .site-nav {
-    width: 100%;
-    overflow: auto;
+    flex: 1 1 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-left: 0;
+  }
+  .site-nav a {
+    padding: 0.45rem 0.55rem;
   }
   .desk-toolbar {
     padding: 10px;
@@ -824,7 +834,7 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
   .metric-row,
   .research-layout,
   .review-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .event-row i {
     display: none;
@@ -834,9 +844,6 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
   }
   .desk-sidebar nav button {
     padding: 0 9px;
-  }
-  .desk-brand {
-    font-size: 0.9rem;
   }
 }
 
@@ -908,7 +915,7 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
 
 @media (max-width: 64rem) {
   .reader-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -961,7 +968,7 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
 
 .outline-nav {
   position: sticky;
-  top: 1rem;
+  top: calc(1rem + var(--demo-notice-height, 0px));
   border: 1px solid var(--color-border);
   border-radius: 0.4rem;
   background: var(--color-surface);
@@ -1036,39 +1043,54 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
   max-width: 46rem;
 }
 
-/* Source-span highlight: color + underline + citation glyph, never color alone. */
+/* Source-span highlight: color + underline + citation glyph, never color alone.
+   The highlight lives on the inline .span-text (a <button> is always an
+   atomic inline-block, so it cannot wrap with the sentence); .span-mark is
+   the real citation <button>, rendered as the trailing glyph. */
+.span-text {
+  cursor: pointer;
+  padding: 0 0.05em;
+  background: var(--color-highlight-bg);
+  text-decoration: underline dotted var(--color-highlight-border) 2px;
+  text-underline-offset: 0.2em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.span-cite[data-pressed="true"] .span-text {
+  background: var(--color-highlight-active);
+  text-decoration-style: solid;
+  box-shadow: 0 0 0 1px var(--color-highlight-border);
+}
+
 .span-mark {
   display: inline;
   font: inherit;
   color: inherit;
-  padding: 0 0.05em;
+  line-height: inherit;
+  padding: 0 0.1em;
   margin: 0;
   border: none;
   cursor: pointer;
   background: var(--color-highlight-bg);
-  text-decoration: underline dotted var(--color-highlight-border) 2px;
-  text-underline-offset: 0.2em;
 }
 
 .span-mark[aria-pressed="true"] {
   background: var(--color-highlight-active);
-  text-decoration-style: solid;
-  box-shadow: 0 0 0 1px var(--color-highlight-border);
 }
 
 .span-mark .span-glyph {
   color: var(--color-highlight-border);
   font-size: 0.75em;
   vertical-align: super;
-  margin-left: 0.1em;
 }
 
 .evidence-panel {
   position: sticky;
-  top: 1rem;
+  top: calc(1rem + var(--demo-notice-height, 0px));
   display: grid;
   gap: 1rem;
-  max-height: calc(100vh - 2rem);
+  max-height: calc(100vh - 2rem - var(--demo-notice-height, 0px));
   overflow-y: auto;
 }
 
@@ -1117,6 +1139,13 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
 .fact-card dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
+  /* XBRL concept names (us-gaap:RevenueFrom...) carry no break opportunity.
+     Without this, one such token sets the panel's min-content width, and
+     because .evidence-panel declares overflow-y: auto, CSS promotes the
+     horizontal axis to auto as well — turning the sticky panel into an
+     unintended horizontal scroller that slices every heading and quote.
+     Same guard as .obs-meta dd. */
+  word-break: break-word;
 }
 
 .fact-source {
@@ -1284,13 +1313,12 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
 
 .obs-lane-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 36rem), 1fr));
   gap: 1rem;
 }
 
 .obs-lane {
   min-width: 0;
-  overflow-x: auto;
 }
 
 .obs-lane h3 {
@@ -1349,6 +1377,7 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
   border-radius: 4px;
   font: inherit;
   color: inherit;
+  background: var(--color-surface);
 }
 
 .obs-controls fieldset {
@@ -1386,6 +1415,10 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
   font: inherit;
   color: inherit;
   padding: 0.25rem;
+  min-height: 24px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+  background: var(--color-surface);
 }
 
 /* WCAG 2.2 SC 2.5.8: the plain, unclassed submit button previously relied on
@@ -1424,6 +1457,244 @@ body:has(.desk-shell[data-fel-theme="oled"]) .site-header {
 }
 
 .obs-replay {
-  max-height: 320px;
-  overflow-y: auto;
+  margin: 0.5rem 0 0;
+}
+
+/* 3D Epistemic Lineage Explorer & Scenario Waterfall (Update Desk) */
+.viz3d-card,
+.waterfall-card {
+  margin-top: 18px;
+  padding: 20px;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  background: var(--color-surface);
+  display: grid;
+  gap: 14px;
+}
+
+.viz3d-header,
+.waterfall-header,
+.obs-flow-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.viz3d-header h3,
+.waterfall-header h3 {
+  margin: 2px 0 0;
+  font-size: 1.08rem;
+}
+
+.viz3d-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.viz3d-controls button,
+.viz3d-pill {
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+  padding: 6px 11px;
+  min-height: 32px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.viz3d-controls button[aria-pressed="true"],
+.viz3d-pill[aria-pressed="true"] {
+  background: var(--color-info-bg);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.viz3d-hud-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  font-size: 0.8rem;
+}
+
+.viz3d-canvas-wrap {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  background: #080e1a;
+}
+
+.viz3d-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: grab;
+}
+
+.viz3d-canvas:active {
+  cursor: grabbing;
+}
+
+.viz3d-scrubber {
+  display: grid;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+.viz3d-scrubber label {
+  display: grid;
+  gap: 2px;
+  font-size: 0.82rem;
+}
+
+.viz3d-scrubber small {
+  color: var(--color-muted);
+  font-size: 0.75rem;
+}
+
+.viz3d-scrubber input[type="range"] {
+  width: 100%;
+  accent-color: var(--color-accent);
+  min-height: 24px;
+}
+
+.viz3d-node-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.viz3d-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.viz3d-inspector {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+.viz3d-inspector small {
+  color: var(--color-muted);
+  text-transform: uppercase;
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+}
+
+.viz3d-inspector h4 {
+  margin: 3px 0 4px;
+  font-size: 0.96rem;
+}
+
+.viz3d-inspector p {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.8rem;
+}
+
+.viz3d-meta {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+
+.viz3d-meta div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.viz3d-meta dt {
+  color: var(--color-muted);
+}
+
+.viz3d-meta dd {
+  margin: 0;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.waterfall-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-info-bg);
+  border: 1px solid var(--color-info-border);
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+
+.waterfall-svg,
+.obs-flow-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Search Observatory RRF Flow Visualizer */
+.obs-flow-card {
+  display: grid;
+  gap: 12px;
+}
+
+.obs-flow-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.obs-flow-meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border);
+}
+
+.obs-meter-box {
+  display: grid;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+
+.obs-meter-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.obs-meter-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-strong);
+  overflow: hidden;
+}
+
+.obs-meter-fill {
+  height: 100%;
+  background: var(--color-accent);
 }

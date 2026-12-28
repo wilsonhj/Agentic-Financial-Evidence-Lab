@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
 from types import MappingProxyType
+from typing import NoReturn
 
 from fel_workers.ingestion.errors import ParseError, ReasonCode
 
@@ -53,7 +54,19 @@ __all__ = [
     "text_hash",
 ]
 
-PARSER_VERSION = "fel-parser/1.0.0"
+_UNIT_TOP = "top"
+_UNIT_DIVIDE = "divide"
+_UNIT_NUMERATOR = "numerator"
+_UNIT_DENOMINATOR = "denominator"
+
+
+def _empty_unit_measures() -> dict[str, list[str]]:
+    return {_UNIT_TOP: [], _UNIT_NUMERATOR: [], _UNIT_DENOMINATOR: []}
+
+
+PARSER_VERSION = "fel-parser/1.2.0"
+# ADR-0021 §3.3: target reader bound, not an ingestion truncation threshold.
+_READER_SPAN_LIMIT = 10_000
 
 ID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion")
 
@@ -148,6 +161,16 @@ class ParsedDocument:
     diagnostics: tuple[str, ...] = ()
     """Per-fact non-fatal diagnostics (e.g. skipped nil/empty facts)."""
 
+    @property
+    def reader_warning(self) -> str | None:
+        """Check the target span count before publishing a new parsed version."""
+        if len(self.spans) > _READER_SPAN_LIMIT:
+            return (
+                f"READER_TOO_LARGE: {len(self.spans)} spans exceed the "
+                f"{_READER_SPAN_LIMIT} target limit"
+            )
+        return None
+
 
 @dataclass
 class _MutableSection:
@@ -175,6 +198,8 @@ class _TableState:
     caption: str | None = None
     headers: list[str] = field(default_factory=list)
     rows: list[list[str]] = field(default_factory=list)
+    row_ranges: list[tuple[int, int]] = field(default_factory=list)
+    row_start: int = 0
     current_row: list[str] | None = None
     current_row_is_header: bool = True
     cell_parts: list[str] | None = None
@@ -220,8 +245,17 @@ class _FilingHTMLParser(HTMLParser):
         self._context_period: dict[str, date] = {}
         self._context_dims: dict[str, str] = {}
         self._unit_id: str | None = None
+        # Measures of the unit being parsed, by position: top-level (a plain
+        # or multiply unit), or the numerator / denominator of an
+        # ``xbrli:divide``. ``_unit_side`` is the side currently open.
+        self._unit_measures: dict[str, list[str]] = _empty_unit_measures()
+        self._unit_side: str = _UNIT_TOP
+        self._unit_divide_seen = False
+        self._unit_sides_seen: set[str] = set()
+        self._in_unit = False
         self._capture_kind: str | None = None
         self._capture_parts: list[str] = []
+        self._capture_elements = 0
         self._capture_dimension: str | None = None
 
     # -- canonical text helpers ------------------------------------------------
@@ -275,6 +309,7 @@ class _FilingHTMLParser(HTMLParser):
         elif self._table_stack and tag == "tr":
             table = self._table_stack[-1]
             table.current_row = []
+            table.row_start = self._pos
             table.current_row_is_header = True
         elif self._table_stack and tag in ("td", "th"):
             table = self._table_stack[-1]
@@ -330,6 +365,7 @@ class _FilingHTMLParser(HTMLParser):
                     table.headers = row
                 else:
                     table.rows.append(row)
+                    table.row_ranges.append((table.row_start, self._pos))
             table.current_row = None
         elif self._table_stack and tag == "table":
             # Pop the innermost table; the outer table (if any) resumes with
@@ -390,6 +426,16 @@ class _FilingHTMLParser(HTMLParser):
     # -- iXBRL header (contexts and units) ------------------------------------------
 
     def _start_header_tag(self, tag: str, attr_map: dict[str, str | None]) -> None:
+        if self._capture_kind == "dimension-member":
+            # A typed member is one element holding text. Flattening several
+            # would let different members share a value.
+            self._capture_elements += 1
+            if self._capture_elements > 1:
+                raise ParseError(
+                    ReasonCode.UNKNOWN_CONTEXT,
+                    f"context '{self._context_id}' has a dimension member with nested or "
+                    f"repeated elements ({tag}); only a single text value is supported",
+                )
         if tag == "xbrli:context":
             self._context_id = attr_map.get("id")
             self._context_period = {}
@@ -397,12 +443,38 @@ class _FilingHTMLParser(HTMLParser):
         elif tag in ("xbrli:instant", "xbrli:startdate", "xbrli:enddate"):
             self._capture_kind = tag.removeprefix("xbrli:")
             self._capture_parts = []
-        elif tag == "xbrldi:explicitmember":
+        elif tag in ("xbrldi:explicitmember", "xbrldi:typedmember"):
             self._capture_kind = "dimension-member"
             self._capture_parts = []
+            self._capture_elements = 0
             self._capture_dimension = attr_map.get("dimension")
         elif tag == "xbrli:unit":
             self._unit_id = attr_map.get("id")
+            self._in_unit = True
+            self._unit_measures = _empty_unit_measures()
+            self._unit_side = _UNIT_TOP
+            self._unit_divide_seen = False
+            self._unit_sides_seen.clear()
+        elif tag in ("xbrli:divide", "xbrli:unitnumerator", "xbrli:unitdenominator") and (
+            not self._in_unit
+        ):
+            # Same class as a misplaced numerator inside a unit: reject with the
+            # typed error so the job is quarantined, not crashed.
+            raise ParseError(
+                ReasonCode.UNKNOWN_UNIT,
+                f"{tag} appears outside an xbrli:unit; the ix:header resources are malformed",
+            )
+        elif tag == "xbrli:divide":
+            if self._unit_divide_seen:
+                self._malformed_unit("has more than one xbrli:divide")
+            self._unit_divide_seen = True
+            self._unit_side = _UNIT_DIVIDE
+        elif tag in ("xbrli:unitnumerator", "xbrli:unitdenominator"):
+            side = _UNIT_NUMERATOR if tag == "xbrli:unitnumerator" else _UNIT_DENOMINATOR
+            if self._unit_side != _UNIT_DIVIDE or side in self._unit_sides_seen:
+                self._malformed_unit(f"has a misplaced or repeated {tag}")
+            self._unit_sides_seen.add(side)
+            self._unit_side = side
         elif tag == "xbrli:measure":
             self._capture_kind = "measure"
             self._capture_parts = []
@@ -420,15 +492,24 @@ class _FilingHTMLParser(HTMLParser):
                     f"value {captured!r}; expected an ISO date",
                 ) from exc
             self._capture_kind = None
-        elif tag == "xbrldi:explicitmember":
-            if self._capture_dimension and captured:
+        elif tag in ("xbrldi:explicitmember", "xbrldi:typedmember"):
+            # A typed member holds its value in a child element. Keep its axis
+            # even when that is empty: without it the fact would pass for a
+            # company total (issue #477).
+            if self._capture_dimension and (captured or tag == "xbrldi:typedmember"):
                 self._context_dims[self._capture_dimension] = captured
             self._capture_kind = None
             self._capture_dimension = None
         elif tag == "xbrli:measure":
+            if self._unit_side == _UNIT_DIVIDE:
+                self._malformed_unit("has an xbrli:measure directly inside xbrli:divide")
             if self._unit_id and captured:
-                self.units[self._unit_id] = captured
+                self._unit_measures[self._unit_side].append(captured)
             self._capture_kind = None
+        elif tag in ("xbrli:unitnumerator", "xbrli:unitdenominator"):
+            self._unit_side = _UNIT_DIVIDE
+        elif tag == "xbrli:divide":
+            self._unit_side = _UNIT_TOP
         elif tag == "xbrli:context":
             if self._context_id:
                 self.contexts[self._context_id] = XbrlContext(
@@ -440,7 +521,38 @@ class _FilingHTMLParser(HTMLParser):
                 )
             self._context_id = None
         elif tag == "xbrli:unit":
+            if self._unit_id:
+                composed = self._compose_unit()
+                if composed:
+                    self.units[self._unit_id] = composed
             self._unit_id = None
+            self._in_unit = False
+
+    def _malformed_unit(self, problem: str) -> NoReturn:
+        raise ParseError(
+            ReasonCode.UNKNOWN_UNIT,
+            f"unit '{self._unit_id}' {problem}; the ix:header resources are malformed",
+        )
+
+    def _compose_unit(self) -> str:
+        """Compose the unit's measures into one deterministic string.
+
+        A plain unit stays its single measure. Several measures on one side
+        multiply: they are sorted (multiplication commutes) and joined with
+        ``*``. An ``xbrli:divide`` renders ``numerator/denominator``. A divide
+        missing a side, or mixed with top-level measures, is rejected rather
+        than silently keeping one measure (issue #411).
+        """
+        top = self._unit_measures[_UNIT_TOP]
+        numerator = self._unit_measures[_UNIT_NUMERATOR]
+        denominator = self._unit_measures[_UNIT_DENOMINATOR]
+        if not self._unit_divide_seen:
+            return "*".join(sorted(top))
+        if top:
+            self._malformed_unit("mixes top-level xbrli:measure with xbrli:divide")
+        if not numerator or not denominator:
+            self._malformed_unit("has an xbrli:divide without both a numerator and a denominator")
+        return "*".join(sorted(numerator)) + "/" + "*".join(sorted(denominator))
 
 
 def _trim_range(text: str, start: int, end: int) -> tuple[int, int]:
@@ -512,24 +624,61 @@ def parse_filing(
             )
         )
 
-    spans: list[SourceSpan] = []
-    for section_index, start, end in parser.paragraph_ranges:
-        start, end = _trim_range(text, start, end)
-        if end <= start:
-            continue
+    span_by_range: dict[tuple[int, int], SourceSpan] = {}
+
+    def add_span(
+        section_index: int, start: int, end: int, span_id: str | None = None
+    ) -> SourceSpan:
+        # The UUID identifies a range even when a heading closes between the
+        # inline fact and its enclosing paragraph. Reuse the span's section too.
+        key = (start, end)
+        if key in span_by_range:
+            return span_by_range[key]
         covered = text[start:end]
-        span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
-        spans.append(
-            SourceSpan(
-                id=span_id,
-                section_id=section_ids[section_index],
-                start_char=start,
-                end_char=end,
-                text_hash=text_hash(covered),
-                text=covered,
+        if span_id is None:
+            span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
+        span = SourceSpan(
+            id=span_id,
+            section_id=section_ids[section_index],
+            start_char=start,
+            end_char=end,
+            text_hash=text_hash(covered),
+            text=covered,
+        )
+        span_by_range[key] = span
+        return span
+
+    # Register rows first so a paragraph or fact with the same range shares
+    # the row's anchor. The version-scoped table UUID and original body index
+    # are available to retrieval without changing tables_meta.rows.
+    tables: list[ExtractedTable] = []
+    for table in sorted(parser.tables, key=lambda t: t.order):
+        table_id = uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}")
+        table_section = sections[table.section_index]
+        tables.append(
+            ExtractedTable(
+                id=str(table_id),
+                section_id=table_section.id,
+                order=table.order,
+                caption=table.caption,
+                headers=tuple(table.headers),
+                rows=tuple(tuple(row) for row in table.rows),
             )
         )
-    span_by_range = {(span.start_char, span.end_char): span.id for span in spans}
+        for index, (start, end) in enumerate(table.row_ranges):
+            start, end = _trim_range(text, start, end)
+            if not table_section.start_char <= start < end <= table_section.end_char:
+                continue
+            # Block tags introduce newlines. Nested tables contribute text
+            # to the rendering but not the outer cells: never cite that mix.
+            if text[start:end].split() != " ".join(table.rows[index]).split():
+                continue
+            add_span(table.section_index, start, end, str(uuid.uuid5(table_id, f"row|{index}")))
+
+    for section_index, start, end in parser.paragraph_ranges:
+        start, end = _trim_range(text, start, end)
+        if end > start:
+            add_span(section_index, start, end)
 
     facts: list[InlineFact] = []
     diagnostics: list[str] = []
@@ -580,20 +729,7 @@ def parse_filing(
                 ReasonCode.INVALID_SCALE,
                 f"inline fact '{concept}' has non-integer scale {scale_text!r}",
             ) from exc
-        if (start, end) not in span_by_range:
-            covered = text[start:end]
-            span_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|span|{start}|{end}"))
-            spans.append(
-                SourceSpan(
-                    id=span_id,
-                    section_id=section_ids[section_index],
-                    start_char=start,
-                    end_char=end,
-                    text_hash=text_hash(covered),
-                    text=covered,
-                )
-            )
-            span_by_range[(start, end)] = span_id
+        span = add_span(section_index, start, end)
         facts.append(
             InlineFact(
                 concept=concept,
@@ -604,25 +740,10 @@ def parse_filing(
                 sign=attrs.get("sign"),
                 format=attrs.get("format"),
                 raw_text=text[start:end],
-                span_id=span_by_range[(start, end)],
-                section_id=section_ids[section_index],
+                span_id=span.id,
+                section_id=span.section_id,
                 start_char=start,
                 end_char=end,
-            )
-        )
-
-    tables: list[ExtractedTable] = []
-    # Stable document order regardless of nesting (inner tables close first).
-    for table in sorted(parser.tables, key=lambda t: t.order):
-        table_id = str(uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}"))
-        tables.append(
-            ExtractedTable(
-                id=table_id,
-                section_id=section_ids[table.section_index],
-                order=table.order,
-                caption=table.caption,
-                headers=tuple(table.headers),
-                rows=tuple(tuple(row) for row in table.rows),
             )
         )
 
@@ -631,7 +752,7 @@ def parse_filing(
         parser_version=PARSER_VERSION,
         text=text,
         sections=tuple(sections),
-        spans=tuple(spans),
+        spans=tuple(span_by_range.values()),
         tables=tuple(tables),
         contexts=MappingProxyType(dict(parser.contexts)),
         units=MappingProxyType(dict(parser.units)),

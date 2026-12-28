@@ -16,7 +16,14 @@ on:
   pull_request:
     # `labeled`/`unlabeled` are required: without them, adding the missing
     # label does not re-run the check and the PR stays red.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    #
+    # `edited` is required too: changing a PR's base branch fires only
+    # `edited` and keeps the head SHA, so a result computed against the old
+    # base stays green. A PR stacked on a branch with an unlabelled AGENTS.md
+    # edit, then retargeted to main, would carry that edit in unchecked.
+    # GitHub also retargets on its own when the old base is deleted after it
+    # merges. Title and body edits re-run this ~4 s job too.
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
 
 permissions:
   contents: read
@@ -26,26 +33,64 @@ jobs:
     name: Shared-path changes carry contract-change
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # Need the base commit to diff against.
+          # Full history: the diff below starts at the merge-base, and finding
+          # it needs every commit back to where the PR left the base branch.
           fetch-depth: 0
+
+      - name: Test changed-path listing
+        run: |
+          bash .github/scripts/list-changed-paths.test.sh
+          bash .github/scripts/contract-change-label.test.sh
 
       - name: Check the label against the changed paths
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'contract-change') }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
+
+          # A labeled event's pull_request.labels list can omit the label that
+          # triggered the run. A unlabeled event's list can still include it.
+          HAS_LABEL=$(bash .github/scripts/contract-change-label.sh "$EVENT_ACTION" "$EVENT_LABEL" "$PR_LABELS")
 
           # Kept in sync with AGENTS.md "Shared paths" by hand. A path is shared
           # if it matches any of these prefixes or is one of the named files.
           shared_prefix='^(\.github/|\.specify/|specs/|packages/contracts/|db/migrations/|docs/decisions/)'
           shared_exact='^(docs/handoff/workstreams\.yaml|docs/handoff/STATUS\.md|AGENTS\.md|package\.json|package-lock\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|pyproject\.toml|Makefile)$'
 
-          git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null || true
-          changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          # Diff from the merge-base, not from base.sha. base.sha is the base
+          # branch's tip when the event fired, so once main moves past the
+          # point where the PR left it, a two-dot diff reports main's own new
+          # commits as this PR's changes (#352 failed this way on #348's files).
+          #
+          # A merge-base needs real history on both sides. A shallow clone, or
+          # a `--depth` fetch that grafts away the base commit's parents, can
+          # leave none, so refuse to run shallow and never fetch with --depth.
+          #
+          # Assign first: `set -e` does not see a command substitution inside
+          # `[ ]`, so a failing rev-parse would compare "" and carry on.
+          shallow=$(git rev-parse --is-shallow-repository)
+          if [ "$shallow" = "true" ]; then
+            echo "FAIL: the checkout is shallow, so the merge-base cannot be" >&2
+            echo "trusted. Keep fetch-depth: 0 on actions/checkout." >&2
+            exit 1
+          fi
+          # fetch-depth: 0 misses base.sha if its branch was force-pushed or deleted.
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$BASE_SHA"
+          fi
+          if ! merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA"); then
+            echo "FAIL: no merge-base between base $BASE_SHA and head $HEAD_SHA," >&2
+            echo "so this PR's own changes cannot be isolated. Refusing to" >&2
+            echo "report success." >&2
+            exit 1
+          fi
+          changed=$(bash .github/scripts/list-changed-paths.sh "$merge_base" "$HEAD_SHA")
 
           if [ -z "$changed" ]; then
             echo "No changed files; nothing to check."

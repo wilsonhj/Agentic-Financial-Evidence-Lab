@@ -1,5 +1,19 @@
 # Measured quality gates
 
+<details>
+<summary>Relevant source files</summary>
+
+- [pyproject.toml](../../pyproject.toml) — Python coverage source and `fail_under` floor
+- [vitest.config.ts](../../vitest.config.ts) — JavaScript coverage thresholds
+- [.github/workflows/ci.yml](../../.github/workflows/ci.yml) — required CI jobs
+- [.github/required-checks.md](../../.github/required-checks.md) — required-checks manifest
+- [apps/api/app/observability.py](../../apps/api/app/observability.py) — API Sentry initialization
+- [workers/src/fel_workers/\_\_main\_\_.py](../../workers/src/fel_workers/__main__.py) — worker Sentry initialization (`init_sentry`)
+
+</details>
+
+Source references verified against commit `f4b1197`.
+
 Issue #203 adds regression floors to the existing required Python and JavaScript
 jobs. These are measured coverage baselines, not proof of financial accuracy or
 live release acceptance. Source inclusion is explicit so unimported production
@@ -31,8 +45,8 @@ JavaScript measured all 50 test files with production source inclusion.
 Run the same gates locally from the repository root:
 
 ```sh
-TEST_DATABASE_URL=... FEL_REQUIRE_DB=1 python -m pytest --cov --cov-report=term-missing --cov-report=json:coverage/python.json
-pnpm run test --coverage
+TEST_DATABASE_URL=... FEL_REQUIRE_DB=1 .venv/bin/pytest --cov --cov-report=term-missing --cov-report=json:coverage/python.json
+corepack pnpm run test --coverage
 ```
 
 Use an isolated migrated test database, never a deployed database. Python reads
@@ -76,3 +90,9 @@ manifest alone does not protect a branch. Apply and read back the GitHub setting
 once the implementation passes review and CI; never claim configured protection
 from this document alone. Existing CODEOWNERS remains unchanged pending an
 identified additional reviewer with repository access.
+
+## Related pages
+
+- [Testing guide](testing.md)
+- [Local development](local.md)
+- [Architecture overview](../architecture/overview.md)

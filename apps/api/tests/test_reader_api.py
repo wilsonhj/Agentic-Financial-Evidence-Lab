@@ -543,3 +543,67 @@ def test_latest_version_total_order_uses_c_collation_tiebreakers(
     assert response.status_code == 200, response.text
     assert response.json()["document"]["document_version_id"] == selected
     assert response.json()["document"]["document_version_id"] != lower
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["latest", "pinned"])
+@pytest.mark.parametrize("basis", ["acceptance", "next_session_open", "unknown"])
+def test_reader_visibility_uses_actual_publication(
+    client: TestClient,
+    org_fixture: tuple[str, str],
+    db_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pinned: bool,
+    basis: str,
+) -> None:
+    """The same filing must appear at the same instant on all four read paths."""
+    monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
+    ids = _seed_reader(db_url, tmp_path)
+    filed = datetime(2026, 5, 6, tzinfo=UTC)
+    public = filed + timedelta(hours=21)
+    accepted = public
+    if basis == "next_session_open":
+        accepted = filed - timedelta(hours=2)
+        public = filed + timedelta(hours=10)
+    elif basis == "unknown":
+        public = filed
+
+    scope: dict[str, str] = {}
+    with psycopg.connect(db_url) as db:
+        db.execute(
+            "UPDATE documents SET published_at = %s WHERE id = %s", (filed, ids["sibling_id"])
+        )
+        if basis != "unknown":
+            db.execute(
+                "UPDATE documents SET accepted_at = %s, public_at = %s, "
+                "public_at_basis = %s, timestamp_precision = 'second' WHERE id = %s",
+                (accepted, public, basis, ids["sibling_id"]),
+            )
+        if pinned:
+            pin = str(uuid.uuid4())
+            db.execute(
+                "INSERT INTO corpus_versions (id, label, status) VALUES (%s, %s, 'superseded')",
+                (pin, f"reader-cutoff-{pin}"),
+            )
+            db.execute(
+                "INSERT INTO corpus_version_documents (corpus_version_id, document_version_id) "
+                "VALUES (%s, %s), (%s, %s)",
+                (pin, ids["selected_version"], pin, ids["sibling_version"]),
+            )
+            scope["corpus_version_id"] = pin
+
+    def read(path: str, **params: str) -> Any:
+        return client.get(f"/v1/{path}", headers=_headers(org_fixture), params={**scope, **params})
+
+    for seconds in (-1, 0, 1):
+        scope["as_of"] = (public + timedelta(seconds=seconds)).isoformat()
+        visible = seconds >= 0
+        listing = read(f"entities/{ids['entity_id']}/documents")
+        version = read("document-versions/resolve", document_version_id=str(ids["sibling_version"]))
+        target = read(f"documents/{ids['sibling_id']}/reader")
+        parent = read(f"documents/{ids['target_id']}/reader", include_siblings="true")
+        assert listing.status_code == version.status_code == parent.status_code == 200
+        assert target.status_code == (200 if visible else 404)
+        assert (ids["sibling_id"] in [doc["id"] for doc in listing.json()]) == visible
+        assert bool(version.json()) == visible
+        assert bool(parent.json()["siblings"]) == visible
