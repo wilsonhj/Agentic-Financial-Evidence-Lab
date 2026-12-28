@@ -1,0 +1,153 @@
+"""Offline extraction-confidence evaluation harness proofs."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
+
+import psycopg
+import pytest
+from psycopg import sql
+
+from harness.extraction_confidence_eval import (
+    EVAL_CREDENTIAL_NAME,
+    CaseValidationError,
+    mock_case,
+    prompt_bundle_hash,
+    run_case,
+    schema,
+    score_definition_hash,
+    validate_case_manifest,
+    validate_case_series,
+)
+from migrate import main as migrate
+
+
+def test_case_manifest_schema_is_committed_and_mock_case_validates() -> None:
+    committed = json.loads(
+        Path("evals/datasets/extraction-confidence/case-manifest.schema.json").read_text()
+    )
+    assert committed == schema()
+    case = mock_case()
+    assert validate_case_manifest(case) is case
+    assert case["prompt"]["template_hash"] == prompt_bundle_hash()
+    assert case["score_definition"]["score_definition_hash"] == score_definition_hash()
+
+
+@pytest.mark.parametrize(
+    "remove",
+    [
+        "max_calls",
+        "max_input_tokens",
+        "max_output_tokens",
+        "max_cost_usd",
+        "max_wall_seconds",
+    ],
+)
+def test_every_budget_field_is_required(remove: str) -> None:
+    case = mock_case()
+    del case["budget"][remove]
+    with pytest.raises(CaseValidationError, match="budget"):
+        validate_case_manifest(case)
+
+
+def test_source_prompt_model_and_score_hashes_are_enforced() -> None:
+    case = mock_case()
+    case["source"]["source_hash"] = "sha256:" + "0" * 64
+    with pytest.raises(CaseValidationError, match="source.source_hash"):
+        validate_case_manifest(case)
+
+    case = mock_case()
+    case["prompt"]["template_hash"] = "sha256:" + "0" * 64
+    with pytest.raises(CaseValidationError, match="prompt.template_hash"):
+        validate_case_manifest(case)
+
+    case = mock_case()
+    case["model"]["model"] = "other-model"
+    with pytest.raises(CaseValidationError, match="model.model_hash"):
+        validate_case_manifest(case)
+
+    case = mock_case()
+    case["score_definition"]["score_definition_hash"] = "sha256:" + "0" * 64
+    with pytest.raises(CaseValidationError, match="score_definition"):
+        validate_case_manifest(case)
+
+
+def test_series_rejects_issuer_overlap_across_declared_splits() -> None:
+    train = mock_case()
+    train["case_id"] = "train-case"
+    train["split"]["name"] = "train"
+    evaluation = mock_case()
+    with pytest.raises(CaseValidationError, match="issuer overlap"):
+        validate_case_series([train, evaluation])
+
+
+def test_time_overlap_is_rejected() -> None:
+    case = mock_case()
+    case["split"]["calibration_start_date"] = "2026-03-31"
+    with pytest.raises(CaseValidationError, match="overlap"):
+        validate_case_manifest(case)
+
+
+def test_live_lane_names_only_the_missing_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = mock_case()
+    case["model"]["provider"] = "openai"
+    case["model"]["model"] = "gpt-4.1-2025-04-14"
+    # Repin the identity after changing the model; prices remain explicit.
+    from harness.extraction_confidence_eval import model_identity_hash
+
+    case["model"]["model_hash"] = model_identity_hash(case["model"])
+    validate_case_manifest(case)
+    monkeypatch.delenv(EVAL_CREDENTIAL_NAME, raising=False)
+    with pytest.raises(RuntimeError, match=EVAL_CREDENTIAL_NAME):
+        run_case("postgresql://unused.invalid/fel", case)
+
+
+@pytest.fixture()
+def confidence_database(monkeypatch: pytest.MonkeyPatch) -> str:
+    base = os.environ.get("TEST_DATABASE_URL")
+    if not base:
+        if os.environ.get("FEL_REQUIRE_DB") == "1":
+            pytest.fail("FEL_REQUIRE_DB=1 requires TEST_DATABASE_URL for confidence eval")
+        pytest.skip("TEST_DATABASE_URL not configured")
+    name = "fel_confidence_eval_" + uuid4().hex
+    parsed = urlsplit(base)
+    url = urlunsplit(parsed._replace(path="/" + name))
+    with psycopg.connect(base, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        assert migrate(["--database-url", url]) == 0
+        monkeypatch.delenv("PGHOSTADDR", raising=False)
+        monkeypatch.delenv("PGSERVICE", raising=False)
+        yield url
+    finally:
+        with psycopg.connect(base, autocommit=True) as conn:
+            conn.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def test_mock_case_runs_end_to_end_in_disposable_database(confidence_database: str) -> None:
+    case = copy.deepcopy(mock_case())
+    result = run_case(confidence_database, case)
+    assert result["case_id"] == case["case_id"]
+    assert result["budget"] == case["budget"]
+    assert result["source_hash"] == case["source"]["source_hash"]
+    assert result["prompt_hash"] == case["prompt"]["template_hash"]
+    assert result["model_hash"] == case["model"]["model_hash"]
+    assert result["score_definition_hash"] == case["score_definition"]["score_definition_hash"]
+    assert len(result["proposals"]) == 1
+    proposal = result["proposals"][0]
+    assert proposal["kind"] == "kpi"
+    assert proposal["state"] == "needs_review"
+    assert proposal["record_confidence"] == "0.800"
+    assert set(proposal["field_confidences"]) == {
+        "identity_scope",
+        "content_value",
+        "period",
+        "evidence_support",
+    }
+    assert proposal["validation_summary"]["confidence"]["artifact"]["version"] == "mock-eval-v1"
+    assert proposal["validation_summary"]["blockers"] == []

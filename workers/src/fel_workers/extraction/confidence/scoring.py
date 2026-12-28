@@ -91,7 +91,7 @@ def score_draft(
         comparability_key=draft.comparability_key,
         as_of=as_of,
     )
-    raw_summary = {
+    raw_summary: dict[str, Any] = {
         field_score.field: {
             "raw_score": field_score.raw_score_text,
             "passed": field_score.passed_count,
@@ -134,12 +134,16 @@ def score_draft(
             artifact=artifact,
         )
 
-    quantized_fields = {field: _three_places(value) for field, value in sorted(calibrated.items())}
+    quantized_fields: dict[str, Decimal] = {
+        str(field): _three_places(value) for field, value in sorted(calibrated.items())
+    }
     record = min(quantized_fields.values()) if quantized_fields else Decimal("0.000")
     citation_failed = _citation_integrity_failed(draft)
     if citation_failed:
         record = Decimal("0.000")
-    field_confidences = {field: format(value, "f") for field, value in quantized_fields.items()}
+    field_confidences: dict[str, str] = {
+        field: format(value, "f") for field, value in quantized_fields.items()
+    }
     status = "scored_zero_citation_integrity" if citation_failed else "scored"
     summary = {
         "score_definition": "validation-features-v1",
@@ -175,7 +179,10 @@ def _three_places(value: Decimal) -> Decimal:
 
 
 def _zero_fields() -> dict[str, str]:
-    return {field: "0.000" for field in LOGICAL_FIELDS}
+    zero: dict[str, str] = {}
+    for field in LOGICAL_FIELDS:
+        zero[str(field)] = "0.000"
+    return zero
 
 
 def _fail_closed(

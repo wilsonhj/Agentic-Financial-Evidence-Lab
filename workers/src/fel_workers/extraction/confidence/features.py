@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from fel_ontology.models import MetricDef, OntologyDocument
@@ -222,9 +222,9 @@ def _identity_checks(
     dims = payload.get("dimensions")
     quals = payload.get("qualifiers")
     required_applicable = metric is not None and bool(metric.required_qualifiers)
+    required_names = metric.required_qualifiers if metric is not None else ()
     required_present = required_applicable and all(
-        isinstance(quals, dict) and quals.get(name) not in (None, "")
-        for name in metric.required_qualifiers
+        isinstance(quals, dict) and quals.get(name) not in (None, "") for name in required_names
     )
     entity_ok = (
         _uuid_ok(payload.get("entity_id"))
@@ -367,8 +367,9 @@ def _period_checks(
     blockers: list[str],
     as_of: datetime | None,
 ) -> tuple[FeatureCheck, ...]:
-    period = payload.get("period")
-    period_obj = isinstance(period, dict)
+    period_value = payload.get("period")
+    period_obj = isinstance(period_value, dict)
+    period = cast(dict[str, Any], period_value) if period_obj else {}
     ptype = period.get("type") if period_obj else None
     type_ok = ptype in _PERIOD_TYPES
     ontology_applicable = (
@@ -512,11 +513,11 @@ def _shape_value_present(payload: dict[str, Any], numeric_keys: tuple[str, ...])
             isinstance(payload.get(key), str) and bool(payload.get(key)) for key in numeric_keys
         )
     if kind == "guidance" and payload.get("shape") == "qualitative":
-        return isinstance(payload.get("text"), str) and bool(payload.get("text").strip())
+        text = payload.get("text")
+        return isinstance(text, str) and bool(text.strip())
     if kind == "revenue_driver":
-        return isinstance(payload.get("description"), str) and bool(
-            payload.get("description").strip()
-        )
+        description = payload.get("description")
+        return isinstance(description, str) and bool(description.strip())
     return False
 
 
