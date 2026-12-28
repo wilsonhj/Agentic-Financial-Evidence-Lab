@@ -16,10 +16,34 @@ from fel_providers._openai_http import (
 )
 from fel_providers.interfaces import EmbeddingUsageEvent
 
-# Compatibility name for the provider-neutral event type introduced with the
-# registry contract. Keyword construction is stable; positional construction
-# follows EmbeddingUsageEvent's provider-first field order.
-EmbeddingUsage = EmbeddingUsageEvent
+
+class EmbeddingUsage(EmbeddingUsageEvent):
+    """Compatibility constructor for the pre-registry positional usage shape.
+
+    New code should use keyword construction. The positional order remains the
+    original ``model, input_tokens, total_tokens, estimated_cost_usd,
+    status_code[, provider]`` order so PR #529 callers do not silently misbind
+    token counts into provider/model fields.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        input_tokens: int | None,
+        total_tokens: int | None,
+        estimated_cost_usd: Decimal | None,
+        status_code: int | None,
+        provider: str = "openai",
+    ) -> None:
+        super().__init__(
+            provider=provider,
+            model=model,
+            input_tokens=input_tokens,
+            total_tokens=total_tokens,
+            estimated_cost_usd=estimated_cost_usd,
+            status_code=status_code,
+        )
+
 
 if TYPE_CHECKING:
     import httpx
@@ -94,7 +118,7 @@ class OpenAIEmbeddingProvider:
         api_key: str,
         model: str,
         price_per_million_tokens: Decimal,
-        usage_sink: Callable[[EmbeddingUsage], None],
+        usage_sink: Callable[[EmbeddingUsageEvent], None],
         transport: httpx.BaseTransport | None = None,
         timeout_seconds: float = 10.0,
         max_response_bytes: int = 2_000_000,

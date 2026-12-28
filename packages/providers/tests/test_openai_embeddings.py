@@ -6,7 +6,16 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from fel_providers.openai_embeddings import OpenAIEmbeddingProvider
+from fel_providers.openai_embeddings import EmbeddingUsage, OpenAIEmbeddingProvider
+
+
+def test_legacy_positional_usage_constructor_remains_compatible():
+    usage = EmbeddingUsage("text-embedding-3-small", 1, 1, Decimal("0.00000002"), 200)
+    assert usage.provider == "openai"
+    assert usage.model == "text-embedding-3-small"
+    assert usage.input_tokens == usage.total_tokens == 1
+    assert usage.estimated_cost_usd == Decimal("0.00000002")
+    assert usage.status_code == 200
 
 
 def test_indexed_batch_and_usage():

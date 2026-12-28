@@ -45,7 +45,7 @@ The [index builder](../retrieval/EMBEDDING_BATCHES.md) handles batch sizing and 
 
 `EmbeddingUsageEvent` contains only pinned provider/model, input/total tokens,
 estimated Decimal cost and HTTP status. `EmbeddingUsage` remains a compatibility
-name for that provider-neutral type. The callback runs once per attempted request,
+type preserving the pre-registry positional constructor. The callback runs once per attempted request,
 including failed responses and network failures. Missing or malformed usage is
 `None` (unknown),
 never zero or free. Valid prompt/total counts must agree and be positive integers

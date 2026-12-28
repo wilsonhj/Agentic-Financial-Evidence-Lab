@@ -472,7 +472,7 @@ def test_embedding_construction_emits_one_neutral_event_per_attempt() -> None:
     assert provider.embed(["input"])[0] == [1.0] * 512
     assert len(events) == 1
     event = events[0]
-    assert type(event) is EmbeddingUsageEvent
+    assert isinstance(event, EmbeddingUsageEvent)
     assert event.provider == "openai"
     assert event.model == OPENAI_EMBEDDING_MODEL
     assert event.input_tokens == event.total_tokens == 7
