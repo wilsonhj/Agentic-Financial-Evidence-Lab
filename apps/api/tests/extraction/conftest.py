@@ -147,7 +147,7 @@ def source_fixture(extraction_url, extraction_tenant, tmp_path, monkeypatch):
     ids = {name: str(uuid.uuid4()) for name in ("document", "version", "section", "span", "corpus")}
     text = "Annual recurring revenue was $100 million at December 31, 2025."
     digest = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
-    storage_key = "canonical/" + ids["version"]
+    storage_key = "text/sha256/" + digest.removeprefix("sha256:")
     path = tmp_path / storage_key
     path.parent.mkdir(parents=True)
     path.write_text(text)

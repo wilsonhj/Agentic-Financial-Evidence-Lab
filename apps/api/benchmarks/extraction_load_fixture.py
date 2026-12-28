@@ -72,7 +72,7 @@ def seed(database_url: str, storage_dir: Path) -> dict[str, str]:
             "corpus",
         )
     }
-    key = "canonical/" + ids["version"]
+    key = "text/sha256/" + DIGEST.removeprefix("sha256:")
     LocalDirStorageProvider(storage_dir).put(key, SOURCE_TEXT.encode())
     with psycopg.connect(database_url) as conn:
         conn.execute(

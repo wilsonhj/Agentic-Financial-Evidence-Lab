@@ -99,7 +99,7 @@ def seed(database_url: str, storage_dir: Path) -> dict[str, str]:
         )
     }
     digest = DIGEST
-    key = "canonical/" + ids["version"]
+    key = "text/sha256/" + digest.removeprefix("sha256:")
     LocalDirStorageProvider(storage_dir).put(key, SOURCE_TEXT.encode())
     with psycopg.connect(database_url) as conn:
         conn.execute("INSERT INTO organizations(id,name) VALUES (%s,'Cross-stack')", (ids["org"],))
