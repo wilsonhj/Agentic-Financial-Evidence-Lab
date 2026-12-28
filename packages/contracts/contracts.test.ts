@@ -160,7 +160,7 @@ describe("contract schemas", () => {
       expect(validateCreate({ record_threshold: value, field_threshold: value }), value).toBe(true);
     }
     for (const value of ["0.0000", "1.001", "-0.001", "1e-3", 0.5, true, null]) {
-      expect(validateCreate({ record_threshold: value }), value).toBe(false);
+      expect(validateCreate({ record_threshold: value }), String(value)).toBe(false);
     }
     expect(validateCreate({})).toBe(true);
     expect(validateCreate({ ...create, auto_approve: true })).toBe(false);
