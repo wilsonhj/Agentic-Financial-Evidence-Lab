@@ -52,6 +52,7 @@ from harness.corpus_qa import (
     DEFAULT_COHORT_PATH,
     RATE_UNAVAILABLE,
     HarnessError,
+    JobsSummary,
     collect_job_outcomes,
     ensure_disposable_reset_target,
     evaluate_acceptance,
@@ -619,6 +620,40 @@ def test_failed_fetch_jobs_are_a_run_failure_with_recorded_errors(
         assert "synthetic outage" in str(failure["error"])
         assert failure["accession"]
     assert report["cohort"]["path"] == str(cohort_path)
+
+
+def test_terminal_quarantine_run_failure_classification() -> None:
+    """Issue #479 meets issue #481: an expected terminal quarantine is a
+    measured corpus outcome, while the same outcome on a surplus accession is
+    outside the metrics scope and therefore still a run failure."""
+    quarantined = {
+        "job_id": "job-1",
+        "kind": JOB_KIND_SEC_FILING_FETCH,
+        "status": "failed",
+        "accession": "0000000000-26-000001",
+        "cik": "0000000000",
+        "error": "ingestion quarantined",
+        "error_code": INGESTION_QUARANTINED_JOB_CODE,
+    }
+
+    def summary(
+        *, failures: tuple[dict[str, Any], ...], surplus: tuple[dict[str, Any], ...]
+    ) -> JobsSummary:
+        return JobsSummary(
+            discovery_expected=1,
+            fetch_expected=1,
+            terminal_counts={"failed": 1},
+            pending=0,
+            missing_accessions=(),
+            backlog_after_run=0,
+            failures=failures,
+            surplus=surplus,
+            stale_accessions=(),
+        )
+
+    assert run_failure_reasons(summary(failures=(quarantined,), surplus=())) == []
+    surplus_reasons = run_failure_reasons(summary(failures=(), surplus=(quarantined,)))
+    assert any("surplus fetch job" in reason for reason in surplus_reasons)
 
 
 # ---------------------------------------------------------------------------
