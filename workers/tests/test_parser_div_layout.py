@@ -846,10 +846,14 @@ def test_a_style_keeps_few_sizes_to_start_from() -> None:
     started = time.perf_counter()
     assert _texts(_parse(page)) == ["Up"] * 1_500
     assert time.perf_counter() - started < 10
-    # Not all of them count then, so that no new passage does.
+    # Not all of them count then, so that no text in such an item does.
     for sizes, shown in ((16, ["Up."]), (17, [])):
         css = ";".join(f"flex-basis:calc({size}px)" for size in range(sizes))
-        assert _texts(_parse(f'<div style="{css}">Up.</div><p>Seen.</p>')) == [*shown, "Seen."]
+        page = f'<div style="display:flex"><div style="{css}">Up.</div></div><div>Seen.</div>'
+        assert _texts(_parse(page)) == [*shown, "Seen."]
+        # They mean nothing to other boxes.
+        assert _texts(_parse(f'<div style="{css}">Up.</div>')) == ["Up."]
+        assert _texts(_parse(f'<div style="{css};display:none">A</div><div>B</div>')) == ["B"]
     # One that is left out may move what comes after its box.
     for sizes, texts in ((15, ["A", "A", "Up"]), (17, [])):
         css = "flex-basis:100%;" + ";".join(f"flex:bad {size}px" for size in range(sizes))
@@ -3446,9 +3450,106 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
                 ("flex:0 0 60px", _LONG, False),
                 ("flex:0 0 0", _LONG, False),
                 ("flex:1 1 60px", _LONG, True),
+                ("flex:0 0 60px;flex-grow:1", _LONG, True),
+                ("flex-grow:1!important;flex:0 0 60px", _LONG, True),
+                ("flex:0 0 60px;flex-grow:.1", _LONG, False),
+                ("flex:0 0 60px;flex-grow:bad", _LONG, False),
+                ("flex:1 1 60px;flex-grow:0", _LONG, False),
+                ("flex:0 0 60px;flex-grow:calc(1)", _LONG, False),
                 ("flex:0 0 390px", _LONG, True),
             )
         ),
+        # A cell or an item gets no wider than the room that there is.
+        *(
+            ("70px", "width:400px", above.format("word " * 24), shows)
+            for above, shows in (
+                ('<table><tr><td width="5000">{}</td></tr></table>', False),
+                ('<table><tr><td style="width:5000px">{}</td></tr></table>', False),
+                ('<table width="1300"><tr><td width="5000">{}</td></tr></table>', True),
+                ('<div style="display:flex"><div style="width:5000px">{}</div></div>', False),
+                (
+                    '<div style="display:flex;flex-wrap:wrap">'
+                    '<div style="width:5000px"><div>{}</div></div></div>',
+                    False,
+                ),
+                (
+                    '<div style="display:flex"><div style="display:contents">'
+                    '<div style="width:5000px">{}</div></div></div>',
+                    False,
+                ),
+            )
+        ),
+        # A browser ignores the slash.
+        ("100px", "", '<div style="height:40px"/>A</div>', True),
+        ("90px", "", '<p style="margin:16px 0"/>A</p>', True),
+        ("80px", "", '<div style="height:60px"/>A</div>', False),
+        (
+            "100px",
+            "",
+            '<div style="display:grid;row-gap:25px"><div/>A</div><div>B</div></div>',
+            True,
+        ),
+        # A word may end a line at a <wbr>.
+        *(
+            ("60px", "", f'<div style="width:120px;{css}">{text}</div>', shows)
+            for css, text, shows in (
+                ("", "Consolidated<wbr>Statements", False),
+                ("", "<wbr>ConsolidatedStatements", False),
+                ("white-space:nowrap", "Consolidated<wbr>Statements", False),
+                ("", "ConsolidatedStatements", True),
+                ("", "ConsolidatedStatements<wbr>", True),
+                ("", 'Consolidated<wbr style="display:none">Statements', True),
+                ("", "a<wbr>b", True),
+            )
+        ),
+        # Attributes tell how far apart cells and pictures are.
+        ("70px", "", '<table cellpadding="20"><tr><td>A</td></tr></table>', False),
+        ("70px", "", '<table cellpadding="0"><tr><td>A</td></tr></table>', True),
+        ("70px", "", '<table cellpadding="20"><tr><td style="padding:0">A</td></tr></table>', True),
+        (
+            *("70px", ""),
+            '<table cellpadding="20"><tr><td style="padding-top:0">A</td></tr></table>',
+            False,
+        ),
+        ("70px", "", '<table border="20"><tr><td>A</td></tr></table>', False),
+        ("70px", "", '<table border="1"><tr><td>A</td></tr></table>', True),
+        ("70px", "", '<table border="20" style="border:0"><tr><td>A</td></tr></table>', True),
+        ("70px", "", '<table cellspacing="30"><tr><td>A</td></tr></table>', False),
+        ("70px", "", '<table style="border-spacing:30px"><tr><td>A</td></tr></table>', False),
+        ("70px", "", '<table cellspacing="2"><tr><td>A</td></tr></table>', True),
+        (
+            *("70px", ""),
+            '<table cellspacing="30" style="border-collapse:collapse"><tr><td>A</td></tr></table>',
+            True,
+        ),
+        ("120px", "", '<img src="x" height="50" vspace="40">', False),
+        ("120px", "", '<img src="x" height="50" vspace="5">', True),
+        ("120px", "", '<img src="x" height="50" vspace="40" style="margin:0">', True),
+        ("120px", "", '<img src="x" height="50" vspace="40" style="margin-top:0">', False),
+        ("120px", "", '<img src="x" height="50" vspace="40" style="display:block">', False),
+        ("120px", "", '<input type="image" src="x" height="50" vspace="40">', False),
+        ("120px", "", '<img src="x" height="50" border="40">', False),
+        ("110px", "width:400px", '<img src="x" width="190" height="50" hspace="15">' * 2, False),
+        ("110px", "width:400px", '<img src="x" width="190" height="50" hspace="5">' * 2, True),
+        # Not only pictures are as high as they ask for.
+        *(
+            ("300px", "", f"<{tag} height={high}></{tag.split()[0]}>", shows)
+            for tag in ("video", "iframe", "canvas", "marquee")
+            for high, shows in ((280, False), (50, True))
+        ),
+        ("170px", "", "<canvas></canvas>", False),
+        ("300px", "", "<canvas></canvas>", True),
+        ("170px", "", "<iframe></iframe>", False),
+        ("300px", "", "<video></video>", False),
+        ("300px", "", '<video hidden height="280"></video>', True),
+        ("300px", "", '<video style="display:inline" height="280"></video>', False),
+        ("300px", "", '<video style="display:none" height="280"></video>', True),
+        ("300px", "", '<video height="280" style="height:50px"></video>', True),
+        ("300px", "", '<canvas height="50" style="width:100%"></canvas>', False),
+        ("80px", "", "<audio controls></audio>", False),
+        ("80px", "", "<audio></audio>", True),
+        ("300px", "", '<progress style="height:280px"></progress>', False),
+        ("300px", "", "<progress></progress>", True),
         # A box may be wider than most pages.
         ("60px", "width:1600px", f"<div>{'word ' * 30}</div>", True),
         ("60px", "width:1600px", f"<div>{'word ' * 80}</div>", False),
@@ -3727,6 +3828,33 @@ def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
         assert ("Text." in " ".join(texts)) is shows, high
 
 
+def test_text_far_below_the_edge_of_a_low_box_is_cut_off() -> None:
+    for above in (
+        '<div style="height:99px"></div>{}',
+        '<div style="min-height:99px"></div>{}',
+        '<div style="padding-top:99px">{}</div>',
+        '<div style="margin-top:99px">{}</div>',
+        '<div style="border-top:99px solid"></div>{}',
+        '<div style="margin-bottom:99px">A</div>{}',
+        '<div style="float:left;width:9px;height:99px"></div><div style="clear:both">{}</div>',
+        '<img src="x" height="99" width="9" style="float:left"><br clear="all">{}',
+    ):
+        page = (
+            '<div style="height:{}px;overflow:hidden">' + above.format("Text.") + "</div><p>Up</p>"
+        )
+        assert "Text." not in _texts(_parse(page.format(20))), above
+        assert "Text." in _texts(_parse(page.format(300))), above
+
+
+def test_text_beside_something_high_is_not_cut_off() -> None:
+    for side in (
+        '<div style="float:left;width:9px;height:99px"></div>',
+        '<img src="x" height="99" width="9" style="float:left">',
+    ):
+        page = f'<div style="width:400px;height:60px;overflow:hidden">{side}<div>Text.</div></div>'
+        assert _texts(_parse(page + "<p>Up</p>")) == ["Text.", "Up"], side
+
+
 def test_text_is_cut_off_in_a_box_of_any_kind() -> None:
     for tag, style in (
         ("div", ""),
@@ -3777,6 +3905,17 @@ def test_text_is_cut_off_in_a_box_of_any_kind() -> None:
         (100, '<flex><img src="x" style="width:16px;aspect-ratio:1;flex-grow:1">', False),
         (100, '<flex><img src="x" style="width:16px;aspect-ratio:1;flex-basis:200px">', False),
         (100, '<flex><img src="x" style="max-width:30px;aspect-ratio:1;flex-grow:1">', True),
+        (100, '<flex><img src="x" style="width:16px;aspect-ratio:1">', True),
+        (100, '<flex><img src="x" style="width:16px;aspect-ratio:1;flex:none">', True),
+        (100, '<flex><img src="x" style="width:16px;aspect-ratio:1;flex:none;flex-grow:1">', False),
+        (100, '<flex><img src="x" style="width:16px;aspect-ratio:1;flex:var(--x)">', False),
+        # A share of a height that is not told adds nothing to that.
+        *(
+            (120, f"<{box};gap:{gap}><div>A</div><div>B</div><div>C</div>", True)
+            for box in ("grid", "flex;flex-direction:column")
+            for gap in ("5%", "40%")
+        ),
+        (60, "<grid;height:50px;gap:50%><div>A</div><div>B</div>", False),
         (100, '<grid><img src="x" style="width:16px;aspect-ratio:1">', True),
         *(
             (100, f"<grid;{gaps}><div>A</div><div>B</div><div>C</div>", visible)
@@ -3794,6 +3933,9 @@ def test_text_is_cut_off_in_a_box_of_any_kind() -> None:
             "<div style='font-size:9px'>B</div>",
             False,
         ),
+        # A place of its own does not take away the gaps.
+        (100, "<grid;row-gap:25px><div style='grid-row:1'>A</div><div>B</div><div>C</div>", False),
+        (100, "<grid><div style='grid-row:1'>A</div><div>B</div><div>C</div>", True),
         (100, "<grid;gap:25px;gap:normal><div>A</div><div>B</div><div>C</div>", True),
         (
             90,
@@ -4668,6 +4810,25 @@ def test_a_named_place_in_a_shadow_root_shows_only_what_is_for_it() -> None:
             assert _texts(_parse(f"<div>{html}</div><p>Up</p>")) == [*texts, "Up"]
     nested = f'<div>{root.format(one)}<i><p slot="a">Draft</p></i></div><p>Up</p>'
     assert _texts(_parse(nested)) == ["Up"]
+
+
+def test_an_element_that_opens_again_is_laid_out_anew() -> None:
+    costs = '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    for size, height, visible in ((30, 120, True), (30, 90, False), (8, 90, False)):
+        page = (
+            f'<div style="font-size:{size}px">'
+            '<b style="display:flex;flex-direction:column;row-gap:2em">x</div>'
+            f'<div style="height:{height}px;overflow:hidden"><i>A</i><i>B</i></b>{costs}'
+        )
+        assert ("Costs 1" in _texts(_parse(page))) is visible, (size, height)
+
+
+def test_the_rows_of_a_grid_are_added_up_once() -> None:
+    rows = "display:grid;grid-template-rows:repeat(99," + "1px " * 245 + ")"
+    page = f'<div><b style="{rows}">x</div>' + "<div>x</div>" * 40_000
+    started = time.perf_counter()
+    _parse(page)
+    assert time.perf_counter() - started < 10
 
 
 def test_a_formatting_element_keeps_its_place_when_it_opens_again() -> None:

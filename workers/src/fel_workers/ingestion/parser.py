@@ -975,11 +975,17 @@ class _Style:
     em: float = field(default=16.0, compare=False)  # How many pixels high its own letters are,
     rem: float = field(default=16.0, compare=False)  # and those of the page, once that is known.
     bases: tuple[str, ...] = ()  # What it may start from as an item in a row,
-    grows: bool = False  # and whether it surely gets wider than that.
+    grows: bool = False  # and whether it surely gets wider than that,
+    may_grow: bool = False  # or may.
+    cell_gap: float | None = None  # How far the rows of a table are apart.
+    joined: bool = False  # They are not.
+    rows_high: float | None = None  # How high all rows of a grid are, or else the least.
     stretches: bool = False  # It gets wider for a long word.
     rigid: bool = False  # Its cells do not.
-    row_gap: tuple[float, int] = (0.0, 0)  # Space between consecutive rows of a grid.
-    column_gap: tuple[float, int] = (0.0, 0)  # Space between items in a wrapping flex row.
+    gaps: tuple[tuple[float, int], ...] = ((0.0, 0), (0.0, 0))
+    """The spaces between rows and between items, as told, with one of _UNITS_OF."""
+    row_gap: tuple[float, int] = field(default=(0.0, 0), compare=False)  # The same where it is,
+    column_gap: tuple[float, int] = field(default=(0.0, 0), compare=False)  # in pixels or shares.
     box: bool = False  # It is no part of a line, or a box of its own in one.
     breaks: bool = False  # It is a block, whatever its tag is.
     unboxed: bool = False  # Neither it nor what it holds has a box.
@@ -1049,7 +1055,8 @@ class _Style:
     most_height: str = ""  # and the most that it allows,
     reach: float = 0.0  # How far down it may push what follows, whatever it holds,
     reach_share: float = 0.0  # also as a share of the height around it.
-    ratio: float = 0.0  # How wide it is for its height, if a style tells.
+    shape: float = 0.0  # Its width by its height as told, or infinite if it is inherited.
+    ratio: float = field(default=0.0, compare=False)  # The same where it is.
     edges: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """How high its padding is above and below its content, and its borders."""
     border_box: bool = False  # Its height holds these too.
@@ -1115,16 +1122,17 @@ class _Style:
     def settle(self, parent: _Style, em: float, rem: float) -> None:
         """Set the sizes that depend on the element around it, or on its letters."""
         self.em, self.rem = em, rem
-        if self.ratio == math.inf:
-            self.ratio = parent.ratio
+        self.ratio = parent.ratio if self.shape == math.inf else self.shape
         scales = {_LETTERS: em / 16, _PAGE_LETTERS: rem / 16}
-        for name in ("row_gap", "column_gap"):
-            far, unit = getattr(self, name)
+        settled = []
+        for (far, unit), (around, share) in zip(
+            self.gaps, (parent.row_gap, parent.column_gap), strict=True
+        ):
             if unit == _INHERITED:
-                around, unit = getattr(parent, name)
-                setattr(self, name, (max(far, around), unit))
-            elif unit in scales:
-                setattr(self, name, (far * scales[unit], 0))
+                settled.append((max(far, around), share))
+            else:
+                settled.append((far * scales.get(unit, 1), unit if unit == _SHARE else 0))
+        self.row_gap, self.column_gap = settled
 
 
 class _Sides(NamedTuple):
@@ -1158,6 +1166,7 @@ class _Line(NamedTuple):
     gap: bool = False  # A collapsed space between inline elements.
     start: int = 0  # Where its text starts.
     sunk: bool = False  # Something high in it moves its text out of the box.
+    broken: bool = False  # It has a <wbr>, where even text that does not wrap may end a line.
 
 
 @dataclass
@@ -1212,6 +1221,12 @@ class _OpenElement:
     row: tuple[bool, float | None] = (False, None)  # Whether its row is known, and its height.
     items: int | None = 0  # How many elements it has laid out so far, if in order.
     most: float = 0.0  # Where the longest cell of this table row ends.
+    stacked: bool = False  # It has laid out one below the other so far.
+    extra: float = 0.0  # How much of the gaps in it does not make it higher.
+    cell_padding: float = 0.0  # What this table asks for around the text in its cells.
+    cell_gap: float = 0.0  # How much further than usual the rows of this table are apart.
+    before: tuple[_Line, _Sides, _OpenElement, int | None, bool] | None = None
+    """What to go on with, as if it had not been there."""
     row_top: float = 0.0  # The start of a row of side-by-side items.
     widest: float = 0.0  # Width of the longest completed line inside this box.
     stretches: bool = False  # It gets wider for a long word.
@@ -1599,14 +1614,67 @@ def _start_widths(
             ),
             *(around, letter),
         )
-        for basis in style.bases
+        for basis in style.bases[:_MAX_BASES]
     ]
 
 
-def _told_width(attrs: Mapping[str, str | None]) -> str:
-    """The width that an attribute asks for."""
-    given = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)(%?)", attrs.get("width") or "")
+def _told_width(attrs: Mapping[str, str | None], name: str = "width") -> str:
+    """The width, or another size, that an attribute asks for."""
+    given = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)(%?)", attrs.get(name) or "")
     return given[1] + (given[2] or "px") if given else ""
+
+
+def _pixels_of(attrs: Mapping[str, str | None], name: str) -> float:
+    """The same for one that is always in pixels."""
+    return min(float(_told_width(attrs, name).rstrip("%px") or 0), 1e6)
+
+
+def _asked_for(tag: str, attrs: Mapping[str, str | None], padding: float) -> str:
+    """The CSS for what the attributes of an element ask for. Its own style goes first."""
+    if tag in _CELLS:
+        return f"padding:{padding}px;" if padding else ""
+    if tag == "table":
+        border = _pixels_of(attrs, "border")
+        return f"border:{border}px solid transparent;" if border > 1 else ""
+    if "hidden" in attrs:
+        return ""
+    css, wide, high = "", _told_width(attrs), _told_width(attrs, "height")
+    if tag in ("img", "embed", "object", "input"):
+        if tag == "input" and (attrs.get("type") or "").lower() != "image":
+            return ""
+        apart = _told_width(attrs, "vspace") or "0", _told_width(attrs, "hspace") or "0"
+        if apart != ("0", "0"):
+            css = f"margin:{apart[0]} {apart[1]};"
+        if border := _pixels_of(attrs, "border"):
+            css += f"border:{border}px solid transparent;"
+    if tag == "marquee":
+        return f"height:{high};" if high else ""
+    unknown = "calc(1px)"
+    if tag == "object":
+        high = high or (unknown if "data" in attrs else "")
+        return css + (
+            f"display:inline-block;width:{wide or '300px'};height:{high};" if high else ""
+        )
+    if tag == "audio" and "controls" not in attrs:
+        return ""
+    if tag in _USUAL_SIZES:
+        usual_wide, usual_high = _USUAL_SIZES[tag]
+        # Its width may tell its height.
+        scales = tag in ("canvas", "video") and "width" in (attrs.get("style") or "").lower()
+        high = unknown if scales else high or usual_high
+        css = f"display:inline-block;width:{wide or usual_wide};height:{high};"
+    return css
+
+
+# How wide and high a browser makes them, if nothing else tells.
+_USUAL_SIZES = {
+    "audio": ("300px", "54px"),
+    "canvas": ("300px", "150px"),
+    "iframe": ("304px", "154px"),
+    "meter": ("80px", "16px"),
+    "progress": ("160px", "16px"),
+    "video": ("300px", "calc(1px)"),
+}
 
 
 def _bounded_width(style: _Style, around: float, letter: float, default: float) -> float:
@@ -1659,7 +1727,11 @@ def _expand_tracks(rows: str) -> str:
     """Unroll only bounded, fixed-count repeats before measuring the tracks."""
     return re.sub(
         r"\brepeat\( *([1-9][0-9]?) *, *((?:[^()]|\([^()]*\))+)\)",
-        lambda times: " ".join([times[2].strip()] * int(times[1])),
+        lambda times: (
+            " ".join([times[2].strip()] * int(times[1]))
+            if int(times[1]) * len(times[2].split()) <= 1000
+            else times[0]
+        ),
         rows,
     )
 
@@ -2320,6 +2392,7 @@ def _style(
     limits = tiny = clips = lined = shrinks = False
     struck = tag in ("del", "s", "strike")
     grows: list[float] = []
+    growths: list[tuple[str, bool, bool]] = []  # The same as below, with "?" if not known.
     fonts: dict[str, float] = {}
     starts_tiny = False
     own_sizes: dict[str, bool] = {}
@@ -2739,6 +2812,7 @@ def _style(
                     _STIFF.fullmatch(value) is not None,
                 )
             grows.append(grow)
+            growths.append((str(grow) if surely else "?", bool(mark), bool(surely)))
             starts_tiny = starts_tiny or _is_tiny(basis)
         elif name in ("flex-basis", "-webkit-flex-basis"):
             starts_tiny = starts_tiny or _is_tiny(value)
@@ -2753,6 +2827,10 @@ def _style(
                 stiff = bool(mark), re.fullmatch(_NO_SHRINK, value) is not None
         elif name in ("flex-grow", "-webkit-flex-grow"):
             grows.append(float(value) if re.fullmatch(_NUMBER, value) else 0)
+            if "(" in value or value in _INHERITS:
+                growths.append(("?", bool(mark), "(" not in value))
+            elif re.fullmatch(_NUMBER, value) and value[0] != "-":
+                growths.append((value, bool(mark), True))
         if name.removeprefix("-webkit-").startswith("text-decoration"):
             struck = struck or re.search(r"line-through|\(|inherit|revert", value) is not None
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
@@ -2791,6 +2869,10 @@ def _style(
                     if far is not None:
                         apart_by.take(far, bool(mark), "(" not in value)
                         gap_units[way].take(_unit_of(gaps[at]), bool(mark), "(" not in value)
+        if name == "border-spacing":
+            style.cell_gap = 1e6 if "(" in value else _offset(value.split(" ")[-1], unitless)
+        if name == "border-collapse":
+            style.joined = value == "collapse"
         style.rigid |= name == "table-layout" and value not in ("auto", "initial", "unset")
         if name == "aspect-ratio":
             flat = flat or value != "auto"
@@ -2874,9 +2956,11 @@ def _style(
     style.own_height, style.most_height = heights_won.get("", ""), heights_won.get("max-", "")
     computed = least_is_computed or "(" in style.own_height
     style.reach = 1e6 if computed else min(style.floor, 999_999)
-    style.row_gap = row_gap.total() or 0, int(gap_units["row"].total() or 0)
-    style.column_gap = column_gap.total() or 0, int(gap_units["column"].total() or 0)
-    style.ratio = ratio.total() or 0
+    style.gaps = (
+        (row_gap.total() or 0, int(gap_units["row"].total() or 0)),
+        (column_gap.total() or 0, int(gap_units["column"].total() or 0)),
+    )
+    style.shape = ratio.total() or 0
     style.margin_units = units("margin")
     if grown:  # It grows with what it holds, so that its height is the least that it has.
         style.margins = style.margins if tag == "table" else (0, 0)
@@ -2896,7 +2980,10 @@ def _style(
         style.stiff = stiff[1] and not based
         style.bases = _that_count(bases)
         style.basis = _least_basis(style.bases)
-        style.grows = min(grows, default=0) > 0
+        counting = _that_count(growths)
+        # It takes only a part of the room with less than one.
+        style.grows = bool(counting) and all(far != "?" and float(far) >= 1 for far in counting)
+        style.may_grow = any(far == "?" or float(far) > 0 for far in counting)
     if clips and style.border_box:
         left_edge = (edges["padding-left"].total() or 0) + inset("left", "right")
         if left_edge:
@@ -3038,6 +3125,8 @@ def _style(
             if len(added) < 2:
                 more = added[0] if added else None
                 style.rows = tuple(set_rows), more, max(len(side_by_side), 1)
+        told_rows = [high or 0 for high in style.rows[0]] if style.rows else []
+        style.rows_high = sum(told_rows) if min(told_rows, default=0) > 0 else style.row
     elif "-box" in display:
         style.axis = "box"
         across = down = not ends.isdisjoint(("box-pack", "box-align"))
@@ -3198,7 +3287,9 @@ class _FilingHTMLParser(HTMLParser):
         self._breakable = False  # A single word may span several inline elements.
         self._clip_gap = False  # A collapsed space between inline elements.
         self._margin = 0.0  # That of the box above. Those that meet are one.
-        self._line_start, self._sunk = 0, False  # As in _Line.
+        self._line_start, self._sunk, self._broken = 0, False, False  # As in _Line.
+        self._slashed = False  # Whether the next element opens twice.
+        self._opened_twice: _OpenElement | None = None
         self._floats = _Sides()
         self.sections: list[_MutableSection] = [
             _MutableSection(
@@ -3523,6 +3614,18 @@ class _FilingHTMLParser(HTMLParser):
             held = max(unseen, *map(self._innermost, ("caption", *_CELLS)))
             if held < holders[0] and max(holders) + 1 < len(self._open):
                 self._close_from(max(holders) + 1, implied=True)
+        here = self._around(len(self._open))
+        if not drawn and here >= 0 and self._open[here].limited_at >= 0:
+            padding = 0.0
+            if tag in _CELLS:
+                padding = self._open[self._innermost("table")].cell_padding
+            if css := _asked_for(tag, attrs, padding):
+                own = attrs.get("style") or ""
+                if tag in _USUAL_SIZES:  # They are boxes in a line in any case.
+                    own = re.sub(
+                        r"(?i)\bdisplay\s*:\s*inline\s*(?=[;!]|$)", "display:inline-block", own
+                    )
+                attrs = {**attrs, "style": css + own}
         if in_table and tag in ("col", "colgroup"):
             style = _style(
                 tag,
@@ -3554,7 +3657,7 @@ class _FilingHTMLParser(HTMLParser):
             image = tag in ("img", "embed") or (
                 tag == "input" and (attrs.get("type") or "").lower() == "image"
             )
-            line_part = shown and (image or tag in ("br", "input")) and here >= 0
+            line_part = shown and (image or tag in ("br", "input", "wbr")) and here >= 0
             clipped = (
                 line_part and self._open[here].limited_at >= 0 and not self._open[here].unboxed
             )
@@ -3584,7 +3687,7 @@ class _FilingHTMLParser(HTMLParser):
                     page_font = self._open[page[0]].font_pixels if page else 16
                     own_font = _line_font(void_style.line_size, holder.font_pixels, page_font)
                     void_style.settle(holder.style, own_font, page_font)
-                if tag != "br" or holder.strut >= 2 * holder.available:
+                if tag not in ("br", "wbr") or holder.strut >= 2 * holder.available:
                     self._check_line(holder)
                 if tag == "br":
                     holder.widest = max(holder.widest, self._line_used)
@@ -3597,7 +3700,10 @@ class _FilingHTMLParser(HTMLParser):
                         side = ""
                     if void_style and void_style.clears:
                         side = void_style.clears
+                    self._note_far(holder, self._floats.below(side) - self._down)
                     self._down = max(self._down, self._floats.below(side))
+                elif tag == "wbr":
+                    self._broken = self._soft_break = True
                 elif not (void_style and void_style.detached):
                     if layout_image and void_style is not None:
                         if self._laid_by(holder).style.wraps and "" not in void_style.widths:
@@ -3731,6 +3837,14 @@ class _FilingHTMLParser(HTMLParser):
             if tag == "form" and template < 0:
                 self._form = len(self._open)
             self._push(tag, style, frozenset(attrs.items()))
+            if tag == "table" and self._open[-1].limited_at >= 0:
+                self._open[-1].cell_padding = _pixels_of(attrs, "cellpadding")
+                told = (
+                    _pixels_of(attrs, "cellspacing") if style.cell_gap is None else style.cell_gap
+                )
+                # About as much as usual counts with each row.
+                self._open[-1].cell_gap = 0 if style.joined else max(told - 2, 0)
+                self._down += self._open[-1].cell_gap
             if tag == "template":
                 self._start_shadow(attrs)
             elif tag == "slot" and template >= 0:
@@ -3859,11 +3973,16 @@ class _FilingHTMLParser(HTMLParser):
         element.line_width = line_width = host.line_width
         if in_box:
             usual = _bounded_width(style, line_width, letter, max(line_width - style.inset, 0))
-            if len(style.bases) > _MAX_BASES:
-                style.bases, self._root.doubtful = style.bases[:_MAX_BASES], True
-            if style.bases and not style.grows and self._laid_by(host).style.axis[:3] == "row":
+            in_row = self._laid_by(host).style.axis.startswith("row")
+            if in_row and len(style.bases) > _MAX_BASES and not element.unboxed:
+                element.boxed = True
+                # In a box that clips, it may move what comes after it too.
+                self._root.doubtful |= host.limited_at >= 0
+            if style.bases and not style.grows and in_row:
                 starts = _start_widths(style, line_width, letter, usual, usual, 200)
                 usual = max(min(*starts, line_width), 1)
+            if tag in _CELLS or in_row:  # It shrinks to the room that there is.
+                usual = min(usual, line_width or 200)
             sizes = [_SIZE.fullmatch(width) for width in style.widths.values()]
             told = "" in style.widths and all(
                 size and (size[2] in _ABSOLUTE_UNITS or not size[2]) for size in sizes
@@ -3951,9 +4070,7 @@ class _FilingHTMLParser(HTMLParser):
             elif high is not None:
                 highs, holds_edges = [high], True
         if not highs and style.row is not None:
-            rows = [high for high in style.rows[0] if high is not None] if style.rows else []
-            whole = style.rows is not None and len(rows) == len(style.rows[0]) > 0 < min(rows)
-            highs = [sum(rows) if whole else style.row]
+            highs = [style.rows_high or style.row]
         element.definite = None
         if not highs:
             return
@@ -4044,20 +4161,23 @@ class _FilingHTMLParser(HTMLParser):
     def _line(self) -> _Line:
         return _Line(
             *(self._down, self._line_high, self._line_used, self._margin),
-            *(self._breakable, self._clip_gap, self._line_start, self._sunk),
+            *(self._breakable, self._clip_gap),
+            start=self._line_start,
+            sunk=self._sunk,
+            broken=self._broken,
         )
 
     def _go_on(self, line: _Line) -> None:
         """Go on with a line that something interrupted."""
         self._down, self._line_high, self._line_used, self._margin = line[:4]
-        self._breakable, self._clip_gap, self._line_start, self._sunk = line[4:]
+        self._breakable, self._clip_gap, self._line_start, self._sunk, self._broken = line[4:]
 
     def _end_line(self) -> None:
         self._down += self._line_high
         self._line_high = self._line_used = 0
         if self._sunk and self._line_start < self._pos:
             self._doubtful_ranges.append((self._line_start, self._pos))
-        self._line_start, self._sunk = self._pos, False
+        self._line_start, self._sunk, self._broken = self._pos, False, False
 
     def _add_to_line(
         self,
@@ -4199,6 +4319,7 @@ class _FilingHTMLParser(HTMLParser):
         if high >= 1e6 and style.own_height in ("", "auto"):
             # Its width tells its height, if something tells its shape.
             flexed = self._laid_by(holder).style.axis.startswith(("column", "row"))
+            flexed &= style.may_grow or any(basis != "auto" for basis in style.bases)
             across = self._most_width(attrs, style, flexed)
             if style.ratio and across:
                 high = min(across / style.ratio, 999_999)
@@ -4218,6 +4339,23 @@ class _FilingHTMLParser(HTMLParser):
             None if top is None else top * scales[style.margin_units[0]],
             None if bottom is None else bottom * scales[style.margin_units[1]],
         )
+
+    def _row_gap(self, host: _OpenElement) -> float:
+        """How far the next row of a box is from the last one."""
+        far, unit = host.style.row_gap
+        if unit != _SHARE:
+            return far
+        if host.definite is not None:
+            return far * host.definite / 1000
+        # It moves what is in the box, by a share of a height that does not count it.
+        host.extra += far
+        return far
+
+    def _note_far(self, holder: _OpenElement, far: float) -> None:
+        """Note a space that moves most of what follows out of a box that limits its height."""
+        if holder.limited_at >= 0:
+            box = self._open[holder.limited_at]
+            box.tall |= box.available < 2 * far
 
     def _default_margin(self, element: _OpenElement) -> float:
         if element.nested:
@@ -4276,8 +4414,9 @@ class _FilingHTMLParser(HTMLParser):
             elif host.axis.startswith("column") or (host.grid and not element.row[0]):
                 # Without a known grid row, count the box rather than losing its height.
                 self._end_line()
-                if outside.items:
-                    self._down += host.row_gap[0]
+                if outside.stacked:
+                    self._down += self._row_gap(outside)
+                outside.stacked = True
                 if outside.items is not None:
                     outside.items += 1
                 element.row_end = self._down  # Even a span occupies its own row.
@@ -4290,7 +4429,9 @@ class _FilingHTMLParser(HTMLParser):
                     and outside.items
                     and (outside.items - 1) % host.rows[2] == 0
                 ):
-                    outside.row_top = self._down + (host.row_gap[0] if outside.items > 1 else 0)
+                    outside.row_top = self._down + (
+                        self._row_gap(outside) if outside.items > 1 else 0
+                    )
                 element.row_end = max(self._down, outside.row_top + (element.row[1] or 0))
                 self._down, self._margin = outside.row_top, 0
         if self._is_apart(element):
@@ -4306,6 +4447,7 @@ class _FilingHTMLParser(HTMLParser):
             if top is None:
                 top = self._default_margin(element)
             self._part(top)
+            self._note_far(element, max(top + above + borders, cleared - self._down))
             # Its margin lies beside what it goes on below.
             self._down = max(self._down, cleared)
             if element.floats is not None:
@@ -4327,6 +4469,7 @@ class _FilingHTMLParser(HTMLParser):
         outside = self._open[self._around(len(self._open))] if self._open else None
         if outside is not None:
             outside = self._laid_by(outside)
+        self._down -= element.extra
         style, high = element.style, self._down - element.began
         lines = self._down
         if outside is not None and not element.outer_line:
@@ -4343,17 +4486,24 @@ class _FilingHTMLParser(HTMLParser):
                 around = 0 if self._doctype else self._open[outside.limited_at].available
             least = max(least, min(style.reach_share * around, 1e6))
         self._down = element.began + max(high, least)
+        told = element.definite if style.fixed and style.highs else 0
+        far = max(told or 0, least)
         if element.tag in ("img", "embed", "input"):
             self._margin = 0  # Its top and bottom margins cannot collapse through it.
         if element.tag == "tr":
             self._down = max(self._down, element.most) + 4  # With the space between two rows.
+            table = self._innermost("table")
+            self._down += self._open[table].cell_gap if table >= 0 else 0
         _, below, borders = self._edges_of(style, outside)
         if below + borders:
             self._down, self._margin = self._down + below + borders / 2, 0
         if element.floats is not None:
             self._margin = 0
         bottom = self._margins_of(style, outside)[1]
-        self._part(bottom if bottom is not None else self._default_margin(element))
+        bottom = bottom if bottom is not None else self._default_margin(element)
+        self._part(bottom)
+        if outside is not None and not element.outer_line:
+            self._note_far(outside, far + below + borders + bottom)
         if element.row_end is not None:
             self._down = max(self._down, element.row_end)
             self._margin = 0
@@ -4384,7 +4534,7 @@ class _FilingHTMLParser(HTMLParser):
                     self._end_line()
                     self._line_start = element.start
                     if outside.style.wraps:
-                        self._down += outside.style.row_gap[0]
+                        self._down += self._row_gap(outside)
                 # Its last line stands in the line around it, if that is not cut off.
                 ends = style.cuts or element.start == self._pos
                 end = high if ends else lines - element.outer_line.down
@@ -4428,6 +4578,7 @@ class _FilingHTMLParser(HTMLParser):
                 else:
                     width = left
             wraps = self._breakable and around.white_space not in ("nowrap", "pre")
+            wraps |= self._broken
             if wraps and around.stretches and not any(around.splits.values()):
                 longest = max(map(len, _UNBROKEN.findall(words)), default=0)
                 width = max(width, longest * letter)
@@ -4560,6 +4711,11 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
+        if self._slashed and outside is not None and self._open[-1].tag == tag:
+            host = self._laid_by(outside)
+            line = self._line(), self._floats
+            self._open[-1].before = *line, host, host.items, host.stacked
+            self._opened_twice, self._slashed = self._open[-1], False
         if lays_at >= 0 and self._open[lays_at].style.grid and not unboxed:
             self._open[-1].row = self._row_of(style, self._open[lays_at])
         self._enter_box(self._open[-1], outside)
@@ -4905,6 +5061,10 @@ class _FilingHTMLParser(HTMLParser):
                 self._line_ended |= self._breaks(len(self._open) - 1)
             element = self._open.pop()
             self._leave_box(element)
+            if element.before is not None:
+                line, self._floats, host, items, stacked = element.before
+                host.items, host.stacked = items, stacked
+                self._go_on(line)
             self._count_variables(element.style, -1)
             self._open_at[element.tag].pop()
             for indexes in (
@@ -5346,8 +5506,14 @@ class _FilingHTMLParser(HTMLParser):
         if tag in ("template", *_TEXT_TAGS) and not self._in_ix_header and not self._in_drawing():
             self.handle_starttag(tag, attrs)  # An element holds only one <template> that shows.
             return
-        super().handle_startendtag(tag, attrs)
+        ends = tag in ("svg", "math") or self._in_drawing()
         # HTML ignores the slash, so the element stays open.
+        self._slashed = not ends and tag not in _VOID_TAGS
+        super().handle_startendtag(tag, attrs)
+        if self._opened_twice is not None:
+            self._opened_twice.before = None
+        self._opened_twice = None
+        self._slashed = False
         ends = tag in ("svg", "math") or self._in_drawing()
         if ":" not in tag and not self._in_ix_header and not ends and tag not in _VOID_TAGS:
             self._reopened = tag
