@@ -723,6 +723,34 @@ def test_the_end_tag_of_a_formatting_element_ends_its_hiding_inside_a_block(hidi
     assert _texts(_parse(html)) == ["Cash rose", "More.", "Seen."]
 
 
+def test_early_formatting_end_restores_the_overlap_check() -> None:
+    page = (
+        '<div><b hidden>x<div style="{}"></b>Draft figure.</div>'
+        "<div>Final figure.</div></div><div>Up</div>"
+    )
+    assert _texts(_parse(page.format("height:0"))) == ["Up"]
+    assert _texts(_parse(page.format("height:auto"))) == ["Draft figure.", "Final figure.", "Up"]
+
+
+@pytest.mark.parametrize("style", ["font-family:Wingdings", "line-height:0;width:80px"])
+def test_early_formatting_end_uses_the_surviving_block_style(style: str) -> None:
+    page = '<div><b><div style="{}"><span></b>Final revenue figure</div></div>'
+    assert _texts(_parse(page.format(style))) == []
+    assert _texts(_parse(page.format("font-family:Arial"))) == ["Final revenue figure"]
+
+
+def test_early_formatting_end_recomputes_inherited_text_style() -> None:
+    page = (
+        '<div style="font-family:{}"><b style="font-family:{}"><div></b>Revenue grew.</div></div>'
+    )
+    assert _texts(_parse(page.format("Arial", "Wingdings"))) == ["Revenue grew."]
+    assert _texts(_parse(page.format("Wingdings", "Arial"))) == []
+    deep = page.replace("</b>", "<span>" * 110 + "</b>")
+    assert _texts(_parse(deep.format("Wingdings", "Arial"))) == []
+    hidden = '<div hidden><b><div style="height:0"><span></b>Draft</div></div><div>Up</div>'
+    assert _texts(_parse(hidden)) == ["Up"]
+
+
 def test_the_first_of_two_equal_attributes_counts() -> None:
     first = '<div style="display:none" style="color:red">Secret.</div>'
     assert _texts(_parse(first + "<p>Seen.</p>")) == ["Seen."]

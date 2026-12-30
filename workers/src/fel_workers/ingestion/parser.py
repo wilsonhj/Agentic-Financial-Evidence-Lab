@@ -2733,12 +2733,11 @@ class _FilingHTMLParser(HTMLParser):
             self._run_starts.add(start)
         self._run_has_letter = False
 
-    def _note_overlap(self, data: str, raw: str) -> None:
+    def _note_overlap(self, data: str, raw: str, around: _OpenElement | None) -> None:
         """Doubt the text of a box or a line that is too low for it, with what may lie over it.
 
         That ends once as many lines of the usual height follow as it may have itself.
         """
-        around = self._open[-1] if self._open else None
         low = around is not None and (around.low or around.thin)
         starts, self._starts_line = self._starts_line, False
         surely, self._surely_starts_line = self._surely_starts_line, False
@@ -3007,6 +3006,63 @@ class _FilingHTMLParser(HTMLParser):
                 self._push(element.tag, element.style, element.attrs, element)
             self._track_visibility()
 
+    def _inherit_text_style(
+        self, element: _OpenElement, outside: _OpenElement | None, in_box: bool
+    ) -> None:
+        """Inherit from the live parent, including after an early formatting end."""
+        tag, style = element.tag, element.style
+        host = outside if outside is not None else _OpenElement(tag, 0, _Style())
+        element.unshown = (host.unshown and not host.shadow) or (
+            style.left_out
+            or style.unseen
+            or style.size == "zero"
+            or style.visibility in ("hidden", "collapse")
+        )
+        # A line is as high as the block around it asks for, or higher.
+        thin = style.thin if style.box or not style.thin else None
+        element.thin = host.thin if thin is None else thin
+        element.symbols = host.symbols if style.symbols is None else style.symbols
+        element.low = host.low or (style.low and style.box)
+        element.inset = host.inset + style.inset + 80 * (tag in _INSET_TAGS)
+        element.rough = (
+            host.rough
+            or style.rough
+            or tag not in _PLAIN_TAGS
+            or element.inset > 200  # Its text may take more lines than usual.
+        )
+        element.white_space = style.white_space or host.white_space
+        element.splits = {**host.splits, **style.splits} if style.splits else host.splits
+        letter = max(style.scale[0], style.scale[1] * host.letter) or host.letter
+        if tag in ("big", *_HEADING_LEVELS) or element.sized:
+            letter *= 3  # Its own size is not looked up.
+        element.letter = letter = min(letter, 100)
+        element.line_width = line_width = host.line_width
+        if in_box:
+            least, usual, most = (
+                _line_width(style.widths.get(limit, "auto"), line_width, letter)
+                for limit in ("min-", "", "max-")
+            )
+            if "" not in style.widths:
+                usual = max(usual - style.inset, 0)
+            if "max-" in style.widths:
+                usual = min(usual, most)
+            if "min-" in style.widths and style.widths["min-"] not in ("auto", "initial"):
+                usual = max(usual, least)
+            element.line_width = min(usual, 800)
+        # In a box in a line, what starts a line does so only there.
+        own_line = style.box and not style.starts_line
+        own_line = own_line and (not style.alone or tag in ("button", "marquee"))
+        element.beside = (
+            host.beside or style.lays or style.floats or style.inline or bool(self._floats_at)
+        ) or (own_line and tag not in ("body", "html"))
+        if element.low or element.thin:
+            within = (host.low or host.thin) and (self._low_is_rough or tag not in _INLINE_TAGS)
+            in_line = style.inset > 0 and not style.box  # It makes the line longer.
+            self._low_is_rough = element.rough or style.padded or within or in_line
+        element.starts_line = (
+            style.box and style.starts_line and not (element.beside or element.unshown)
+        )
+
     def _push(
         self,
         tag: str,
@@ -3038,10 +3094,7 @@ class _FilingHTMLParser(HTMLParser):
         if style.size in ("zero", "own"):
             self._sized_at.append(index)
         # A box takes its size from the one inside it, or from the one around it.
-        for boxes in (
-            *(self._clips_at, self._tiny_at, self._grids_at),
-            *(self._floats_at, self._inert_at),
-        ):
+        for boxes in (self._clips_at, self._tiny_at, self._grids_at):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
         boxed = crowded or bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
@@ -3083,61 +3136,9 @@ class _FilingHTMLParser(HTMLParser):
             self._open[-1].links = tag == "a" and any(name == "href" for name, _ in attrs)
             self._open[-1].sized = tag == "font" and any(name == "size" for name, _ in attrs)
         parent = self._open[around]  # Or itself, if there is none.
-        self._open[-1].unshown = (parent.unshown and not parent.shadow) or (
-            style.left_out
-            or style.unseen
-            or style.size == "zero"
-            or style.visibility in ("hidden", "collapse")
-        )
         self._open[-1].foreign = foreign
-        # A line is as high as the block around it asks for, or higher.
-        thin = style.thin if style.box or not style.thin else None
-        self._open[-1].thin = parent.thin if thin is None else thin
-        self._open[-1].symbols = parent.symbols if style.symbols is None else style.symbols
-        self._open[-1].low = parent.low or (style.low and style.box)
-        host = parent if around >= 0 else _OpenElement(tag, 0, _Style())
-        self._open[-1].inset = host.inset + style.inset + 80 * (tag in _INSET_TAGS)
-        self._open[-1].rough = (
-            host.rough
-            or style.rough
-            or tag not in _PLAIN_TAGS
-            or self._open[-1].inset > 200  # Its text may take more lines than usual.
-        )
-        self._open[-1].white_space = style.white_space or host.white_space
-        self._open[-1].splits = {**host.splits, **style.splits} if style.splits else host.splits
-        letter = max(style.scale[0], style.scale[1] * host.letter) or host.letter
-        if tag in ("big", *_HEADING_LEVELS) or self._open[-1].sized:
-            letter *= 3  # Its own size is not looked up.
-        self._open[-1].letter = letter = min(letter, 100)
-        self._open[-1].line_width = line_width = host.line_width
-        if in_box:
-            least, usual, most = (
-                _line_width(style.widths.get(limit, "auto"), line_width, letter)
-                for limit in ("min-", "", "max-")
-            )
-            if "" not in style.widths:
-                usual = max(usual - style.inset, 0)
-            if "max-" in style.widths:
-                usual = min(usual, most)
-            if "min-" in style.widths and style.widths["min-"] not in ("auto", "initial"):
-                usual = max(usual, least)
-            self._open[-1].line_width = min(usual, 800)
-        # In a box in a line, what starts a line does so only there.
-        own_line = style.box and not style.starts_line
-        own_line = own_line and (not style.alone or tag in ("button", "marquee"))
-        self._open[-1].beside = (
-            parent.beside or style.lays or style.floats or style.inline or bool(self._floats_at)
-        ) or (own_line and tag not in ("body", "html"))
-        if self._open[-1].low or self._open[-1].thin:
-            within = (host.low or host.thin) and (self._low_is_rough or tag not in _INLINE_TAGS)
-            in_line = style.inset > 0 and not style.box  # It makes the line longer.
-            self._low_is_rough = self._open[-1].rough or style.padded or within or in_line
+        self._inherit_text_style(self._open[-1], outside, in_box)
         self._starts_line |= style.box
-        self._open[-1].starts_line = (
-            style.box
-            and style.starts_line
-            and not (self._open[-1].beside or self._open[-1].unshown)
-        )
         self._surely_starts_line |= self._open[-1].starts_line
         # The background of the page is that of <html>, or else that of <body>.
         html = self._innermost("html") if tag == "body" else -1
@@ -3401,6 +3402,12 @@ class _FilingHTMLParser(HTMLParser):
         self._open_at[_ENDED_FORM].append(index)
         self._open[index].tag = _ENDED_FORM
 
+    def _trim_ended_boxes(self) -> None:
+        # Text may follow an early end without another start tag to clear the stacks.
+        for boxes in (self._floats_at, self._inert_at):
+            while boxes and not self._open[boxes[-1]].tag:
+                boxes.pop()
+
     def _end_formatting(self, index: int) -> None:
         """End one element while the blocks inside it stay open.
 
@@ -3424,15 +3431,15 @@ class _FilingHTMLParser(HTMLParser):
             ended.append(self._inline_at.pop())
         for i in ended:  # While what is around each of them can still be told.
             self._note_placed(i, self._open[i])
-        colored = changed = shown = False
+        colored = changed = False
         for i in ended:
-            shown = shown or self._open[i].style.unboxed
             changed = changed or self._open[i].style.changes()
             colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
             self._record_hidden(self._open[i])
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
             self._open[i] = _OpenElement("", self._pos, _Style(), around=i - 1)
+        self._trim_ended_boxes()
         inside = []
         while colored and self._colors and self._colors[-1][0] >= index:
             inside.append(self._colors.pop()[0])
@@ -3453,13 +3460,23 @@ class _FilingHTMLParser(HTMLParser):
             if element.tag and self._set_change(i, element.style) != element.changed:
                 self._record_hidden(element)
                 element.start, element.changed = self._pos, not element.changed
-        if shown and len(self._open) - index > _MAX_UNCLOSED:
+        # Walk only surviving elements. An arbitrary number of inline tags may have
+        # ended together, leaving empty slots between a block and its new parent.
+        inside = []
+        around = self._around(len(self._open))
+        while around > index and len(inside) < _MAX_UNCLOSED:
+            inside.append(around)
+            around = self._around(around)
+        if around > index:
             self._root.doubtful = True
-        elif shown:  # The blocks that stay open are no longer inside what had no box.
-            for i in range(index + 1, len(self._open)):
-                around, element = self._around(i), self._open[i]
-                outside = self._open[around] if around >= 0 else None
+        else:
+            outside = self._open[around] if around >= 0 else None
+            for i in reversed(inside):
+                element = self._open[i]
                 element.unboxed = self._is_unboxed(element.style, outside)
+                item = outside is not None and outside.lays_at >= 0 and not element.style.contents
+                self._inherit_text_style(element, outside, element.style.box or item)
+                outside = element
         self._track_visibility()
 
     def _close_from(self, index: int, *, implied: bool = False) -> None:
@@ -3487,6 +3504,7 @@ class _FilingHTMLParser(HTMLParser):
             ):
                 if indexes and indexes[-1] == len(self._open):
                     indexes.pop()
+            self._trim_ended_boxes()
             self._record_hidden(element)
             self._note_placed(len(self._open), element)
             if element.shadow:  # What it holds may lie over any text.
@@ -4006,10 +4024,9 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _BLOCK_TAGS:
             self._newline()
 
-    def _note_turn(self) -> None:
+    def _note_turn(self, around: _OpenElement | None) -> None:
         """Doubt the block here, as a sign in its text turns around what follows in it."""
-        here = self._around(len(self._open))
-        if here >= 0 and (self._open[here].unboxed or self._open[here].tag in _MUTE_TAGS):
+        if around is not None and (around.unboxed or around.tag in _MUTE_TAGS):
             return
         block = self._open[self._blocks_at[-1]] if self._blocks_at else None
         if block is None or not block.style.alone:
@@ -4036,11 +4053,13 @@ class _FilingHTMLParser(HTMLParser):
             return
         if not data.isspace():
             self._reopen()  # Unclosed formatting tells how the text looks, and whether it shows.
+        here = self._around(len(self._open))
+        around = self._open[here] if here >= 0 else None
         if not data.isascii() and not _RIGHT_TO_LEFT.isdisjoint(
             map(unicodedata.bidirectional, set(data))
         ):
-            self._note_turn()
-        signs = bool(self._open) and self._open[-1].symbols and _shows_signs(data)
+            self._note_turn(around)
+        signs = around is not None and around.symbols and _shows_signs(data)
         if self._table_stack and self._table_stack[-1].cell_parts is not None:
             cell_parts = self._table_stack[-1].cell_parts
             normalized = " ".join(data.split())
@@ -4057,18 +4076,18 @@ class _FilingHTMLParser(HTMLParser):
             self._run_has_letter |= not signs and any(map(str.isalpha, data))
         if self._open_at["style"]:
             self._sheet.append(data)
-        spaces = self._open[-1].white_space if self._open else "normal"
+        spaces = around.white_space if around else "normal"
         keeps = spaces not in ("normal", "nowrap", "initial")
         self._starts_line |= keeps and "\n" in data[: len(data) - len(data.lstrip())]
         if not data.isspace():
             text = data.strip(_ZERO_WIDTH + " \n\xa0")
             self._soft_break |= not text and not _SOFT_BREAKS.isdisjoint(data)
             if text and not self._inert_at and self._shows_text():
-                self._note_overlap(text, data)
+                self._note_overlap(text, data, around)
                 self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
-            if signs and len(text) > 3:
-                self._open[-1].boxed = True
-        elif self._open and self._open[-1].thin and not self._inert_at and self._shows_text():
+            if around and signs and len(text) > 3:
+                around.boxed = True
+        elif around and around.thin and not self._inert_at and self._shows_text():
             self._line_gap = True
         start = self._pos
         self._append_data(data)
