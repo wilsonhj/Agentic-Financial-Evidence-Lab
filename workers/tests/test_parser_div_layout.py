@@ -300,6 +300,11 @@ def test_an_unclosed_hiding_tag_hides_what_follows(tag: str, hiding: str) -> Non
         ("<p>Cash <ruby>A<rp>(<rt>x<rp>)</ruby> grew.</p>", ["Cash A", "x", "grew."]),
         ("<p><ruby><rtc hidden>a<rt>b<rb>Shown</ruby></p>", ["Shown"]),
         ("<p>Cash <rp>(<rt>x<rp>)</p>", ["Cash"]),  # Outside a <ruby>, none ends another.
+        # Nor does one in a drawing or a formula.
+        ("<p><ruby>Cash<math><rt style=display:none>x<rt><mtext>y</math></ruby></p>", ["Cash"]),
+        ("<p><ruby>Cash<svg><rt style=display:none>x<rt><desc>y</svg></ruby></p>", ["Cash"]),
+        ("<p><ruby>Cash<math><mtext><rt hidden>x<rt>y</math></ruby></p>", ["Cash"]),
+        ("<p><ruby>Cash<math></math><rp>(<rt>Seen</ruby></p>", ["Cash", "Seen"]),
         ("<dl><dd hidden>Draft<dl><dt>Inner</dl>Tail<dt>Shown</dl>", ["Shown"]),
         ("<dl><dd hidden><table><tr><td><dt>Draft</td></tr></table>x<dt>Shown</dl>", ["Shown"]),
         ("<ul><li hidden><section><li>Draft</section>x<li>Shown</ul>", ["Shown"]),
@@ -394,11 +399,20 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         ("width:300px;aspect-ratio:1", "top:40%", ["Costs:"]),
         *(("height:fit-content", "top:40%", None), ("min-height:inherit", "top:40%", None)),
         *(("height:var(--h)", "bottom:-40%", ["Costs:"]), ("", "top:18px", ["Costs:"])),
+        *(("", "top:0%;top:calc(18px)", ["Costs:"]), ("", "top:40%;top:var(--t)", ["Costs:"])),
+        ("", "top:calc(9px)!important;top:4%", ["Costs:"]),
+        *(
+            ("height:auto!important;height:inherit", "top:40%", None),
+            ("", "top:0!important;top:9em", None),
+        ),
         *(("", "top:40%;top:18px", ["Costs:"]), ("", "top:18px;top:40%", None)),
     ):
         moved = f'<i style="{near}{offset}">10</i>'
         assert _texts(_parse(share.format(around, moved))) == (texts or ["Costs: 10"]), offset
-    raised = f'style="{near}top:-3.5pt"'
+    small = '<div style="font-size:8px">Costs: <i style="{}">10</i></div>'
+    for style, texts in (("top:-13px", ["Costs:"]), ("top:4px", ["Costs:"]), ("top:-5px", None)):
+        assert _texts(_parse(small.format(near + style))) == (texts or ["Costs: 10"]), style
+    raised = f'style="{near}top:-3.5pt;font-size:6.5pt"'
     mark = f"<b {raised}><a {raised}>(1)</a></b>"
     assert _texts(_parse(f"<div>Costs{mark} grew.</div>")) == ["Costs (1) grew."]
     steps = f'<b style="{near}top:3px">' * 4 + "10" + "</b>" * 4
@@ -479,9 +493,9 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
     for style in ("order:1", "flex-direction:row-reverse", "flex-flow:wrap-reverse"):
         assert _texts(_parse(f'<div style="{style}">Up</div>')) == ["Up"], style
     copied = '<b style="display:inherit"><i style="order:1">10</i><i>20</i></b>'
-    assert _texts(_parse(f'<div>x <span style="display:inline-flex">{copied}</span></div>')) == [
-        "x"
-    ]
+    for around in ("{}", '<b style="display:contents">{}</b>', '<b style="display:inherit">{}</b>'):
+        flex = f'<span style="display:inline-flex">{around.format(copied)}</span>'
+        assert _texts(_parse(f"<div>x {flex}</div>")) == ["x"], around
     # A move to the side may put one word before another.
     line = '<div>Costs were <i style="{}">10</i> <i style="{}">20</i> in all.</div>'
     near = "position:relative;left"
@@ -494,7 +508,8 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         *((f"display:inline-block;{near}:40px", ""), ("display:inline-block;translate:40px", "")),
         ("display:inline-block;transform:translateX(40px)", ""),
         ("", "display:inline-block;text-indent:-60px"),
-        # What a browser ignores changes nothing.
+        # Small moves add up, and what a browser ignores changes nothing.
+        ("position:relative;left:5px;margin:0 -5px", ""),
         *((f"{near}:40px;inset:{bad}", "") for bad in ("0 0 0 0 0", "0 0 x 0", "0 initial")),
         *((f"{near}:40px;left:0x", ""), ("margin:0 -60px;margin-inline:0 0 0", "")),
         ("margin-right:-60px;margin-right:calc(x)", ""),
@@ -543,6 +558,11 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
         "position:var(--position);left:40px",  # Some filings lay out every page this way.
     ):
         assert _texts(_parse(line.format(style, ""))) == ["Costs were 10 20 in all."], style
+    for count, texts in ((1, ["Costs were 10 20 in all."]), (8, ["Costs were 10", "in all."])):
+        nested = f'<b style="{near}:5px">' * count + "20" + "</b>" * count
+        assert _texts(_parse(f"<div>Costs were 10 {nested} in all.</div>")) == texts
+    block = f'<b style="{near}:5px"><span style="display:block">' * 8 + "Up"
+    assert _texts(_parse(f"<div>{block}")) == ["Up"]  # Each block is a line of its own.
     inherited = (
         '<div style="margin-right:-80px">Costs were <i style="margin-right:inherit">10</i> 20'
     )
@@ -1094,6 +1114,7 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
             for pushed in (
                 *("flex;justify-content:flex-end", "flex;justify-content:unsafe center"),
                 *("flex;justify-content:var(--j)", "grid;justify-content:end"),
+                "flex;justify-content:inherit",
                 *("grid;place-content:safe end right", "-webkit-box;-webkit-box-pack:end"),
                 "flex;flex-direction:column;align-items:flex-end",
             )
@@ -1120,6 +1141,7 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
     for around, style in (
         *((column, "align-self:flex-end"), ("", "float:right"), placed),
         ("", "display:flex;justify-content:flex-end"),
+        (column, "align-self:inherit"),
         ("display:grid;grid-template-columns:0", "justify-self:end"),
         *(
             (f"display:grid;grid-template-columns:0;justify-items:start;place-items:{items}", "")
@@ -1152,12 +1174,19 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
         *((f"{column};width:0;align-items:end", "left"), ("width:0", "space-between")),
         (f"{row};width:0;justify-content:end", "baseline"),
         (f"{row};width:0;place-content:end", "start auto"),
-        (f"{row};height:0;align-items:start;place-items:end legacy right", "left"),
+        (f"{row};height:0;align-items:end", "anchor-center"),  # Or it does the same.
         (f"{row};height:0;align-items:start;place-items:end right legacy", "left"),
+        (f"{row};height:0;align-items:start;place-items:center legacy", "left"),
+        (f"{row};height:0;align-items:start;place-items:end legacy right", "left"),
+        (f"{row};height:0;align-items:start;place-items:center legacy right", "left"),
+        (f"{row};height:0;align-items:start;place-items:center legacy center", "left"),
+        (f"{row};height:0;align-items:first end", "left"),
     ):
         prop = around.split(";")[-1].split(":")[0]
         texts = _texts(_parse(box.format(f"{around};{prop}:{ignored}", "")))
         assert texts == (["Draft."] if prop == "width" else []), (around, ignored)
+    reset = f"{row};width:0;justify-content:end;place-content:baseline"
+    assert _texts(_parse(box.format(reset, ""))) == ["Draft."]
     kept = f"{column};width:0;align-items:start;align-items:right"
     assert _texts(_parse(box.format(kept, ""))) == ["Draft."]
     # In a short box, the other direction counts.
@@ -1184,8 +1213,17 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
     # One with a place of its own is placed from the box around it that has a position.
     right = '<span style="position:absolute;right:0">Draft.</span>'
     nested = f'<div style="position:relative;width:0"><div style="{{}}">{right}</div></div>'
-    assert _texts(_parse(nested.format("width:300px"))) == []
+    for place in ("", ";position:var(--p)", ";position:inherit", ";position:static"):
+        assert _texts(_parse(nested.format(f"width:300px{place}"))) == [], place
     assert _texts(_parse(nested.format("width:300px;position:relative"))) == ["Draft."]
+    # A box may be as low as the one around it.
+    for outer, tied, texts in (
+        *(("", "height:100%", []), ("", "height:inherit", []), (row, "", [])),
+        *(("", "", ["Draft."]), ("", "height:90px", ["Draft."])),
+    ):
+        for own, style in ((f"{row};align-items:flex-end", ""), (row, "align-self:flex-end")):
+            html = f'<div style="height:0;{outer}">{box.format(f"{own};{tied}", style)}</div>'
+            assert _texts(_parse(html)) == texts, (outer, tied, style)
 
 
 @pytest.mark.parametrize("tag", ['<img style="width:1px">', "<embed>", '<input style="x:y">'])
@@ -1286,6 +1324,11 @@ def test_a_button_does_not_inherit_a_font_size_of_zero() -> None:
 
 
 def test_a_hidden_element_that_ends_early_hides_the_block_in_it_so_far() -> None:
+    # A browser gives up after eight blocks, so that the text stays inside the hidden element.
+    for blocks, texts in ((7, ["Up", "Later."]), (8, []), (9, [])):
+        shown = '<div style="visibility:visible">Draft' + "<div>" * (blocks - 1)
+        html = f'<b style="visibility:hidden">x{shown}</b>Up{"</div>" * blocks}<div>Later.</div>'
+        assert _texts(_parse(html)) == texts, blocks
     for hiding, showing in (
         ("font-size:0", '<div style="font-size:12px">'),
         ("font-size:0", "<button>"),
@@ -1399,6 +1442,9 @@ def test_a_size_that_only_starts_from_the_one_around_it_is_its_own(size: str) ->
         ('html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://x"', []),
         ('html PUBLIC "HTML"', ["Cash"]),
         ('html PUBLIC "HTML 5"', []),
+        ('html PUBLIC "HTML\n"', []),
+        ('html PUBLIC "-//W3O//DTD W3 HTML Strict 3.0//EN//\n"', []),
+        ('html PUBLIC "-/W3C/DTD HTML 4.0 Transitional/EN\n"', []),
         ('html PUBLIC "-//W3O//DTD W3 HTML Strict 3.0//EN//"', ["Cash"]),
         ('html PUBLIC "-/W3C/DTD HTML 4.0 Transitional/EN"', ["Cash"]),
         ("html PUBLIC \"-//O'Reilly and Associates//DTD HTML 2.0//EN\" 'x'", ["Cash"]),
@@ -1424,7 +1470,8 @@ def test_an_old_doctype_is_none(doctype: str, texts: list[str]) -> None:
     [
         *((" \n<!-- x -->", []), ("\ufeff", []), ("<?xml version='1.0'?>", []), ("&#32;", [])),
         *(("Exhibit 99.1 ", ["Cash"]), ("&nbsp;", ["Cash"]), ("</p>", ["Cash"])),
-        *(("<p></p>", ["Cash"]), ("<meta>", ["Cash"])),
+        *(("<p></p>", ["Cash"]), ("<meta>", ["Cash"]), ("\ufeff ", []), ("\ufeff\ufeff", ["Cash"])),
+        *((" \ufeff", ["Cash"]), ("&#xfeff;", ["Cash"]), ("\ufeff&#xfeff;", ["Cash"])),
         *(('<!DOCTYPE html PUBLIC "HTML">', ["Cash"]), ("<!DOCTYPE html>", [])),
     ],
 )
