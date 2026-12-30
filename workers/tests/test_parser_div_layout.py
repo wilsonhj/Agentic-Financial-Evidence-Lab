@@ -1201,12 +1201,18 @@ def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
     assert _texts(_parse('<div><font face="Wingdings">\xd8</font></div>')) == []
     for font in (  # The last one does not count.
         "font-family:Wingdings!important;font-family:Arial",
+        *("font-family:Arial;font-family:var(--x,Wingdings)", "--x:Symbol;font-family:var(--x)"),
         *("font-family:Wingdings;font:bogus", "font-family:Wingdings;font-family:1"),
         *("font:9pt Wingdings;font:9pt", "font:9pt Wingdings!important;font:9pt Arial"),
     ):
         assert _texts(_parse(f'<div style="{font}">Draft figure.</div>')) == [], font
     for font in (
         "font-family:Arial!important;font-family:Wingdings",
+        *(
+            "font-family:Wingdings;font-family:var(--x,Arial)",
+            "font-family:Webdings;font-family:var(--x)",
+        ),
+        "--x:Arial;font-family:Wingdings;font-family:var(--x)",
         *("font-family:Arial;/*font-family:Wingdings*/", "font-family:Arial;font:1 Wingdings"),
         *("font-family:Arial;font-family:Wingdings 2", "font-family:Wingdings;font:9pt Arial"),
     ):
@@ -3320,10 +3326,45 @@ def test_only_new_lines_end_the_reach_of_a_low_box() -> None:
         *("One <div hidden>x</div> two", 'One<br style="display:none">two', "One <x-a>two</x-a>"),
         'One <div style="display:inline">two</div> <div style="display:inline">three</div>',
         'One <div style="display:inline-block">two</div>',
+        *("One <span hidden><br></span>two", 'One <b style="display:none"><i><br></i></b>two'),
+        *("One <button>two</button> three", "One <marquee>two</marquee> three"),
+        "One <button>two<br>three</button> four",
     ):
         assert _texts(_parse(f"{low}<div>{line}</div>")) == [], line
         assert _texts(_parse(f"{low}<div>{line}</div><div>Next.</div>")) == ["Next."], line
     assert _texts(_parse(f"{low}<div>One.<br>Two.</div><div>Next.</div>"))[-1] == "Next."
+    for style in ("float:left", "display:inline-block", "display:inline-table"):
+        for inside in ("<br>", "<div></div>", "<p></p>"):
+            apart = f'<div>One <span style="{style}">{inside}</span>two</div>'
+            assert _texts(_parse(low + apart)) == [], (style, inside)
+    columns = "".join(f'<div style="float:left">{text}</div>' for text in ("Q1", "Q2", "Q3", "Net"))
+    assert _texts(_parse(low + columns)) == []
+    # A margin in a line may push the rest of it to the next one.
+    wide = '<b style="margin-left:90px">x</b> ' * 9
+    for box in (
+        f'<div style="height:0">{wide}</div>',
+        f'<div style="height:0"><i>{wide}</i></div>',
+    ):
+        assert _texts(_parse(f"{box}<div>One.</div>" + "<div>Two.</div>" * 9)) == []
+
+
+def test_each_kind_of_block_and_line_break_starts_a_line_after_a_low_box() -> None:
+    low = '<div style="height:0">Note.</div>'
+    for lines in (
+        '<span style="display:block">One.</span><span style="display:block">Two.</span>',
+        '<div style="display:flow-root">One.</div><div style="display:flow-root">Two.</div>',
+        '<div>One.</div><br style="clear:both">Two.',
+        '<div>One.</div><br style="page-break-before: always;">Two.',
+        *("<div>One.</div>Two.", "<div><div>One.</div></div>Two."),
+    ):
+        assert _texts(_parse(low + lines))[-1:] == ["Two."], lines
+    assert _texts(_parse(f'{low}One <br style="clear:both;display:none">two.')) == []
+    assert _texts(_parse(f"{low}One <span hidden><div>x</div></span>two.")) == []
+    for style in ("margin:0", "margin:0;padding:0", "page-break-before:always", "mso-a:b"):
+        page = f'<body style="{style}">{low}<div>One.</div><div>Two.</div>'
+        assert [span.text for span in parse_filing(page.encode()).spans] == ["Two."], style
+    ignored = low.replace("height:0", "height:0;logical-height:9px")
+    assert _texts(_parse(f"{ignored}<div>One.</div><div>Two.</div>")) == ["Two."]
 
 
 def test_leading_inline_fact_is_part_of_the_same_overlapping_line() -> None:
@@ -3356,6 +3397,46 @@ def test_zero_line_height_can_overlap_even_short_text_in_a_narrow_box() -> None:
     ):
         page = f'<div style="font:16px/0 monospace;{width}">{text}</div>'
         assert _texts(_parse(page)) == ["Revenue declined last quarter."], width
+
+
+def test_any_width_tells_whether_a_low_line_wraps() -> None:
+    text = "Revenue declined last quarter."
+    page = '<div style="line-height:0;{}">' + text + "</div>"
+    for width in (
+        *("width:80px", "width:60pt", "width:1in", "width:5em", "max-width:80px", "width:10%"),
+        *("width:9vw", "width:min-content", "width:calc(1px + 1em)", "padding:0 370px"),
+        *("width:400px;font-size:40px", "width:400px;font-size:300%", "width:80px;min-width:9px"),
+    ):
+        assert _texts(_parse(page.format(width))) == [], width
+        nested = f'<div style="{width}">{page.format("")}</div>'
+        assert _texts(_parse(nested)) == [], width
+    for width in (
+        *("width:400px", "width:300pt", "width:5in", "width:30em", "width:50%", "width:auto"),
+        *("width:80px;min-width:400px", "width:80px;white-space:nowrap", "margin:0 auto"),
+        *("width:80px;white-space:pre", "width:300px;font-size:8pt", "max-width:none"),
+    ):
+        assert _texts(_parse(page.format(width))) == [text], width
+    child = f'<div style="width:10ch">{page.format("width:400px")}</div>'
+    assert _texts(_parse(child)) == [text]
+    spaces = page.format("width:320px").replace(" declined ", " " * 40 + "declined" + " " * 40)
+    assert _texts(_parse(spaces)) == [text]
+
+
+def test_line_breaks_that_a_style_keeps_lie_over_each_other() -> None:
+    lines = "Revenue was 123.\nCosts were 456."
+    for style in ("pre", "pre-line", "pre-wrap", "break-spaces", "preserve nowrap", "var(--x)"):
+        page = f'<div style="line-height:0;white-space:{style}">{{}}</div>'
+        for text in (
+            lines,
+            lines.replace("\n", "<b>\n</b>"),
+            lines.replace("\n", "\n<b>") + "</b>",
+        ):
+            assert _texts(_parse(page.format(text))) == [], (style, text)
+        assert _texts(_parse(page.format("\nRevenue rose.\n"))) == ["Revenue rose."], style
+    assert _texts(_parse(f'<pre style="line-height:0"><div>{lines}</div></pre>')) == []
+    for style in ("normal", "nowrap", "initial"):
+        page = f'<div style="line-height:0;white-space:{style}">{lines}</div>'
+        assert _texts(_parse(page)) == [lines.replace("\n", " ")], style
 
 
 def test_one_line_is_not_over_itself() -> None:

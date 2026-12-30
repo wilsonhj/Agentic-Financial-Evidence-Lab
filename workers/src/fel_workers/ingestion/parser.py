@@ -186,6 +186,7 @@ _CSS_STRING_OR_COMMENT = re.compile(
 )
 _SPACING = ("letter-spacing", "word-spacing")
 _SIDES = ("top", "right", "bottom", "left")
+_LETTER = 10  # About how many pixels wide a letter of the usual size is, at most.
 _MAX_VALUE = 1000  # No filer writes a longer one; it bounds the work.
 _LOGICAL_SIDES = tuple(
     f"{axis}{end}" for axis in ("block", "inline") for end in ("", "-start", "-end")
@@ -449,7 +450,7 @@ _VALID = {
     "visibility": re.compile(r"visible|hidden|collapse|initial|inherit|unset|revert(?:-layer)?|\?"),
     "font-size": re.compile("zero|own|relative"),
     "white-space": re.compile(
-        r"normal|nowrap|pre(?:-line|-wrap)?|break-spaces|initial|unset|inherit"
+        r"normal|nowrap|pre(?:-line|-wrap)?|break-spaces|initial|unset|inherit|\?|[a-z-]+ [a-z-]+"
     ),
     "letter-spacing": re.compile(
         rf"normal|0|{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
@@ -558,13 +559,17 @@ _DOWNWARD = ("margin", "margin-bottom", "margin-block", "margin-block-end", "-we
 _START = re.compile(r"(?:-webkit-)?(?:margin|padding)-(?:inline|start)")
 # Text with no other style and in no other tags is as high as its lines, or lower.
 _PLAIN_STYLES = frozenset(
-    "background-color color font font-family font-size font-style font-weight text-align"
-    " text-decoration".split()
+    "background-color break-after break-before break-inside clear color font font-family font-size"
+    " font-style font-weight orphans page-break-after page-break-before page-break-inside"
+    " text-align text-decoration widows".split()
 )
 # So it is between margins that leave it enough room.
 _SPACED = re.compile(r"(margin|padding)(-top|-bottom|-left|-right)?")
 _SPACE = re.compile(rf"auto|0|({_NUMBER})(p[txc]|in|cm|mm|q|r?em)")
 _FONT_UNIT = re.compile(r"\(|(?<=[0-9.])[a-z%]+")
+_BREAK_STYLE = re.compile(
+    rf"(?:\s*(?:{'|'.join(sorted(_PLAIN_STYLES))})\s*:[^;:/\\(]*+(?:;|$))*+\s*"
+)
 _FONT_UNITS = frozenset("px pt pc in cm mm q em %".split())
 _INLINE_TAGS = frozenset("a abbr acronym b cite em font i small span strong sub sup u".split())
 _PLAIN_TAGS = _INLINE_TAGS | {"body", "div", "html", "p", "ix:nonnumeric", "ix:nonfraction"}
@@ -621,6 +626,7 @@ _HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
 _VARIABLE = re.compile(rf"(?<![a-z-])(?:var|env|attr){_HELD}")
 _TAKES_VARIABLE = re.compile(r"(?<![a-z-])var\( ?(--[^ (),]*+)")
 _SETS_VARIABLE = re.compile(r"(?<![^\s;{}])(--[^\s:;(){},]*+)\s*+:")
+_VARIABLE = re.compile(r"var\( ?(--[^ (),]*+) ?(?:,([^()]*+))?\)")
 _FALLBACK = re.compile(r"var\( ?(--[^ (),]*+) ?(?:, ?([a-z-]++) ?)?\)")
 _COLOR_FUNCTION = re.compile(
     rf"(?<![a-z-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark){_HELD}"
@@ -955,9 +961,12 @@ class _Style:
     low: bool = False  # What follows may lie over its text.
     thin: bool | None = None  # The same for its lines, or None as around it.
     rough: bool = field(default=False, compare=False)  # Its text may have any height.
-    # Explicit min, preferred and max widths in ch, for estimating wraps on very low lines.
-    columns: tuple[float, float | None, float] | None = None
-    wraps_text: bool | None = None
+    widths: dict[str, str] = field(default_factory=dict, compare=False)
+    """The least, usual and largest width that it asks for, to tell if a low line wraps."""
+    scale: tuple[float, float] = field(default=(0, 0), compare=False)
+    """How large its font may be, next to the usual one, and to that around it; or 0."""
+    white_space: str = ""  # How it wraps and keeps spaces, if it tells.
+    starts_line: bool = False  # It is a block, which stands on lines of its own.
     padded: bool = field(default=False, compare=False)  # Its text may start lower in it.
     inset: float = field(default=0.0, compare=False)
     """How many pixels narrower than the box around it it is, at most."""
@@ -997,8 +1006,10 @@ class _OpenElement:
     thin: bool = False  # The lines in it may lie over each other.
     low: bool = False  # It, or a box around it, may be too low for its text.
     rough: bool = False  # Its text may have any height.
-    line_limit: float = 80
-    wraps_text: bool = True
+    line_width: float = 800  # How many pixels its lines may be wide,
+    letter: float = 1.0  # and how large its letters, next to the usual ones.
+    white_space: str = "normal"
+    starts_line: bool = False  # What follows it stands on a new line.
     inset: float = 0.0  # How many pixels narrower than the page it is, at most.
     beside: bool = False  # It may stand next to what comes before it.
     symbols: bool = False  # Its letters look like signs.
@@ -1320,6 +1331,34 @@ def _space(value: str) -> float | None:
     sides = [_SPACE.fullmatch(side) for side in value.split(" ")]
     widths = [float(side[1] or 0) * _PIXELS[side[2] or ""] if side else -1 for side in sides]
     return max(widths) if min(widths) >= 0 else None
+
+
+def _line_width(value: str, around: float, letter: float) -> float:
+    """About how many pixels wide a width is. One that cannot be told is 0."""
+    if value in ("auto", "none", "max-content", "fit-content", "stretch", *_INHERITS, "initial"):
+        return around
+    size = _SIZE.fullmatch(value)
+    if size is None:
+        return 0
+    if size[2] == "%":
+        return around * float(size[1]) / 100
+    if size[2] in ("em", "ch"):
+        return float(size[1]) * (16 if size[2] == "em" else _LETTER) * letter
+    told = size[2] in ("", "px", "pt", "pc", "in", "cm", "mm", "q")
+    return float(size[1]) * _PIXELS[size[2]] if told else 0
+
+
+def _font_scale(value: str, *, own: bool) -> float:
+    """How large a font size may be: next to that around it, or else to the usual one."""
+    if value in ("medium", "small", "x-small", "xx-small", "smaller"):
+        return 1
+    units = set(_FONT_UNIT.findall(_LINE_HEIGHT.sub("", value)))
+    if not units or not units <= _FONT_UNITS:
+        return 100  # It is not worked out here.
+    sizes = re.findall(rf"(?<![a-z0-9.])({_NUMBER})([a-z]+|%)", _LINE_HEIGHT.sub("", value))
+    shares = {"em": 1.0, "%": 0.01}
+    known = (float(n) * (_PIXELS[unit] / 16 if own else shares.get(unit, 100)) for n, unit in sizes)
+    return max(known, default=100)
 
 
 def _is_low(size: str, *, line: bool) -> bool:
@@ -1785,7 +1824,9 @@ def _style(
     # Nothing in its style may make its text higher than a line.
     usual = tag != "font" or "size" not in attrs
     lows: dict[str, tuple[bool, bool | None]] = {}  # The same, and it may be too low for a line.
-    widths: dict[str, tuple[bool, float | None]] = {}  # Explicit line widths in characters.
+    widths: dict[str, tuple[bool, str]] = {}  # The same for its widths, by what they limit.
+    keeps_lines = tag in ("listing", "plaintext", "pre", "textarea", "xmp")
+    customs: dict[str, str] = {}  # The variables that it sets itself.
     places: dict[str, set[str]] = {}  # In a grid.
     tracks: dict[str, list[str]] = {}  # All that are set for one, by the rest of the name.
     # Filers place logos and charts this way, so an image does not count.
@@ -1827,6 +1868,7 @@ def _style(
         if value in ("", "?") or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
         if name.startswith("--"):
+            customs[name] = value
             continue  # A variable does nothing by itself.
         name = "opacity" if name == "-webkit-opacity" else _PREFIXED.sub("", name)
         if len(value) > _MAX_VALUE and (zero := _LONG_ZERO.fullmatch(value)):
@@ -2021,6 +2063,11 @@ def _style(
             continue
         ignored = name == "font" and not _font_size(name, value, unitless)[0]
         if name in ("font", "font-family") and not ignored and (mark or not faces[0]):
+            if name == "font-family" and (stands := _VARIABLE.fullmatch(value)):
+                if stands[1] in customs:
+                    value = customs[stands[1]].lower()
+                elif variables.isdisjoint(("?", stands[1])):
+                    value = "inherit" if stands[2] is None else stands[2].strip()
             family = _family(value) if name == "font" else value
             if value in _INHERITS:
                 faces = (bool(mark), None)
@@ -2032,8 +2079,11 @@ def _style(
             usual = usual and widest is not None
             style.padded |= margin[1] == "padding"
             style.inset += 0 if margin[2] in ("-top", "-bottom") else 2 * (widest or 0)
+        elif name == "display" and value in ("block", "flow-root", "inline", "list-item"):
+            pass
         elif name not in _PLAIN_STYLES and name != "line-height" and not heights:
-            usual = False
+            # A browser ignores these.
+            usual = usual and (_LOW.fullmatch(name) is not None or name.startswith("mso-"))
         for of, height in heights:
             line = of == "line-height"
             plain_number = re.fullmatch(_NUMBER, height) and float(height) != 0
@@ -2050,6 +2100,11 @@ def _style(
             if size in ("own", "relative"):
                 factor = _font_factor(value, own=size == "own")
                 fonts[size] = min(fonts.get(size, math.inf), factor)
+                scale = _font_scale(value, own=size == "own")
+                style.scale = (
+                    max(style.scale[0], scale if size == "own" else 0),
+                    max(style.scale[1], scale if size == "relative" else 0),
+                )
                 # A larger one counts as 1, and one that is not known as the least it may be.
                 usual = usual and factor < 1 and _FONT_UNITS.issuperset(_FONT_UNIT.findall(value))
             value = size
@@ -2085,10 +2140,10 @@ def _style(
         if width := _LINE_WIDTH.fullmatch(name):
             limit = width[1] or width[2] or ""
             allowed = _HEIGHT["max-" if limit == "max-" else ""]
-            if allowed.fullmatch(value) and (mark or not widths.get(limit, (False, None))[0]):
-                length = _SIZE.fullmatch(value)
-                columns = float(length[1]) if length and length[2] == "ch" else None
-                widths[limit] = (bool(mark), columns)
+            if allowed.fullmatch(value) and (mark or not widths.get(limit, (False, ""))[0]):
+                widths[limit] = (bool(mark), value)
+        if name == "white-space-collapse" and value != "collapse":
+            keeps_lines = True
         if name in _BOX and name != "line-height":
             length = _SIZE.fullmatch(value)
             told = length is not None and length[2] in ("px", "pt", "pc", "in", "cm", "mm", "q")
@@ -2196,11 +2251,12 @@ def _style(
     style.papers = frozenset(papers) if painted else None
     style.veils = frozenset(veils)
     won = {name: value for name, (_, value) in wins.items()}
-    if widths:
-        chars = {key: n for key, (_, n) in widths.items() if n is not None}
-        style.columns = (chars.get("min-", 0), chars.get(""), chars.get("max-", 80))
-    if "white-space" in won and won["white-space"] not in _INHERITS:
-        style.wraps_text = won["white-space"] != "nowrap"
+    style.widths = {limit: width for limit, (_, width) in widths.items()}
+    style.white_space = won.get("white-space", "pre" if keeps_lines else "")
+    if style.white_space in _INHERITS:
+        style.white_space = ""
+    elif style.white_space == "?" or " " in style.white_space:
+        style.white_space = "pre-wrap"  # It may keep the lines, and wrap them.
     space = won.get("letter-spacing", "inherit")
     if space == "?" or any(map(_MAY_HIDE["letter-spacing"].fullmatch, _in_two_units(space))):
         style.doubtful = True
@@ -2307,6 +2363,9 @@ def _style(
     unseen = style.unseen and tag not in _MUTE_TAGS and display == ""  # As browsers have it.
     style.unboxed = dropped or unseen or (by_attribute and not until)
     style.alone = display in ("", "block") and tag in _BLOCKS and tag not in ("applet", "object")
+    style.starts_line = not apart and (
+        display in ("block", "flow-root", "list-item") or (display == "" and tag in ("div", "p"))
+    )
     # The line goes on beside an image with a place of its own.
     aside = apart and tag in _VOID_TAGS
     style.breaks = not (style.contents or aside) and (
@@ -2508,7 +2567,7 @@ class _FilingHTMLParser(HTMLParser):
         self._low_is_rough = False  # Whether it may be of any height.
         self._starts_line = True  # Whether the next text may start a line,
         self._surely_starts_line = False  # and whether it does.
-        self._line_length = 0
+        self._line_length = 0.0  # How many pixels long the line is so far.
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -2622,10 +2681,14 @@ class _FilingHTMLParser(HTMLParser):
                     share = 0.4 if around and around.rough else 1
                     self._lines_over += min(left * font, 1) * share
         if around and around.thin and not around.low:
-            self._line_length = len(data) + (0 if starts else self._line_length)
+            keeps = around.white_space in ("pre", "pre-wrap", "break-spaces")
+            length = len(data if keeps else " ".join(data.split())) * _LETTER * around.letter
+            self._line_length = length + (0 if starts else self._line_length)
             if starts or self._low_from is None:
                 self._note_low(self._pos, 1)
-            if self._line_length > (around.line_limit if around.wraps_text else 80):
+            kept = around.white_space not in ("normal", "nowrap", "initial") and "\n" in data
+            wraps = around.white_space not in ("nowrap", "pre")
+            if kept or (wraps and self._line_length > around.line_width):
                 self._lies_under = True
 
     def _note_low(self, start: int, lines: int) -> None:
@@ -2947,22 +3010,41 @@ class _FilingHTMLParser(HTMLParser):
             or tag not in _PLAIN_TAGS
             or self._open[-1].inset > 200  # Its text may take more lines than usual.
         )
-        self._open[-1].wraps_text = (
-            host.wraps_text if style.wraps_text is None else style.wraps_text
-        )
-        columns = host.line_limit
-        if in_box and style.columns:
-            minimum, preferred, maximum = style.columns
-            columns = max(minimum, min(maximum, columns if preferred is None else preferred))
-        self._open[-1].line_limit = min(80, columns)
-        self._open[-1].beside = parent.beside or style.lays or style.floats or style.inline
+        self._open[-1].white_space = style.white_space or host.white_space
+        letter = max(style.scale[0], style.scale[1] * host.letter) or host.letter
+        if tag in ("big", *_HEADING_LEVELS) or (tag == "font" and "size" in dict(attrs)):
+            letter *= 3  # Its own size is not looked up.
+        self._open[-1].letter = letter = min(letter, 100)
+        self._open[-1].line_width = line_width = host.line_width
+        if in_box:
+            least, usual, most = (
+                _line_width(style.widths.get(limit, "auto"), line_width, letter)
+                for limit in ("min-", "", "max-")
+            )
+            if "" not in style.widths:
+                usual = max(usual - style.inset, 0)
+            if "max-" in style.widths:
+                usual = min(usual, most)
+            if "min-" in style.widths and style.widths["min-"] not in ("auto", "initial"):
+                usual = max(usual, least)
+            self._open[-1].line_width = min(usual, 800)
+        # In a box in a line, what starts a line does so only there.
+        own_line = style.box and not style.starts_line
+        own_line = own_line and (not style.alone or tag in ("button", "marquee"))
+        self._open[-1].beside = (
+            parent.beside or style.lays or style.floats or style.inline or bool(self._floats_at)
+        ) or (own_line and tag not in ("body", "html"))
         if self._open[-1].low or self._open[-1].thin:
             within = (host.low or host.thin) and (self._low_is_rough or tag not in _INLINE_TAGS)
-            self._low_is_rough = self._open[-1].rough or style.padded or within
+            in_line = style.inset > 0 and not style.box  # It makes the line longer.
+            self._low_is_rough = self._open[-1].rough or style.padded or within or in_line
         self._starts_line |= style.box
-        self._surely_starts_line |= style.alone and not (
-            self._open[-1].beside or self._open[-1].unshown
+        self._open[-1].starts_line = (
+            style.box
+            and style.starts_line
+            and not (self._open[-1].beside or self._open[-1].unshown)
         )
+        self._surely_starts_line |= self._open[-1].starts_line
         # The background of the page is that of <html>, or else that of <body>.
         html = self._innermost("html") if tag == "body" else -1
         apart = html >= 0 and (self._open[html].style.papers or {None}) != {None}
@@ -3338,6 +3420,7 @@ class _FilingHTMLParser(HTMLParser):
 
     def _record_hidden(self, element: _OpenElement) -> None:
         style = element.style
+        self._surely_starts_line |= element.starts_line
         if style.low and style.box and self._text_at >= element.start and not self._inert_at:
             self._note_low(element.start, 1 + (self._pos - element.start) // 20)
         if element.covers:
@@ -3613,7 +3696,12 @@ class _FilingHTMLParser(HTMLParser):
         before = self._pos
         if tag not in _INLINE_TAGS:
             self._starts_line = True
-            self._surely_starts_line |= tag == "br" and not {"style", "hidden"} & attr_map.keys()
+            self._surely_starts_line |= (
+                tag == "br"
+                and "hidden" not in attr_map
+                and _BREAK_STYLE.fullmatch((attr_map.get("style") or "").lower()) is not None
+                and not (self._open and (self._open[-1].unshown or self._open[-1].beside))
+            )
             if self._open and (self._open[-1].low or (self._open[-1].thin and tag != "br")):
                 self._low_is_rough = True
         if tag in _BLOCK_TAGS:
@@ -3878,11 +3966,15 @@ class _FilingHTMLParser(HTMLParser):
             self._run_has_letter |= not signs and any(map(str.isalpha, data))
         if self._open_at["style"]:
             self._sheet.append(data)
+        spaces = self._open[-1].white_space if self._open else "normal"
+        keeps = spaces not in ("normal", "nowrap", "initial")
+        self._starts_line |= keeps and "\n" in data[: len(data) - len(data.lstrip())]
         if not data.isspace():
             self._reopen()
             text = data.strip(_ZERO_WIDTH + " \n\xa0")
             if text and not self._inert_at and self._shows_text():
                 self._note_overlap(text)
+                self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
             if self._open and self._open[-1].symbols and len(text) > 3:
                 self._open[-1].boxed = True
         self._append_data(data)
