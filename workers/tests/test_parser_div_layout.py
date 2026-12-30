@@ -587,6 +587,100 @@ def test_inline_level_wrap_counts_gaps_and_outer_width(css: str, gap: str, visib
     assert ("Costs 1" in _texts(_parse(page))) is visible
 
 
+@pytest.mark.parametrize("tag", ["img", 'input type="ImAge"', "embed"])
+def test_image_in_clip_can_lower_text_on_either_side_of_it(tag: str) -> None:
+    page = '<div style="width:400px;height:20px;overflow:hidden">{}</div><div>Up</div>'
+    tall = f'<{tag} src="x" height="99">'
+    for parts in (tall + "Draft figure.", "Draft figure." + tall):
+        assert _texts(_parse(page.format(parts))) == ["Up"]
+    for attrs in (
+        "hidden",
+        'style="display:none"',
+        'style="vertical-align:top"',
+        'style="max-height:9px"',
+        'style="float:left;width:20px"',
+    ):
+        assert "Draft figure." in _texts(
+            _parse(page.format(f'<{tag} {attrs} width="20" height="99">Draft figure.'))
+        )
+    if tag != "embed":  # An absolutely placed embed may cover the text.
+        free = f'<{tag} style="position:absolute;top:0" height="99">Draft figure.'
+        assert "Draft figure." in _texts(_parse(page.format(free)))
+    assert _texts(_parse(page.format(f"<div>Sales</div>{tall}"))) == ["Sales", "Up"]
+    block = f'<{tag} style="display:block" height="99">'
+    assert _texts(_parse(page.format(block + "Draft."))) == ["Up"]
+    assert _texts(_parse(page.format(f"<div>Sales</div>{block}<div>Draft.</div>"))) == [
+        "Sales",
+        "Up",
+    ]
+    assert _texts(_parse(page.format(f'Draft.<{tag} style="display:block" height="99">'))) == [
+        "Draft.",
+        "Up",
+    ]
+    assert "Draft." in _texts(
+        _parse(page.format(f'<{tag} style="height:invalid" height="9">Draft.'))
+    )
+    assert "Draft figure." in _texts(
+        _parse(page.format(f'<{tag} width="20" height="9">Draft figure.'))
+    )
+
+
+@pytest.mark.parametrize("tag", ["img", 'input type="image"', "embed"])
+def test_image_height_inside_a_clip_uses_height_properties_only(tag: str) -> None:
+    page = (
+        f'<div style="height:300px;overflow:hidden"><{tag} src="x" {{}}>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    for size in ('height="280"', "", 'height="50" style="block-size:280px"'):
+        assert "Costs 1" not in _texts(_parse(page.format(size))), size
+    for style in ("line-height:1", "font-size:small", "color:rgb(0,0,0)", "min-height:60px"):
+        assert _texts(_parse(page.format(f'height="50" style="{style}"'))) == [
+            "Costs 1",
+            "Up",
+        ], style
+
+
+@pytest.mark.parametrize(
+    ("height", "items", "visible"),
+    [
+        (
+            60,
+            '<div style="display:inline-block"><div>Revenue from contracts grew in 2025</div></div>'
+            * 3,
+            False,
+        ),
+        (60, '<div style="display:inline-block"><div>X</div></div>' * 3, True),
+        (120, '<img src="x" width="300" height="50">' * 3, False),
+        (120, '<img src="x" style="width:300px" height="50">' * 3, False),
+        (120, '<img src="x" width="100" height="50">' * 3, True),
+        (120, '<img src="x" style="display:block" height="50">' * 3, False),
+        (500, '<img src="x" style="position:absolute;top:0;left:0" height="490">', True),
+        (
+            120,
+            '<div style="display:flex;flex-direction:column;gap:40px">'
+            "<div>A</div><div>B</div><div>C</div></div>",
+            False,
+        ),
+        (
+            120,
+            '<div style="display:flex;flex-direction:column;gap:40px">'
+            "<div>A</div><div>B</div></div>",
+            True,
+        ),
+        (70, '<hr size="60">', False),
+        (70, '<hr size="60" style="height:5px">', True),
+    ],
+)
+def test_measured_items_inside_a_clip(height: int, items: str, visible: bool) -> None:
+    page = (
+        f'<div style="width:400px;height:{height}px;overflow:hidden">{items}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    texts = _texts(_parse(page))
+    assert ("Costs 1" in texts) is visible
+    assert texts[-1] == "Up"
+
+
 def test_visible_lines_before_a_raised_figure_can_exhaust_the_clip() -> None:
     page = (
         '<div style="height:50px;overflow:hidden">Revenue grew.{}Costs were '
