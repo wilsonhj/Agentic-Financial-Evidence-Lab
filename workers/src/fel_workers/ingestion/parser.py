@@ -1172,10 +1172,22 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
     if name == "font":  # The font family comes last.
         words = value.split(" ")
         look = 0
+        weight = False
         while look < len(words) and _FONT_LOOK.fullmatch(words[look]):
+            word = words[look]
+            numeric = word[0].isdigit() and not word.endswith("deg")
+            if numeric and (not re.fullmatch(_NUMBER, word) or not 1 <= float(word) <= 1000):
+                return "", True
+            if numeric or word in ("bold", "bolder", "lighter"):
+                if weight:
+                    return "", True
+                weight = True
             look += 1
         if look > len(words) - 2 or re.match("[-+.]?[0-9]", words[look + 1]):
             return "", False
+        # A line height must follow the size, never a family name or a weight.
+        if line_height and line_height.start() != len(" ".join(words[: look + 1])):
+            return "", True
         if not _FAMILIES.fullmatch(" ".join(words[look + 1 :])):
             return "", True  # As above.
         value = words[look]

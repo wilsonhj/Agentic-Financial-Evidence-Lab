@@ -3079,6 +3079,16 @@ def test_a_style_sheet_may_show_what_an_element_inherits() -> None:
         assert _texts(_parse(f"<style>{other}</style>{around}<p>On</p>")) == ["On"]
 
 
+@pytest.mark.parametrize(
+    "font",
+    ["10px Arial/1", "bold bold 10px Arial", "1001 10px Arial", "bold 700 10px Arial"],
+)
+def test_invalid_font_shorthand_cannot_restore_hidden_text(font: str) -> None:
+    for tag in ("p", "div"):
+        assert _texts(_parse(f'<{tag} style="font-size:0;font:{font}">Draft</{tag}>')) == []
+    assert _texts(_parse(f'<p style="font:{font.replace("10px", "0")}">Revenue</p>')) == ["Revenue"]
+
+
 def test_a_font_that_a_browser_may_ignore_hides_nothing() -> None:
     page = '<p style="font:{}">Revenue increased.</p>'
     for font in (
@@ -3097,6 +3107,7 @@ def test_a_font_that_a_browser_may_ignore_hides_nothing() -> None:
         *("0 Arial", "0/1 Arial", "0/normal Arial", "0/120% Arial", "0 / 1.2em Arial"),
         *("0/12pt 'Times New Roman', Times, serif", "bold 0/0 -apple-system,Arial"),
         *("0 Times New Roman", "0 Arial , sans-serif", "italic 0 ＭＳ明朝"),
+        *("italic bold 0 / 1 Arial", "normal normal 0 Arial"),
         *("0/-0 Arial", "0/-0.0px Arial", "0/calc(1) Arial", "0/calc(1.2em + 2px) Arial"),
         *("0/min(1em,2px) Arial", "0 inherit Foo", "0 Arial, Foo default"),
     ):
