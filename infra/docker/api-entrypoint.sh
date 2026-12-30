@@ -7,6 +7,7 @@
 set -eu
 
 if [ -n "${FEL_EVIDENCE_BUNDLE_URL:-}" ]; then
+export FEL_STORAGE_DIR="${FEL_STORAGE_DIR:-/var/tmp/fel-evidence}"
 python - <<'PYEOF'
 import hashlib
 import os
@@ -16,7 +17,7 @@ import tempfile
 import urllib.request
 
 url = os.environ["FEL_EVIDENCE_BUNDLE_URL"]
-root = os.environ.get("FEL_STORAGE_DIR") or "/var/tmp/fel-evidence"
+root = os.environ["FEL_STORAGE_DIR"]
 expected = os.environ.get("FEL_EVIDENCE_BUNDLE_SHA256") or None
 os.makedirs(root, exist_ok=True)
 
