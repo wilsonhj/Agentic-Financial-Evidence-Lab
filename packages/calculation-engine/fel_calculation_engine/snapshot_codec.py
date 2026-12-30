@@ -40,6 +40,7 @@ from fel_calculation_engine.nodes import (
 from fel_calculation_engine.periods import FiscalPeriod, FiscalQuarter, FiscalYear, PeriodKind
 from fel_calculation_engine.snapshot import GraphSnapshot
 from fel_calculation_engine.units import Unit, UnitKind
+from fel_calculation_engine.values import require_safe_id
 
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_SNAPSHOT_NODES = 10_000
@@ -447,7 +448,10 @@ def decode_snapshot(
     the id; persistence and API paths must supply it so a hash mismatch fails at
     the boundary instead of being silently re-addressed.
     """
-    raw = data.encode("utf-8") if type(data) is str else data
+    try:
+        raw = data.encode("utf-8") if type(data) is str else data
+    except UnicodeEncodeError as exc:
+        raise SnapshotError("snapshot is not valid UTF-8") from exc
     if type(raw) is not bytes:
         _fail("snapshot data must be str or bytes", actual=type(data).__name__)
     if len(raw) > MAX_SNAPSHOT_BYTES:
@@ -492,10 +496,14 @@ def decode_snapshot(
                 iteration_groups=len(groups_raw),
             )
 
+    model_id = _expect_str(obj["model_id"], "snapshot.model_id")
+    require_safe_id(model_id, "model_id", SnapshotError)
     version = _expect_int(obj["version"], "snapshot.version")
     if version < 1:
         _fail("snapshot version must be positive", version=version)
     parent_snapshot_id = obj["parent_snapshot_id"]
+    if (version == 1) != (parent_snapshot_id is None):
+        _fail("only a version 1 snapshot may lack a parent")
     if parent_snapshot_id is not None:
         parent_snapshot_id = _expect_str(parent_snapshot_id, "snapshot.parent_snapshot_id")
         if not _SNAPSHOT_HASH.fullmatch(parent_snapshot_id):
@@ -503,6 +511,7 @@ def decode_snapshot(
     scenario_id = obj["scenario_id"]
     if scenario_id is not None:
         scenario_id = _expect_str(scenario_id, "snapshot.scenario_id")
+        require_safe_id(scenario_id, "scenario_id", SnapshotError)
 
     try:
         nodes = tuple(_decode_node(item, index) for index, item in enumerate(nodes_raw))
@@ -517,7 +526,7 @@ def decode_snapshot(
 
     snapshot = GraphSnapshot(
         snapshot_id="sha256:" + "0" * 64,
-        model_id=_expect_str(obj["model_id"], "snapshot.model_id"),
+        model_id=model_id,
         version=version,
         parent_snapshot_id=parent_snapshot_id,
         scenario_id=scenario_id,

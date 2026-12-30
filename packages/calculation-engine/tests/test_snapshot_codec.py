@@ -93,6 +93,34 @@ def test_noncanonical_whitespace_is_rejected_before_storage() -> None:
         decode_snapshot(canonical.replace('{"model_id"', '{ "model_id"', 1))
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"model_id": ""},
+        {"scenario_id": "bad id"},
+        {"version": 2},
+        {"parent_snapshot_id": "sha256:" + "0" * 64},
+    ],
+)
+def test_snapshot_identity_must_be_emittable_by_the_engine(changes: dict[str, object]) -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    payload = json.loads(snapshot.canonical_json())
+    encoded = json.dumps(payload | changes, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(SnapshotError):
+        decode_snapshot(encoded)
+
+
+def test_derived_snapshot_decodes_with_its_parent_and_scenario() -> None:
+    parent = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    child = parent.derive(parent.nodes, scenario_id="bull")
+    assert decode_snapshot(child.canonical_json()).snapshot_id == child.snapshot_id
+
+
+def test_unencodable_snapshot_text_raises_a_typed_error() -> None:
+    with pytest.raises(SnapshotError, match="UTF-8"):
+        decode_snapshot("\ud800")
+
+
 def test_duplicate_object_keys_are_rejected() -> None:
     snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
     canonical = snapshot.canonical_json()
