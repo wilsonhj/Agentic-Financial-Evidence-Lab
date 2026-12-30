@@ -665,11 +665,20 @@ def test_a_column_tells_how_wide_its_cells_are() -> None:
         assert ("Costs 1" in texts) is shows, (columns, row, height)
 
 
+def test_a_share_of_a_height_that_is_only_limited_counts_for_nothing() -> None:
+    for share in ("min-height:100%", "height:100%"):
+        for limit, shows in (("max-height:200px", True), ("height:200px", False)):
+            body = f'<div style="{limit}"><div style="{share}">A</div></div>'
+            page = f"<!DOCTYPE html><html><body>{_CLIPPED.format(120, body)}</body></html>"
+            assert ("Costs 1" in _texts(parse_filing(page.encode()))) is shows, (share, limit)
+
+
 def test_a_table_of_fixed_layout_grows_with_its_columns() -> None:
     row = f"<tr><td>{_LONG}</td><td>x</td></tr>"
     for style, columns, height, shows in (
         ("table-layout:fixed;width:200px", '<col width="300">' * 2, 100, True),
         ("table-layout:fixed;width:400px", '<col width="300">' * 2, 100, True),
+        ("table-layout:fixed;width:calc(50% + 1px)", '<col width="300">' * 2, 100, True),
         # Others make their columns narrower.
         ("width:200px", '<col width="300">' * 2, 100, False),
         ("table-layout:fixed;table-layout:auto;width:200px", '<col width="300">' * 2, 100, False),
@@ -679,7 +688,7 @@ def test_a_table_of_fixed_layout_grows_with_its_columns() -> None:
         assert ("Costs 1" in _texts(_parse(page))) is shows, (style, columns)
     # Without a width of its own, it does not.
     row = f"<tr><td>{'WWWW MMMM ' * 7}</td><td>x</td></tr>"
-    for width in ("initial", "unset", "revert"):
+    for width in ("initial", "unset", "revert", "calc(1)", "calc(var(--x))"):
         table = f'<table style="table-layout:fixed;width:{width}">{"<col width=300>" * 2}{row}'
         assert "Costs 1" not in _texts(_parse(_CLIPPED.format(100, table + "</table>"))), width
 
@@ -3823,6 +3832,17 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("120px", "", '<div style="min-height:80%;min-height:10px">A</div>', True),
         ("120px", "", '<div style="min-height:20%">A</div>', True),
         ("120px", "", '<div><div style="height:100%">A</div></div>', False),
+        # A height that is only limited tells no share, and a limit counts for a share too.
+        (
+            *("120px", "display:flow-root"),
+            '<div style="height:auto"><div style="height:100%;max-height:20px">A</div></div>',
+            True,
+        ),
+        (
+            *("120px", "display:flow-root"),
+            '<div><div style="height:100%;max-height:20px;min-height:100%">A</div></div>',
+            False,
+        ),
         # A shape tells the height of a box that does not.
         ("120px", "", '<div style="width:200px;aspect-ratio:1"></div>', False),
         ("120px", "", '<div style="width:200px;aspect-ratio:auto 2/1">A</div>', False),
@@ -3830,6 +3850,29 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("120px", "", '<div style="width:200px;aspect-ratio:1;max-height:30px">A</div>', True),
         ("120px", "", '<div style="width:200px;aspect-ratio:1;aspect-ratio:auto">A</div>', True),
         ("60px", "", '<input style="width:100px;aspect-ratio:1">', False),
+        # One that shrinks is only as wide as what it holds.
+        ("60px", "width:400px", '<div style="display:inline-block;aspect-ratio:1">A</div>', True),
+        ("60px", "width:400px", '<div style="display:table;aspect-ratio:1">A</div>', True),
+        (
+            *("90px", "width:400px"),
+            '<div style="display:inline-flex;aspect-ratio:1"><img src="x" width="90"></div>',
+            False,
+        ),
+        (
+            *("90px", "width:400px"),
+            '<div style="display:inline-block;min-width:100px;aspect-ratio:1">A</div>',
+            False,
+        ),
+        (
+            *("90px", "width:400px"),
+            '<div style="width:min-content;aspect-ratio:1"><div style="width:99px">A</div></div>',
+            False,
+        ),
+        (
+            *("90px", "width:400px"),
+            '<div style="width:90px;padding:0 40px;box-sizing:border-box;aspect-ratio:1"></div>',
+            False,
+        ),
         # More than one property tells whether text wraps.
         ("60px", "width:400px", f'<div style="text-wrap:nowrap">{_LONG}</div>', True),
         ("60px", "width:400px", f'<div style="text-wrap-mode:nowrap">{_LONG}</div>', True),
@@ -3843,6 +3886,11 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         (
             *("40px", "width:400px"),
             f'<div style="white-space:nowrap;text-wrap:wrap">{_LONG}</div>',
+            False,
+        ),
+        (
+            *("40px", "width:400px"),
+            f'<div style="white-space:nowrap;text-wrap:wrap;text-wrap-mode:told">{_LONG}</div>',
             False,
         ),
         (

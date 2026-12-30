@@ -481,7 +481,7 @@ _VALID = {
         r"normal|nowrap|pre(?:-line|-wrap)?|break-spaces|initial|unset|inherit|\?|[a-z-]+ [a-z-]+"
     ),
     "text-wrap-mode": re.compile(
-        r"wrap|nowrap|told|initial|inherit|unset|revert(?:-layer)?|\?"  # Or white-space tells.
+        r"wrap|nowrap|initial|inherit|unset|revert(?:-layer)?|\?"  # Or white-space tells.
     ),
     "letter-spacing": re.compile(
         rf"normal|0|{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
@@ -1275,6 +1275,7 @@ class _OpenElement:
     limited_at: int = -1  # A box that restrains the height within a clip.
     available: float = math.inf  # The height available in that box, if known.
     definite: float | None = None  # The height of the box around its text, if that is told.
+    shared: float | None = None  # The same if it is not only limited: shares are of this.
     began: float = 0.0  # Where what it holds starts, in pixels.
     tall: bool = False  # A line in it is so much higher than usual that others may not fit.
     row: tuple[bool, float | None] = (False, None)  # Whether its row is known, and its height.
@@ -1628,6 +1629,12 @@ def _line_width(value: str, around: float, letter: float, *, unknown: float = 0)
     return min(float(size[1]) * _PIXELS[size[2]], 1e6) if told else unknown
 
 
+# These make a box as wide as what it holds.
+_SHRUNK = ("min-content", "max-content", "fit-content")
+_TOLD_LENGTH = rf"{_NUMBER}(?:px|pt|pc|in|cm|mm|q|r?em|ex|ch|v[wh]|%)"
+_WIDE_SUM = re.compile(
+    rf"calc\({_TOLD_LENGTH}(?: [-+] {_TOLD_LENGTH})*\)"
+)  # A browser surely takes it.
 _NO_GAP = ("normal", "initial", "unset", "revert", "revert-layer")
 # In text that runs from left to right. A block of another kind gives no new passages.
 _SIDE_OF = {"left": "left", "inline-start": "left", "right": "right", "inline-end": "right"}
@@ -4297,7 +4304,8 @@ class _FilingHTMLParser(HTMLParser):
         """Tell where a box that clips may do so. Without a height of its own it grows."""
         element = self._open[index]
         style = element.style
-        around = element.definite = outside.definite if outside is not None else None
+        element.definite = outside.definite if outside is not None else None
+        around = element.shared = outside.shared if outside is not None else None
         element.limited_at = outside.limited_at if outside is not None else -1
         element.available = outside.available if outside is not None else math.inf
         if not (style.box or lays_at >= 0):
@@ -4323,7 +4331,7 @@ class _FilingHTMLParser(HTMLParser):
                 highs, holds_edges = [high], True
         if not highs and style.row is not None:
             highs = [style.rows_high or style.row]
-        element.definite = None
+        element.definite = element.shared = None
         if not highs:
             return
         above, below, borders = self._edges_of(style, outside)
@@ -4332,6 +4340,7 @@ class _FilingHTMLParser(HTMLParser):
             content = max(content - above - below - borders, 0)
         if told:
             element.definite = content
+            element.shared = content if style.fixed or not style.highs else None
         # A box that does not clip is a limit only where the one that does shrinks around it.
         clip = element.clip_at
         limits = clip == index or (element.limited_at < clip and self._open[clip].definite is None)
@@ -4556,10 +4565,10 @@ class _FilingHTMLParser(HTMLParser):
 
         def pixels(value: str) -> float:
             size = _SIZE.fullmatch(value)
-            if size is None or (size[2] == "%" and holder.definite is None):
+            if size is None or (size[2] == "%" and holder.shared is None):
                 return 1e6
             if size[2] == "%":
-                return min(float(size[1]) / 100 * (holder.definite or 0), 999_999)
+                return min(float(size[1]) / 100 * (holder.shared or 0), 999_999)
             return min(_offset(value, True), 999_999)
 
         given = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)(%?)", attrs.get("height") or "")
@@ -4622,7 +4631,12 @@ class _FilingHTMLParser(HTMLParser):
             width = width or ("" if "" in style.widths else columns.usual)
         room = _MAX_COLUMNS - len(columns.widths)
         columns.widths += [width] * min(_columns_of(attrs, "span"), room)
-        if room and table.style.fixes and _SIZE.fullmatch(table.style.widths.get("", "")):
+        told_width = table.style.widths.get("", "")
+        if (
+            room
+            and table.style.fixes
+            and (_SIZE.fullmatch(told_width) or _WIDE_SUM.fullmatch(told_width))
+        ):
             sizes = [_SIZE.fullmatch(wide or "0px") for wide in columns.widths]
             if all(size and size[2] in _ABSOLUTE_UNITS for size in sizes):
                 # Such a table gets as wide as its columns.
@@ -4897,23 +4911,30 @@ class _FilingHTMLParser(HTMLParser):
         least = style.reach
         if style.ratio and not cell and element.tag not in (*_CELLS, "tr", *_ROW_GROUPS):
             if not style.fixed or element.definite is None:  # Its shape tells how high it is.
-                edges = 0.0
+                across, edges = element.line_width, 0.0
+                shrinks = element.outer_line or style.table_part in ("table", "inline-table")
+                told_width = style.widths.get("", "" if shrinks else "auto")
+                if outside is not None and told_width in ("", *_SHRUNK):
+                    # The pictures that such a box lays out are not measured.
+                    held = outside.line_width if style.lays else used
+                    across = _within(style, held, outside.line_width, element.letter)
                 if style.border_box:
+                    across += self._beyond(style, outside)
                     edges = sum(self._edges_of(style, outside))
-                by_shape = max(element.line_width / style.ratio - edges, 0)
+                by_shape = max(across / style.ratio - edges, 0)
                 if style.highs and element.definite is not None:
                     by_shape = min(by_shape, element.definite)
                 least = max(least, min(by_shape, 1e6))
         if outside is not None:
             # Rows and cells share out the height of their table.
-            share, around = style.reach_share, outside.definite
+            share, around, high_share = style.reach_share, outside.shared, 0.0
             if around is None:
-                if style.fixed and style.highs[0][1]:
-                    share = max(share, style.highs[0][0])
                 known = self._doctype or outside.style.lays
                 around = 0 if known else self._open[outside.limited_at].available
-            if share:
-                far = min(share * around, 1e6)
+                if style.fixed and style.highs[0][1]:
+                    high_share = min(far * around if of else far for far, of in style.highs)
+            if share or high_share:
+                far = min(max(share * around, high_share), 1e6)
                 if style.border_box:
                     far -= sum(self._edges_of(style, outside))
                 least = max(least, far)
