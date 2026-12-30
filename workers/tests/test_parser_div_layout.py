@@ -358,6 +358,50 @@ def test_the_old_name_of_an_image_holds_no_text() -> None:
         ]
 
 
+def test_vertical_alignment_can_clip_an_inline_figure() -> None:
+    page = '<div style="height:20px;overflow:hidden">Costs were <span style="{}">10</span></div>'
+    for alignment in (
+        "-99px",
+        "-9em",
+        "-100%",
+        "-99px!important;vertical-align:baseline",
+        "-99px;vertical-align:bad",
+    ):
+        assert _texts(_parse(page.format(f"vertical-align:{alignment}"))) == [
+            "Costs were"
+        ], alignment
+    for alignment in (
+        "2px",
+        "-5%",
+        "super",
+        "middle",
+        "-99px;vertical-align:0",
+        "-99px;vertical-align:super",
+    ):
+        assert _texts(_parse(page.format(f"vertical-align:{alignment}"))) == [
+            "Costs were 10"
+        ], alignment
+    assert _texts(_parse(page.format("display:contents;vertical-align:-99px"))) == ["Costs were 10"]
+    for alignment in ("99px", "calc(-99px)", "var(--d,-99px)"):
+        shifted = page.format(f"vertical-align:{alignment}")
+        assert _texts(_parse(shifted + "<div>Up</div>")) == ["Up"], alignment
+    for alignment in ("-5px", "-99px", "99px"):
+        plain = page.replace("overflow:hidden", "").format(f"vertical-align:{alignment}")
+        assert _texts(_parse(plain)) == ["Costs were 10"], alignment
+    assert _texts(_parse(page.format("display:none;vertical-align:99px"))) == ["Costs were"]
+
+
+def test_early_formatting_end_restores_flex_items_through_display_contents() -> None:
+    page = (
+        '<div style="{}"><b style="{}"><div style="display:contents"></b>'
+        '<i style="order:1">10 net</i><i>20 tax</i></div></div>'
+    )
+    flex = "display:inline-flex"
+    assert _texts(_parse(page.format(flex, ""))) == ["20 tax"]
+    assert _texts(_parse(page.format("", flex))) == ["10 net 20 tax"]
+    assert _texts(_parse(page.replace("order:1", "order:0").format(flex, ""))) == ["10 net 20 tax"]
+
+
 def test_text_that_a_browser_turns_around_is_not_cited() -> None:
     for start, end in (
         ('<bdo dir="rtl">', "</bdo>"),
@@ -1293,6 +1337,17 @@ def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
 
 
 def test_a_font_from_a_variable_set_around_it_is_not_known() -> None:
+    family = '<div style="--x:Wingdings;font-family:{}">Draft figure.</div>'
+    assert _texts(_parse(family.format("var(--x),serif"))) == []
+    assert _texts(_parse(family.format("var(--y,var(--z,Wingdings))"))) == []
+    assert _texts(_parse(family.format("Arial,var(--x)"))) == ["Draft figure."]
+    named = family.replace("Wingdings", "Arial")
+    assert _texts(_parse(named.format("var(--x),serif"))) == ["Draft figure."]
+    missing = (
+        '<div style="font-family:Wingdings"><div style="font-family:Arial,{}">Draft</div></div>'
+    )
+    assert _texts(_parse(missing.format("var(--missing)"))) == []
+    assert _texts(_parse(missing.format("var(--missing,serif)"))) == ["Draft"]
     page = '<div style="--x:Symbol"><div style="font-family:var(--x)">Draft figure.</div></div>'
     assert _texts(_parse(page)) == []
     assert _texts(_parse(page.replace("var(--x)", "var(--y,Arial)"))) == ["Draft figure."]

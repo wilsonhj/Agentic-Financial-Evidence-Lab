@@ -478,6 +478,10 @@ _VALID = {
         rf"normal|0|{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
         r"|initial|inherit|unset|revert(?:-layer)?|\?"
     ),
+    "vertical-align": re.compile(
+        rf"baseline|sub|super|text-top|text-bottom|middle|top|bottom|0|{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
+        r"|initial|inherit|unset|revert(?:-layer)?|\?"
+    ),
     "content-visibility": re.compile(
         r"visible|auto|hidden|initial|inherit|unset|revert(?:-layer)?|\?"
     ),
@@ -983,6 +987,7 @@ class _Style:
     """The same as an item of a flex or a grid box."""
     aloft: tuple[float, float] = (0.0, 0.0)
     """How many pixels it moves up, and down, from its line."""
+    baseline_shift: float = 0.0  # A vertical alignment, independent of positioned offsets.
     hops: tuple[float, float] = (0.0, 0.0)
     """The same by a transform, which moves only a box."""
     by_height: bool = False  # Its offsets are shares of the height of the box around it.
@@ -1072,6 +1077,7 @@ class _OpenElement:
         False  # It is an item of a flex or a grid box here, and hidden until it is found.
     )
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
+    clip_at: int = -1  # The nearest box that clips the lines inside it.
     narrow: bool = False  # The box around its text may be too narrow for that,
     narrows: bool = False  # or that around what has a place of its own in it.
     short: bool = False  # The same for its height.
@@ -1385,6 +1391,26 @@ def _line_width(value: str, around: float, letter: float) -> float:
         return float(size[1]) * (16 if size[2] == "em" else _LETTER) * letter
     told = size[2] in ("", "px", "pt", "pc", "in", "cm", "mm", "q")
     return float(size[1]) * _PIXELS[size[2]] if told else 0
+
+
+def _font_list(value: str, customs: dict[str, bool], variables: set[str]) -> str:
+    """Even a missing last family invalidates the list without a fallback."""
+    pieces: list[str] = []
+    start = 0
+    for match in _VARIABLE.finditer(value):
+        pieces.append(value[start : match.start()])
+        start = match.end()
+        ref = _ONE_VARIABLE.fullmatch(match[0])
+        if ref and ref[1] in customs:
+            pieces.append("serif" if customs[ref[1]] else "wingdings")
+        elif ref and variables.isdisjoint(("?", ref[1])):
+            if ref[2] is None:
+                return "inherit"
+            pieces.append(ref[2].strip())
+        else:  # Something else sets it, perhaps to a font of signs.
+            pieces.append("wingdings")
+    pieces.append(value[start:])
+    return "".join(pieces)
 
 
 def _shows_signs(text: str) -> bool:
@@ -2128,13 +2154,8 @@ def _style(
             continue
         ignored = name == "font" and not _font_size(name, value, unitless)[0]
         if name in ("font", "font-family") and not ignored and (mark or not faces[0]):
-            if name == "font-family" and (stands := _ONE_VARIABLE.fullmatch(value)):
-                if stands[1] in customs:
-                    value = "serif" if customs[stands[1]] else "wingdings"
-                elif variables.isdisjoint(("?", stands[1])):
-                    value = "inherit" if stands[2] is None else stands[2].strip()
-                else:  # Something else sets it, perhaps to a font of signs.
-                    value = "wingdings"
+            if name == "font-family" and _UNTOLD.search(value):
+                value = _font_list(value, customs, variables)
             family = _family(value) if name == "font" else value
             if value in _INHERITS:
                 faces = (bool(mark), None)
@@ -2180,7 +2201,10 @@ def _style(
         elif name in _VALID and "(" in value:
             sums = name == "opacity" and re.match(r"(?:calc|min|max|clamp)\(", value)
             told = not (
-                sums or name in _ORDERS or name == "letter-spacing" or _UNTOLD.search(value)
+                sums
+                or name in _ORDERS
+                or name in ("letter-spacing", "vertical-align")
+                or _UNTOLD.search(value)
             )
             value = "" if told else "?"
         elif name == "letter-spacing" and unitless and re.fullmatch(_NUMBER, value):
@@ -2522,6 +2546,15 @@ def _style(
     style.alone_aligned = "align-self" in stretched
     risen, sunk = (_shifted(place, positions, way["top"], way["bottom"]) for way in (rises, sinks))
     style.aloft = risen, sunk
+    if not (style.contents or style.breaks):
+        align = won.get("vertical-align", "baseline")
+        if align in ("?", "inherit"):
+            style.baseline_shift = 1e6  # It might lie outside its line.
+        elif align.endswith("%"):
+            # A percentage uses the line height, not the height of the containing box.
+            style.baseline_shift = float(align[:-1]) * 18 / 100  # A typical 18px line.
+        else:
+            style.baseline_shift = _offset(align, False)
     style.hops = (
         sum(rises[name].total() or 0 for name in ("transform", "translate")),
         sum(sinks[name].total() or 0 for name in ("transform", "translate")),
@@ -3021,6 +3054,13 @@ class _FilingHTMLParser(HTMLParser):
                 self._push(element.tag, element.style, element.attrs, element)
             self._track_visibility()
 
+    def _layout_hosts(self, index: int, outside: _OpenElement | None) -> None:
+        element = self._open[index]
+        style = element.style
+        outer = outside.lays_at if outside and style.contents else -1
+        element.lays_at = index if style.lays else outer
+        element.clip_at = index if style.cuts and style.box else outside.clip_at if outside else -1
+
     def _inherit_text_style(
         self, element: _OpenElement, outside: _OpenElement | None, in_box: bool
     ) -> None:
@@ -3180,8 +3220,7 @@ class _FilingHTMLParser(HTMLParser):
         )
         if self._open[-1].links:
             self._note_link(self._colors_here()[2])
-        outer = self._open[around].lays_at if around >= 0 and style.contents else -1
-        self._open[-1].lays_at = index if style.lays else outer
+        self._layout_hosts(index, outside)
         in_grid = lays_at >= 0 and self._open[lays_at].style.grid
         # The track that a grid adds for one element may be where another ends up.
         if in_grid and any(map(operator.gt, style.needs, self._open[lays_at].style.enough)):
@@ -3203,6 +3242,12 @@ class _FilingHTMLParser(HTMLParser):
         if in_box:
             up, down = up + style.hops[0], down + style.hops[1]
         if (tag not in _BLOCKS or style.inline) and not self._breaks(index):
+            # A raised span can push its neighbours below the clip. A lowered span
+            # can itself be clipped. Without a clip the line can grow to fit both.
+            if outside and outside.clip_at >= 0 and lays_at < 0 and not unboxed:
+                if style.baseline_shift >= 14:
+                    self._open[outside.clip_at].boxed = True
+                down += max(-style.baseline_shift, 0)
             # Small moves add up.
             self._open[-1].aside = beside + (outside.aside if outside is not None else 0)
             if outside is not None:
@@ -3499,6 +3544,7 @@ class _FilingHTMLParser(HTMLParser):
                 element = self._open[i]
                 element.unboxed = self._is_unboxed(element.style, outside)
                 lays_at = outside.lays_at if outside and not element.style.contents else -1
+                self._layout_hosts(i, outside)
                 self._inherit_text_style(element, outside, element.style.box or lays_at >= 0)
                 self._set_room(element, outside, lays_at)
                 outside = element
