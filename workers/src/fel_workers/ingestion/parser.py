@@ -1880,7 +1880,7 @@ def _flex(value: str) -> tuple[float, str]:
     return numbers[0] if numbers else 1, basis
 
 
-_MAX_BASES = 16
+_MAX_BASES = 16  # No filer gives one element more. Each box that it goes on in looks at them.
 
 
 def _that_count(bases: Sequence[tuple[str, bool, bool]]) -> tuple[str, ...]:
@@ -2895,8 +2895,6 @@ def _style(
         style.border_box = bool(border_box.total())
         style.stiff = stiff[1] and not based
         style.bases = _that_count(bases)
-        if len(style.bases) > _MAX_BASES:  # Each box that it goes on in looks at them again.
-            style.bases, style.doubtful = style.bases[:_MAX_BASES], True
         style.basis = _least_basis(style.bases)
         style.grows = min(grows, default=0) > 0
     if clips and style.border_box:
@@ -3861,6 +3859,8 @@ class _FilingHTMLParser(HTMLParser):
         element.line_width = line_width = host.line_width
         if in_box:
             usual = _bounded_width(style, line_width, letter, max(line_width - style.inset, 0))
+            if len(style.bases) > _MAX_BASES:
+                style.bases, self._root.doubtful = style.bases[:_MAX_BASES], True
             if style.bases and not style.grows and self._laid_by(host).style.axis[:3] == "row":
                 starts = _start_widths(style, line_width, letter, usual, usual, 200)
                 usual = max(min(*starts, line_width), 1)

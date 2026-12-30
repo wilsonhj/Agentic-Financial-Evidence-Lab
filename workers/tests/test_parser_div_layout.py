@@ -850,6 +850,17 @@ def test_a_style_keeps_few_sizes_to_start_from() -> None:
     for sizes, shown in ((16, ["Up."]), (17, [])):
         css = ";".join(f"flex-basis:calc({size}px)" for size in range(sizes))
         assert _texts(_parse(f'<div style="{css}">Up.</div><p>Seen.</p>')) == [*shown, "Seen."]
+    # One that is left out may move what comes after its box.
+    for sizes, texts in ((15, ["A", "A", "Up"]), (17, [])):
+        css = "flex-basis:100%;" + ";".join(f"flex:bad {size}px" for size in range(sizes))
+        item = f'<div style="{css}"><div style="height:50px">A</div></div>'
+        page = (
+            '<div style="width:400px;height:110px;overflow:hidden">'
+            '<div style="display:flex;flex-wrap:wrap">'
+            f"{item * 2}</div>"
+            '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+        )
+        assert _texts(_parse(page + "<p>Seen.</p>")) == [*texts, "Seen."]
     same = "flex-basis:calc(5px);" * 40
     assert _texts(_parse(f'<div style="{same}">Up.</div>')) == ["Up."]
 
