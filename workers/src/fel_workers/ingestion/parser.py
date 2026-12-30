@@ -1067,6 +1067,7 @@ class _OpenElement:
     sized: bool = False  # It is a <font> with a size.
     placed: list[tuple[int, int, str]] = field(default_factory=list)  # Such elements in it.
     unshown: bool = False  # It, or one around it in the same <template>, shows nothing.
+    replaced: bool = False  # A <template> in it shows in its place, in that of another one.
     sought: bool = (
         False  # It is an item of a flex or a grid box here, and hidden until it is found.
     )
@@ -1389,9 +1390,15 @@ def _line_width(value: str, around: float, letter: float) -> float:
 def _shows_signs(text: str) -> bool:
     """Whether a symbol font may show any of it as signs.
 
-    Such a font has no letters after those of Latin-1 but its own, and Greek ones that look so.
+    Such a font has no letters after those of Latin-1 but its own, operators that are named
+    by a letter, and Greek ones that look so.
     """
-    return any((c <= "\xff" and not c.isspace()) or unicodedata.category(c) == "Co" for c in text)
+    return any(
+        (c <= "\xff" and not c.isspace())
+        or "\u2100" <= c <= "\u214f"
+        or unicodedata.category(c) == "Co"
+        for c in text
+    )
 
 
 def _font_scale(value: str, *, own: bool) -> float:
@@ -1875,7 +1882,8 @@ def _style(
     scaled = False  # Whether an important size counts.
     keeps_spaces = False
     keeps_lines = tag in ("listing", "plaintext", "pre", "textarea", "xmp")
-    customs: dict[str, str] = {}  # The variables that it sets itself.
+    # The variables that it sets itself, and whether each surely names a font with letters.
+    customs: dict[str, bool] = {}
     places: dict[str, set[str]] = {}  # In a grid.
     tracks: dict[str, list[str]] = {}  # All that are set for one, by the rest of the name.
     # Filers place logos and charts this way, so an image does not count.
@@ -1917,7 +1925,10 @@ def _style(
         if value in ("", "?") or priority != ("important" if mark else ""):
             continue  # A browser ignores it.
         if name.startswith("--"):
-            customs[name] = value
+            named = len(value) <= _MAX_VALUE and _FAMILIES.fullmatch(value.lower())
+            customs[name.lower()] = customs.get(name.lower(), True) and bool(
+                named and not _SYMBOLS.match(value)
+            )
             continue  # A variable does nothing by itself.
         name = "opacity" if name == "-webkit-opacity" else _PREFIXED.sub("", name)
         whole = _SPLITS_PREFIX.sub("", name).replace("word-wrap", "overflow-wrap")
@@ -2119,9 +2130,11 @@ def _style(
         if name in ("font", "font-family") and not ignored and (mark or not faces[0]):
             if name == "font-family" and (stands := _ONE_VARIABLE.fullmatch(value)):
                 if stands[1] in customs:
-                    value = customs[stands[1]].lower()
+                    value = "serif" if customs[stands[1]] else "wingdings"
                 elif variables.isdisjoint(("?", stands[1])):
                     value = "inherit" if stands[2] is None else stands[2].strip()
+                else:  # Something else sets it, perhaps to a font of signs.
+                    value = "wingdings"
             family = _family(value) if name == "font" else value
             if value in _INHERITS:
                 faces = (bool(mark), None)
@@ -2638,6 +2651,7 @@ class _FilingHTMLParser(HTMLParser):
         self._lines_over: float = 0  # and how many of the usual height have followed.
         self._lies_under = False  # Whether other text may lie over it.
         self._low_is_rough = False  # Whether it may be of any height.
+        self._low_holds = False  # Whether the low box here holds something so far.
         self._starts_line = True  # Whether the next text may start a line,
         self._surely_starts_line = False  # and whether it does.
         self._line_length = 0.0  # How many pixels long the line is so far.
@@ -2739,6 +2753,7 @@ class _FilingHTMLParser(HTMLParser):
         That ends once as many lines of the usual height follow as it may have itself.
         """
         low = around is not None and (around.low or around.thin)
+        self._low_holds |= low
         starts, self._starts_line = self._starts_line, False
         surely, self._surely_starts_line = self._surely_starts_line, False
         self._text_at = self._pos
@@ -3013,7 +3028,8 @@ class _FilingHTMLParser(HTMLParser):
         tag, style = element.tag, element.style
         host = outside if outside is not None else _OpenElement(tag, 0, _Style())
         element.unshown = (host.unshown and not host.shadow) or (
-            style.left_out
+            element.replaced
+            or style.left_out
             or style.unseen
             or style.size == "zero"
             or style.visibility in ("hidden", "collapse")
@@ -3063,6 +3079,31 @@ class _FilingHTMLParser(HTMLParser):
             style.box and style.starts_line and not (element.beside or element.unshown)
         )
 
+    def _set_room(self, element: _OpenElement, outside: _OpenElement | None, lays_at: int) -> None:
+        """Tell how much room the boxes around its text have, also after an early end."""
+        style = element.style
+        in_box = style.box or lays_at >= 0
+        # An item may be as low as the box that lays it out.
+        tied = not in_box or style.tied or (lays_at >= 0 and style.height is None)
+        if tied and in_box and not style.tied:  # Not if its alignment lets it keep its height.
+            laid_by = self._open[lays_at].style
+            if laid_by.axis.startswith("row") or "grid" in laid_by.axis:
+                aligned = style if style.alone_aligned else laid_by
+                own = "align-self" if style.alone_aligned else "align-items"
+                tied = own not in aligned.loose
+        element.short = (in_box and style.short) or (tied and outside is not None and outside.short)
+        element.narrow = (in_box and style.narrow) or (
+            outside is not None and outside.narrow and not (in_box and style.wide)
+        )
+        element.narrows = element.narrow or (
+            outside is not None and outside.narrows and not style.anchors
+        )
+        around_it = outside.height if outside is not None else None
+        element.height = style.height if in_box else around_it
+        if lays_at >= 0 and style.height is None:
+            element.height = 1000  # The box around it may stretch it.
+        element.boxed |= (style.lifts and element.short) or self._goes_out(style, outside, lays_at)
+
     def _push(
         self,
         tag: str,
@@ -3098,18 +3139,7 @@ class _FilingHTMLParser(HTMLParser):
             while boxes and not self._open[boxes[-1]].tag:
                 boxes.pop()  # It ended early.
         boxed = crowded or bool((style.tiny and self._clips_at) or (style.clips and self._tiny_at))
-        boxed |= self._goes_out(style, outside, lays_at)
         in_box = style.box or lays_at >= 0
-        # An item may be as low as the box that lays it out.
-        tied = not in_box or style.tied or (lays_at >= 0 and style.height is None)
-        if tied and in_box and not style.tied:  # Not if its alignment lets it keep its height.
-            laid_by = self._open[lays_at].style
-            if laid_by.axis.startswith("row") or "grid" in laid_by.axis:
-                aligned = style if style.alone_aligned else laid_by
-                own = "align-self" if style.alone_aligned else "align-items"
-                tied = own not in aligned.loose
-        short = (in_box and style.short) or (tied and outside is not None and outside.short)
-        boxed |= style.lifts and short
         if style.clips:
             self._clips_at.append(index)
         if style.tiny:
@@ -3138,6 +3168,8 @@ class _FilingHTMLParser(HTMLParser):
         parent = self._open[around]  # Or itself, if there is none.
         self._open[-1].foreign = foreign
         self._inherit_text_style(self._open[-1], outside, in_box)
+        if self._open[-1].low or self._open[-1].thin:
+            self._low_holds &= outside is not None and (outside.low or outside.thin)
         self._starts_line |= style.box
         self._surely_starts_line |= self._open[-1].starts_line
         # The background of the page is that of <html>, or else that of <body>.
@@ -3161,17 +3193,8 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
-        self._open[-1].short = short
-        self._open[-1].narrow = (in_box and style.narrow) or (
-            outside is not None and outside.narrow and not (in_box and style.wide)
-        )
-        self._open[-1].narrows = self._open[-1].narrow or (
-            outside is not None and outside.narrows and not style.anchors
-        )
+        self._set_room(self._open[-1], outside, lays_at)
         around_it = outside.height if outside is not None else None
-        self._open[-1].height = style.height if in_box else around_it
-        if lays_at >= 0 and style.height is None:
-            self._open[-1].height = 1000  # The box around it may stretch it.
         # A part of a line that moves may change places with another.
         beside = style.beside_as_box if lays_at >= 0 else style.beside
         # A share of a height that comes from what the box holds is nothing.
@@ -3326,7 +3349,7 @@ class _FilingHTMLParser(HTMLParser):
         if may_host and host.rooted is None and all(self._open[at].shadow for at in around):
             self._open[-1].shadow, host.rooted = True, self._open[-1].places
             for at in around:  # It shows in place of what the outer one may have in it.
-                host.unshown = True
+                host.unshown = host.replaced = True
                 outer = self._open[at]
                 outer.places.update(dict.fromkeys(outer.shown, False))
                 outer.shown.clear()
@@ -3471,12 +3494,15 @@ class _FilingHTMLParser(HTMLParser):
             self._root.doubtful = True
         else:
             outside = self._open[around] if around >= 0 else None
+            rough = self._low_is_rough and self._low_holds
             for i in reversed(inside):
                 element = self._open[i]
                 element.unboxed = self._is_unboxed(element.style, outside)
-                item = outside is not None and outside.lays_at >= 0 and not element.style.contents
-                self._inherit_text_style(element, outside, element.style.box or item)
+                lays_at = outside.lays_at if outside and not element.style.contents else -1
+                self._inherit_text_style(element, outside, element.style.box or lays_at >= 0)
+                self._set_room(element, outside, lays_at)
                 outside = element
+            self._low_is_rough |= rough  # What the box held before still counts.
         self._track_visibility()
 
     def _close_from(self, index: int, *, implied: bool = False) -> None:
@@ -3812,7 +3838,7 @@ class _FilingHTMLParser(HTMLParser):
                 and not (around and (around.unshown or around.beside))
             )
             if around and (around.low or (around.thin and tag != "br")):
-                self._low_is_rough = True
+                self._low_is_rough = self._low_holds = True
         if tag in _BLOCK_TAGS:
             self._newline()
         self._block_ended = False
@@ -4087,14 +4113,14 @@ class _FilingHTMLParser(HTMLParser):
             if text and not self._inert_at and self._shows_text():
                 self._note_overlap(text, data, around)
                 self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
-            if around and signs and len(text) > 3:
-                around.boxed = True
         elif around and around.thin and not self._inert_at and self._shows_text():
             self._line_gap = True
         start = self._pos
         self._append_data(data)
         if signs:
             self._signs.append((start, self._pos))
+            if len(data.strip(_ZERO_WIDTH + " \n\xa0")) > 3:
+                self._doubtful_ranges.append((start, self._pos))
 
     # -- headings / sections -------------------------------------------------------
 

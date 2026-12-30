@@ -744,7 +744,11 @@ def test_early_formatting_end_keeps_the_lines_of_a_low_block() -> None:
     page = '<div><b><div style="{}"><span></b>{}</div></div>' + lines
     for text in ("A<br>B<br>C<br>D", "A<hr>B<img>C"):
         assert _texts(_parse(page.format("height:0", text))) == [], text
+        late = page.replace("</b>{}", "{}</b>D")  # The lines before the end count too.
+        assert _texts(_parse(late.format("height:0", text))) == [], text
         assert _texts(_parse(page.format("", text)))[-4:] == ["One.", "Two.", "Three.", "Four."]
+    large = page.replace("</b>{}", "<i style='font-size:90px'>A</i></b>{}")
+    assert _texts(_parse(large.format("height:0", "D"))) == []
 
 
 def test_early_formatting_end_recomputes_inherited_text_style() -> None:
@@ -1286,6 +1290,43 @@ def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
         assert _texts(_parse(f'<div style="{font}">Results</div>')) == ["Results"], font
     fallback = '<div style="font-family:Arial,Symbol">Results</div>'
     assert _texts(_parse(fallback)) == ["Results"]
+
+
+def test_a_font_from_a_variable_set_around_it_is_not_known() -> None:
+    page = '<div style="--x:Symbol"><div style="font-family:var(--x)">Draft figure.</div></div>'
+    assert _texts(_parse(page)) == []
+    assert _texts(_parse(page.replace("var(--x)", "var(--y,Arial)"))) == ["Draft figure."]
+    for style in (
+        *("font-family:var(--x);--x:Symbol", "--x:var(--y);font-family:var(--x)"),
+        *("--x:Symbol!important;--x:Arial;font-family:var(--x)", "--x:Webdings;font:9pt var(--x)"),
+        "--x:Symbol;--X:Arial;font-family:var(--x)",
+        f"--x:{'a ' * 600};font-family:Wingdings;font-family:var(--x)",
+    ):
+        assert _texts(_parse(f'<div style="{style}">Draft figure.</div>')) == [], style[:80]
+
+
+def test_text_beside_signs_is_cited() -> None:
+    page = '<div style="font-family:Wingdings"><font face="Arial">Results.</font>{}</div>'
+    assert _texts(_parse(page.format("abcdef"))) == ["Results."]
+    assert _texts(_parse(page.format("<b><span></b>abcdef"))) == ["Results."]
+    # These letters are names of operators.
+    for sign in ("\u211c", "\u2111", "\u2135"):
+        assert _texts(_parse(f'<div style="font-family:Symbol">{sign}</div><p>Up</p>')) == ["Up"]
+
+
+def test_a_part_that_goes_out_of_a_tiny_box_after_an_early_end_is_not_cited() -> None:
+    page = '<div style="{}"><b style="display:block;{}"><div style="{}"></b>{}</div></div>'
+    right = '<span style="float:right">Draft.</span>'
+    for around, inner, style, text in (
+        ("width:0", "width:90px", "", right),
+        ("width:0", "width:90px", "float:right", "Draft."),
+        ("height:0", "height:90px", "height:100%", '<i style="position:relative;top:0">Draft.</i>'),
+    ):
+        ended = _texts(_parse(page.format(around, inner, style, text)))
+        plain = f'<div style="{around}"><div style="{style}">{text}</div></div>'
+        assert ended == _texts(_parse(plain)), (around, style)
+    assert _texts(_parse(page.format("width:0", "width:90px", "", right))) == []
+    assert _texts(_parse(page.format("width:90px", "width:0", "", right))) == ["Draft."]
 
 
 def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
@@ -2976,6 +3017,7 @@ def test_a_place_inside_another_one_shows_nothing_for_sure() -> None:
         *(f'<slot name="b">{a}</slot>', f"<slot><i>{a}</i></slot>"),
         *(f"<div>{root.format('')}{a}</div>", f"<div>{a}{root.format('')}</div>"),
         f"<div>{root.format('')}<i>{a}</i></div>",
+        f"<b><div>{root.format('')}</b>{a}</div>",
     ):
         html = f'<div>{root.format(held)}<p slot="a">Draft</p><p slot="b">Up</p></div><p>On</p>'
         assert "Draft" not in _texts(_parse(html))
