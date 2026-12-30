@@ -119,6 +119,11 @@ def test_url_userinfo_credentials_are_masked(message: str, secret: str) -> None:
 
 
 _ISSUE447_CREDENTIAL_SHAPES = [
+    ("api_key_id=FAKEA&FAKEB", ("FAKEA", "FAKEB")),
+    ("api_key_id=Bearer\tFAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("postgresql://u:FAKEA@one FAKEB@host/db", ("FAKEA", "FAKEB")),
+    ("api_key=,FAKEA", ("FAKEA",)),
+    ("token_count=1&password=FAKEA FAKEB", ("FAKEA", "FAKEB")),
     ("api_key: FAKEA FAKEB", ("FAKEA", "FAKEB")),
     ("aws_secret_access_key=FAKEA FAKEB", ("FAKEA", "FAKEB")),
     ("awsSecretAccessKey=FAKEA FAKEB", ("FAKEA", "FAKEB")),
@@ -314,6 +319,7 @@ _ADVERSARIAL = {
     "password-semicolon-run": "password=" + "FAKE;" * 30_000,
     "dsn-space-password-run": "postgresql://u:" + "FAKE " * 30_000 + "@host/db",
     "dsn-space-passwords": "postgresql://u:FAKE A@host/db " * 10_000,
+    "dsn-many-colons": "postgresql://u:" + ":" * 12_000,
     "nonsensitive-key-run": "a" * 200_000,
     "weak-assignment-run": "token_count=1 " * 15_000,
     "weak-then-strong-line": ("token_count=1 " * 10_000) + "password=" + ("FAKE " * 20_000),
@@ -482,6 +488,7 @@ def test_dsn_password_with_comma_cut_by_the_bound_leaks_no_fragment(redact) -> N
 
 
 _ISSUE447_BOUND_SHAPES = (
+    "postgresql://u:FAKEA@part FAKEB FAKEC@host/db end",
     "api_key: FAKEA FAKEB FAKEC end",
     "{'api_key': FAKEA FAKEB, 'ticker': 'CRM'} end",
     '{"password": FAKEA,FAKEB} end',

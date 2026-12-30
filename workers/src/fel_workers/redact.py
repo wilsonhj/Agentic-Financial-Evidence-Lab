@@ -91,7 +91,7 @@ _CREDENTIAL_ASSIGNMENT = re.compile(
         [bBrRuUfF]{{0,2}}
         {_quoted("value_quote", unclosed_to_line_end=True)}
         |
-        (?P<bare_value>(?:(?:bearer|basic)\s+)?[^\s,;}}\]]+)
+        (?P<bare_value>(?P<scheme>(?:bearer|basic)\s+)?(?:[^\s,;}}\]]+|[,;}}\]]))
       )
     """,
     re.IGNORECASE | re.VERBOSE,
@@ -178,8 +178,9 @@ def _mask_credential_assignments(text: str) -> str:
         value = match.group("bare_value")
         if value is not None:
             key = match.group("quoted_key") or match.group("bare_key")
-            scheme_prefixed = value.lower().startswith(("bearer ", "basic "))
-            if scheme_prefixed or _clearly_credential_key(key):
+            # A query string can embed a second, stronger assignment inside
+            # the same token; don't expose its suffix or any following words.
+            if match.group("scheme") or "&" in value or _clearly_credential_key(key):
                 line_end = _LINE_END.search(text, end)
                 end = line_end.start() if line_end is not None else len(text)
         pieces.append(text[pos : match.start()])
@@ -213,14 +214,14 @@ _AUTHORIZATION_HEADER = re.compile(
 )
 # ``scheme://user:pass@host`` for any scheme: mask the whole userinfo, up to the
 # last ``@`` before ``/``, ``?`` or ``#``, so a password that itself contains
-# ``@`` is fully covered. The first alternative is the historical no-whitespace
-# shape. The second requires a userinfo colon before the first whitespace, then
-# permits spaces in the password; requiring that colon keeps an ordinary URL
+# ``@`` is fully covered. Try the password form first so an embedded @ before
+# a space cannot end the match early. Stop at the first colon to scan the
+# password only once. Requiring that colon keeps an ordinary URL
 # followed by unrelated text and an ``@`` from being treated as credentials.
 # The scheme length is bounded so each start position scans a constant window
 # (no quadratic backtracking over long ``a+a+a+`` runs).
 _URL_USERINFO = re.compile(
-    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)" r"(?:[^\s/?#]*@|[^\s/?#]*:[^/?#\r\n]*@)"
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)" r"(?:[^\s:/?#]*:[^/?#\r\n]*@|[^\s/?#]*@)"
 )
 _QUOTED = re.compile(_quoted("lit_quote"))
 
@@ -263,7 +264,8 @@ def _partial_url_userinfo_start(text: str) -> int | None:
         return None
 
     rest = text[marker + 3 :]
-    if not rest or "@" in rest:
+    # An @ before the cut can be inside the password, not its delimiter.
+    if not rest:
         return None
     colon_at: int | None = None
     for index, char in enumerate(rest):
