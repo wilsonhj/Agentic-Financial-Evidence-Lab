@@ -3467,6 +3467,10 @@ def test_a_long_word_can_overflow_a_thin_line_without_wrapping() -> None:
         *("overflow-wrap:var(--x, anywhere)", "word-wrap:break-word", "hyphens:auto"),
         *("word-break:break-all;word-break:foo", "--x:a;word-break:var(--x)"),
         "line-break:anywhere!important;line-break:auto",
+        *("-epub-word-break:break-all", "-webkit-line-break:anywhere", "-ms-word-wrap:break-word"),
+        *("-webkit-hyphens:auto", "-moz-hyphens:var(--x,auto)", "hyphens:auto;-ms-hyphens:none"),
+        "word-break:break-all;-ms-word-break:var(--x,normal)",
+        *("word-break:break-all;-ms-word-break:var(--x)", "hyphens:auto;-ms-hyphens:var(--x,none)"),
     ):
         assert _texts(_parse(page.format(style))) == [], style
         assert _texts(_parse(around.format(style))) == [], style
@@ -3474,6 +3478,7 @@ def test_a_long_word_can_overflow_a_thin_line_without_wrapping() -> None:
         *("line-break:strict", "line-break:anywhere;line-break:auto", "word-break:var(--x)"),
         *(f"word-break:break-all;word-break:{reset}" for reset in ("revert", "revert-layer")),
         *("overflow-wrap:anywhere;overflow-wrap:revert", "hyphens:auto;hyphens:manual"),
+        *("-webkit-hyphens:auto;hyphens:none", "-webkit-line-break:after-white-space"),
     ):
         assert _texts(_parse(page.format(style))) == ["Consolidated"], style
     inside = around.replace("line-height:0;", "line-height:0;word-break:revert;")

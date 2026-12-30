@@ -442,6 +442,9 @@ _SPLITS = {
     "line-break": ("anywhere", "?"),
     "hyphens": ("auto", "?"),
 }
+_SPLITS_PREFIX = re.compile(
+    "^-(?:webkit|moz|ms|epub)-(?=(?:word-break|word-wrap|line-break|hyphens)$)"
+)
 _SOFT_BREAKS = frozenset("\u200b\u00ad")  # A line may end at these, although they do not show.
 _VALID = {
     **{
@@ -1908,7 +1911,9 @@ def _style(
             customs[name] = value
             continue  # A variable does nothing by itself.
         name = "opacity" if name == "-webkit-opacity" else _PREFIXED.sub("", name)
-        name = "overflow-wrap" if name == "word-wrap" else name
+        whole = _SPLITS_PREFIX.sub("", name).replace("word-wrap", "overflow-wrap")
+        prefixed = whole in _SPLITS and name not in ("word-wrap", whole)
+        name = whole
         if len(value) > _MAX_VALUE and (zero := _LONG_ZERO.fullmatch(value)):
             value = f"0{zero[1]}"
         if len(value) > _MAX_VALUE:
@@ -1927,6 +1932,8 @@ def _style(
             other = "unset" if instead[2] is None else instead[2]
             if variables.isdisjoint(("?", instead[1])) and _VALID[name].fullmatch(other):
                 value = other
+        if prefixed and value not in _SPLITS[name] and _VALID[name].fullmatch(value):
+            continue  # Only some browsers know such a name, so that it may not undo a split.
         if _BESIDE.fullmatch(name):
             for side, far in _aside(name, value, unitless).items():
                 beside[side].take(far, bool(mark), "(" not in value)
