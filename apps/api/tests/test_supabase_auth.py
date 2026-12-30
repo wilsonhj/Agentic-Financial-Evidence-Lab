@@ -705,10 +705,40 @@ def test_hosted_supabase_acceptance_when_explicitly_enabled():
             "/v1/workspaces", headers={"Authorization": "Bearer " + ".".join(parts)}
         )
 
+    # Check before parsing or asserting on any body: pytest renders failed
+    # assertion operands, including credentials echoed by a broken service.
+    for response in (health, missing, verified, tampered):
+        if access_token in response.text:
+            pytest.fail("Hosted response echoed the bearer token", pytrace=False)
+
     assert health.status_code == 200
     assert missing.status_code == 401
     assert verified.status_code == 200
-    assert isinstance(verified.json(), list)
+    if not isinstance(verified.json(), list):
+        pytest.fail("Hosted workspaces response must be a list", pytrace=False)
     assert tampered.status_code == 401
-    for response in (health, missing, verified, tampered):
-        assert access_token not in response.text
+
+
+@pytest.mark.parametrize("as_list", [True, False])
+def test_hosted_acceptance_fails_without_disclosing_echoed_token(monkeypatch, signing, as_list):
+    access_token = token(signing)
+    monkeypatch.setenv("FEL_RUN_HOSTED_AUTH_ACCEPTANCE", "1")
+    monkeypatch.setenv("FEL_API_BASE_URL", "https://api.example.invalid")
+    monkeypatch.setenv("FEL_AUTH_ISSUER", ISSUER)
+    monkeypatch.setenv("FEL_AUTH_AUDIENCE", "authenticated")
+    monkeypatch.setenv("FEL_API_BEARER_TOKEN", access_token)
+    echoed = [access_token] if as_list else {"token": access_token}
+    responses = iter(
+        [
+            httpx.Response(200),
+            httpx.Response(401),
+            httpx.Response(200, json=echoed),
+            httpx.Response(401),
+        ]
+    )
+    monkeypatch.setattr(httpx.Client, "get", lambda *args, **kwargs: next(responses))
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        test_hosted_supabase_acceptance_when_explicitly_enabled()
+    assert str(failure.value) == "Hosted response echoed the bearer token"
+    assert not failure.value.pytrace
