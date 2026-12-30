@@ -1105,6 +1105,7 @@ class _OpenElement:
     available: float = math.inf  # The height available in that box, if known.
     definite: float | None = None  # The height of the box around its text, if that is told.
     began: int = 0  # Number of lines above this box.
+    row_end: int = 0  # Furthest line reached by any cell of this row.
     used: float = 0.0  # How high the lines in it that are higher than usual are,
     used_at: int = 0  # up to this turn.
     raised: float = 0.0  # Nested inline lifts accumulate on the same line.
@@ -2971,11 +2972,45 @@ class _FilingHTMLParser(HTMLParser):
         self._append(normalized)
 
     def _newline(self) -> None:
-        self._turns += 1
-        self._line_used = 0
+        # A canonical newline after hidden text or a trailing <br> does
+        # not by itself consume another visible line.
+        if self._line_used:
+            self._finish_line()
+        else:
+            self._turns += 1  # Even a line holding only an image may move what follows.
         if self._parts and not self._parts[-1].endswith("\n"):
             self._append("\n")
-            self._lines_ended += 1
+
+    def _finish_line(self) -> None:
+        self._turns += 1
+        self._line_used = 0
+        self._lines_ended += 1
+
+    def _measure_lines(self, raw: str, around: _OpenElement) -> None:
+        """Include hard breaks and estimate wraps, without changing the source text."""
+        keeps = around.white_space in ("pre", "pre-wrap", "pre-line", "break-spaces")
+        lines = re.split(r"\r\n?|\n", raw) if keeps else (raw,)
+        for i, part in enumerate(lines):
+            if i:
+                self._finish_line()
+            data = " ".join(part.split())
+            if not data:
+                self._clip_gap = True
+                continue
+            if not self._line_used:
+                self._breakable = False
+            gap = self._line_used > 0 and (self._clip_gap or part[0].isspace())
+            self._clip_gap = part[-1].isspace()
+            self._breakable |= gap or not data.isalnum() or any(around.splits.values())
+            self._line_used += (len(data) + gap) * _LETTER * min(around.font_pixels / 16, 100)
+            if (
+                self._breakable
+                and around.white_space not in ("nowrap", "pre")
+                and self._line_used > around.line_width >= 1
+            ):
+                wraps = math.ceil(self._line_used / around.line_width) - 1
+                self._lines_ended += wraps
+                self._line_used -= wraps * around.line_width
 
     @property
     def canonical_text(self) -> str:
@@ -3036,26 +3071,6 @@ class _FilingHTMLParser(HTMLParser):
         starts, self._starts_line = self._starts_line, False
         surely, self._surely_starts_line = self._surely_starts_line, False
         self._text_at = self._pos
-        if around and around.limited_at >= 0 and not around.unboxed:
-            if surely and self._line_used:
-                self._lines_ended += 1
-                self._line_used = 0
-            if not self._line_used:
-                self._breakable = False
-            gap = self._line_used > 0 and (self._clip_gap or raw[0].isspace())
-            self._clip_gap = raw[-1].isspace()
-            self._breakable |= gap or not data.isalnum() or any(around.splits.values())
-            self._line_used += (
-                (len(" ".join(data.split())) + gap) * _LETTER * min(around.font_pixels / 16, 100)
-            )
-            if (
-                self._breakable
-                and around.white_space not in ("nowrap", "pre")
-                and self._line_used > around.line_width >= 1
-            ):
-                wraps = math.ceil(self._line_used / around.line_width) - 1
-                self._lines_ended += wraps
-                self._line_used -= wraps * around.line_width
         if self._low_from is not None and (starts or not low):
             solid = surely and not (low or self._table_stack or self._floats_at)
             solid = solid and not (around and around.beside)
@@ -3211,9 +3226,7 @@ class _FilingHTMLParser(HTMLParser):
             if clipped and not (void_style.unboxed if void_style else "hidden" in attrs):
                 self._check_line(self._open[here])
                 if tag == "br":
-                    self._lines_ended += 1
-                    self._turns += 1
-                    self._line_used = 0
+                    self._finish_line()
             if positioned and void_style is not None:
                 self._push(tag, void_style, frozenset(attrs.items()))
                 self._close_from(len(self._open) - 1)
@@ -3522,7 +3535,13 @@ class _FilingHTMLParser(HTMLParser):
             content = max(content - above - below - borders, 0)
         if told:
             element.definite = content
-        if element.clip_at >= 0 and content + below <= element.available:
+        # A non-clipping child can overflow its own height. It only limits
+        # the nearest clip when that clip grows with its contents.
+        if (
+            element.clip_at >= 0
+            and (style.cuts or self._open[element.clip_at].limited_at != element.clip_at)
+            and content + below <= element.available
+        ):
             element.limited_at, element.available = index, content + below
         # Its text starts at the edge that clips it.
         element.boxed |= style.cuts and style.border_box and content + below < 3
@@ -3547,16 +3566,17 @@ class _FilingHTMLParser(HTMLParser):
         if math.isnan(element.line):  # None of an unknown unit.
             element.line = 0
         starts = style.starts_line or (element.tag in _BLOCKS and not style.inline)
+        line = element.line or font * 1.15  # Normal scales with the current font, not its parent's.
         if outside is None or lays_at >= 0 or (style.box and starts):
-            element.block_at, element.strut = index, element.line
+            element.block_at, element.strut = index, line
         else:  # A line is as high as the block around it asks for, or higher.
-            element.block_at, element.strut = host.block_at, max(element.line, host.strut)
+            element.block_at, element.strut = host.block_at, max(line, host.strut)
 
     def _fits(self, element: _OpenElement, moved: float) -> bool:
         """Whether a line that is so much higher here surely fits the box that limits it."""
         box = self._open[element.limited_at]
         above = self._lines_ended - box.began
-        return moved + (1 + above) * max(element.strut, 20) <= element.available
+        return moved + (1 + above) * (element.strut or 20) <= element.available
 
     def _check_line(self, element: _OpenElement, raised: float = 0) -> None:
         """Doubt the block here if a box around it may clip the line that it has now.
@@ -3566,7 +3586,7 @@ class _FilingHTMLParser(HTMLParser):
         """
         if element.limited_at < 0 or element.unboxed:
             return
-        box, line = self._open[element.limited_at], max(element.strut, 20)
+        box, line = self._open[element.limited_at], element.strut or 20
         follows = box.used > 0 and self._turns > box.used_at
         high = 0.0
         if raised or element.strut >= 2 * element.available:
@@ -4012,6 +4032,16 @@ class _FilingHTMLParser(HTMLParser):
             if self._open[-1].tag not in _ENDS_PARAGRAPH:
                 self._line_ended |= self._breaks(len(self._open) - 1)
             element = self._open.pop()
+            if element.tag in _CELLS and self._open_at["tr"]:
+                # Cells lie beside each other. Start each at the same line,
+                # advancing by the tallest cell when the row ends.
+                row = self._open[self._open_at["tr"][-1]]
+                if self._line_used:
+                    self._finish_line()
+                row.row_end = max(row.row_end, self._lines_ended)
+                self._lines_ended = row.began
+            elif element.tag == "tr":
+                self._lines_ended = max(self._lines_ended, element.row_end)
             self._count_variables(element.style, -1)
             self._open_at[element.tag].pop()
             for indexes in (
@@ -4604,6 +4634,12 @@ class _FilingHTMLParser(HTMLParser):
             self._sheet.append(data)
         spaces = around.white_space if around else "normal"
         keeps = spaces not in ("normal", "nowrap", "initial")
+        # Transparent and visibility:hidden text still occupies space. Measure
+        # it independently of the visibility checks for overlap and citations.
+        if around and around.limited_at >= 0 and not around.unboxed:
+            if self._surely_starts_line and self._line_used and not data.isspace():
+                self._finish_line()
+            self._measure_lines(data, around)
         self._starts_line |= keeps and "\n" in data[: len(data) - len(data.lstrip())]
         if not data.isspace():
             text = data.strip(_ZERO_WIDTH + " \n\xa0")
@@ -4611,11 +4647,8 @@ class _FilingHTMLParser(HTMLParser):
             if text and not self._inert_at and self._shows_text():
                 self._note_overlap(text, data, around)
                 self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
-        elif around and not self._inert_at and self._shows_text():
-            if around.thin:
-                self._line_gap = True
-            if around.limited_at >= 0 and not around.unboxed:
-                self._clip_gap = True
+        elif around and around.thin and not self._inert_at and self._shows_text():
+            self._line_gap = True
         if around is not None and data.strip(" \t\r\n\f"):
             self._check_line(around)
         start = self._pos

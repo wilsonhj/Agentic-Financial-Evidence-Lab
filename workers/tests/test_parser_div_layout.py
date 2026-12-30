@@ -418,6 +418,71 @@ def test_vertical_alignment_uses_the_elements_line_height(
     assert _texts(_parse(page.format(percent))) == _texts(_parse(page.format(pixels)))
 
 
+def test_box_limit_requires_an_actual_clip_in_a_fixed_height_page() -> None:
+    page = (
+        '<div style="height:792pt;overflow:hidden"><div style="height:20px;{}">'
+        '<div style="line-height:40px">Revenue grew.</div></div></div>'
+    )
+    assert _texts(_parse(page.format(""))) == ["Revenue grew."]
+    assert _texts(_parse(page.format("overflow:hidden"))) == []
+    assert _texts(_parse(page.replace("height:792pt;", "").format(""))) == []
+
+
+def test_normal_font_height_tracks_the_current_size_when_clipped() -> None:
+    page = '<div style="height:20px;overflow:hidden;font-size:99px;{}">{}</div>'
+    for css in ("", "line-height:normal"):
+        assert _texts(_parse(page.format(css, "Draft figure."))) == []
+        assert _texts(_parse(page.format(css, '<div style="font-size:16px">Up</div>'))) == ["Up"]
+
+
+def test_layout_lines_skip_hidden_blocks_and_count_a_trailing_break_once() -> None:
+    page = (
+        '<div style="height:60px;overflow:hidden">{}'
+        '<div>Costs fell.<span style="vertical-align:14px">1</span></div></div>'
+    )
+    for before in (
+        "<div hidden>Hidden.</div>" * 3,
+        '<div style="display:none"><div>Hidden.</div><div>Hidden.</div></div>',
+        "<div>Revenue grew.<br></div>",
+    ):
+        assert _texts(_parse(page.format(before)))[-1:] == ["Costs fell. 1"]
+    assert _texts(_parse(page.format("<div>Up<br><br></div>"))) == ["Up"]
+    for css in ("opacity:0", "visibility:hidden"):
+        before = f'<div style="{css}">X</div>' * 3
+        assert _texts(_parse(page.format(before) + "<div>Up</div>")) == ["Up"]
+
+
+def test_layout_lines_use_the_supplied_line_height() -> None:
+    page = (
+        '<div style="height:792pt;overflow:hidden;line-height:{}">'
+        + "<div>Sale.</div>" * 55
+        + '<div>Costs fell.<span style="vertical-align:-2px">2</span></div><div>Later.</div></div>'
+    )
+    assert _texts(_parse(page.format("12pt")))[-2:] == ["Costs fell. 2", "Later."]
+    assert "Later." not in _texts(_parse(page.format("20px")))
+
+
+def test_row_height_is_the_largest_cell_not_the_sum() -> None:
+    page = (
+        '<div style="height:792pt;overflow:hidden"><table>{}</table>'
+        '<div>Costs fell.<span style="vertical-align:14px">1</span></div><div>Later.</div></div>'
+    )
+    row = "<tr><td><div>Cash</div></td><td><div>5</div></td><td><div>4</div></td></tr>"
+    assert _texts(_parse(page.format(row * 20)))[-2:] == ["Costs fell. 1", "Later."]
+    assert "Later." not in _texts(_parse(page.format(row.replace("Cash", "A<br>B<br>C") * 20)))
+
+
+@pytest.mark.parametrize("spaces", ["pre", "pre-line", "pre-wrap", "break-spaces"])
+def test_preserved_breaks_consume_vertical_space(spaces: str) -> None:
+    page = (
+        '<div style="height:50px;overflow:hidden;white-space:{}">Revenue grew.{}Costs were '
+        '<span style="vertical-align:26px">10</span></div><div>Up</div>'
+    )
+    for newline in ("\n", "\r\n", "<b></b>\n<b></b>"):
+        assert _texts(_parse(page.format(spaces, newline))) == ["Up"]
+    assert _texts(_parse(page.format("normal", "\n"))) == ["Revenue grew. Costs were 10", "Up"]
+
+
 def test_visible_lines_before_a_raised_figure_can_exhaust_the_clip() -> None:
     page = (
         '<div style="height:50px;overflow:hidden">Revenue grew.{}Costs were '
