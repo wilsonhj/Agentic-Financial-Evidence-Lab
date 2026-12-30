@@ -3100,7 +3100,7 @@ def test_reopened_style_keeps_a_bounded_set_of_variables() -> None:
 def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
     page = '<div style="height:{};overflow:hidden;{}">{}</div><div>Up</div>'
     raised = 'Costs<span style="vertical-align:14px">1</span>'
-    cell = "<td><div>Cash</div></td>"
+    cell, side = "<td><div>Cash</div></td>", "float:left;height:60px"
     row = f"<tr>{cell * 3}</tr>"
     for height, css, above, shows in (
         # What has no box takes no room, and a <br> that ends a block adds no line.
@@ -3138,6 +3138,34 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("300px", "", '<img src="x" height="50" style="height:80px">', True),
         ("300px", "", '<img src="x" height="50" style="height:auto">', False),
         ("300px", "", '<img src="x" height="50" style="height:calc(280px)">', False),
+        ("300px", "", '<img src="x" height="50" style="block-size:auto">', False),
+        ("300px", "", '<img src="x" height="50" style="h\\65ight:auto">', False),
+        ("300px", "", '<img src="x" height="50" style="height:80px;height:bad">', True),
+        ("300px", "", '<img src="x" height="50" style="min-height:calc(280px)">', False),
+        # What has nothing to do with its height leaves that alone.
+        ("300px", "", '<img src="x" height="50" style="line-height:1">', True),
+        ("300px", "", '<img src="x" height="50" style="font-size:small">', True),
+        ("300px", "", '<img src="x" height="50" style="min-height:10px">', True),
+        ("300px", "", '<img src="x" height="50" style="max-height:100%">', True),
+        ("300px", "", '<img src="x" height="900" style="max-height:50px">', True),
+        ("300px", "", '<img src="x" height="20%">', True),
+        ("300px", "", '<img src="x" height="95%">', False),
+        ("300px", "", '<img src="x" style="height:200px;padding:60px 0">', False),
+        (
+            *("300px", ""),
+            '<img src="x" style="box-sizing:border-box;height:200px;padding:60px 0">',
+            True,
+        ),
+        ("300px", "", '<img src="x" height="280" style="position:absolute">', True),
+        ("100px", "", '<img src="x" height="40" style="display:block">', True),
+        ("100px", "", '<img src="x" height="40" style="display:block;margin:30px 0">', False),
+        # So do other pictures, and fields.
+        ("300px", "", '<input type="image" src="x" height="280">', False),
+        ("300px", "", '<input type="image" src="x" height="50">', True),
+        ("300px", "", '<embed src="x" height="280">', False),
+        ("300px", "", '<embed src="x" height="50">', True),
+        ("100px", "", "<div>A<input></div>", True),
+        ("100px", "", '<div>A<input style="height:80px"></div>', False),
         ("300px", "", '<img src="x" height="50" style="min-height:280px">', False),
         ("300px", "", '<img src="x" height="50" style="margin-top:280px">', False),
         ("300px", "", '<img src="x" height="50" style="padding:140px 0">', False),
@@ -3145,6 +3173,32 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("100px", "", "<table><tr><td>A</td></tr></table>", True),
         ("100px", "", '<table style="margin-bottom:60px"><tr><td>A</td></tr></table>', False),
         ("100px", "", '<table style="height:80px"><tr><td>A</td></tr></table>', False),
+        ("100px", "", '<table style="height:calc(80px)"><tr><td>A</td></tr></table>', False),
+        ("100px", "", '<table height="80"><tr><td>A</td></tr></table>', False),
+        ("100px", "", '<table><tr height="80"><td>A</td></tr></table>', False),
+        ("100px", "", '<table><tr><td height="80px">A</td></tr></table>', False),
+        ("100px", "", '<table height="20"><tr><td>A</td></tr></table>', True),
+        ("100px", "", '<table height="80" style="height:9px"><tr><td>A</td></tr></table>', True),
+        ("150px", "", '<table style="height:20%"><tr><td>A</td></tr></table>', True),
+        ("300px", "", '<table style="height:95%"><tr><td>A</td></tr></table>', False),
+        ("150px", "", '<table><tr><td style="height:90%">A</td></tr></table>', True),
+        # A margin may be a share of the width.
+        ("100px", "width:100px", '<div style="margin-top:10%">A</div>', True),
+        ("100px", "width:700px", '<div style="margin-top:10%">A</div>', False),
+        # A browser shows nothing of a template.
+        ("80px", "", f"<template>{'words here ' * 40}</template>", True),
+        ("80px", "", '<div style="visibility:hidden">a<b>b</b><i>c</i><b>d</b></div>', True),
+        # What stands at the side leaves room beside it, down to where that ends.
+        ("80px", "", f'<div style="{side};width:50px">A</div>', True),
+        ("80px", "", f'<div style="{side};width:98%">A</div>', False),
+        ("80px", "", f'<div style="{side};width:50%">A</div>{"word " * 60}', False),
+        ("80px", "", f'<div style="{side};width:50px">A</div><p style="clear:both">B</p>', False),
+        ("80px", "", f'<div style="{side};width:50px">A</div><br clear="all">', False),
+        (
+            *("80px", ""),
+            f'<div style="overflow:hidden"><div style="{side};width:50px">A</div></div>',
+            False,
+        ),
         ("100px", "", '<table><tr style="height:80px"><td>A</td></tr></table>', False),
         ("100px", "", '<table><tr><td style="padding:30px 0">A</td></tr></table>', False),
     ):
@@ -3186,6 +3240,11 @@ def test_only_the_box_that_clips_limits_the_lines() -> None:
         ("grid-template-rows:20px 20px 20px;grid-template-rows:9foo", []),
         ("grid-auto-rows:20px;grid-auto-rows:none", []),
         ("grid-auto-rows:20px;grid-auto-rows:9foo", []),
+        ("grid-auto-rows:20px;grid-auto-rows:9", []),
+        ("grid-template-rows:20px 20px 20px;grid-template-rows:90", []),
+        # A share is one of the height of the grid, if that is told.
+        ("height:100px;grid-template-rows:20% 80%", ["Two.", "Three."]),
+        ("grid-template-rows:20% 80%", ["Three."]),
     ):
         assert _texts(_parse(grid.format(css))) == expected, css
     for body, expected in (
@@ -3259,6 +3318,54 @@ def test_sizes_that_hang_on_something_around_a_clipped_line() -> None:
         ("1px solid ButtonBorder", ["Text."]),
     ):
         assert _texts(_parse(border.format(value))) == expected, value
+
+
+def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
+    page = '<div style="height:{};overflow:hidden">{}</div><div>Up</div>'
+    four = "A<br>B<br>C<br>D"
+    for high in (
+        '<img src="x" height="99{}">',
+        '<embed src="x" height="99{}">',
+        '<span style="display:inline-block;height:99px{}"></span>',
+        '<span style="display:inline-block;height:99px;overflow:hidden{}">A</span>',
+    ):
+        high = high.replace("{}", "")
+        assert "Text." not in _texts(_parse(page.format("40px", f"{high}Text."))), high
+        assert "Text." not in _texts(_parse(page.format("40px", f"Text.{high}"))), high
+        assert "Text." not in _texts(
+            _parse(page.format("40px", f"<div>{high}</div><div>Text.</div>"))
+        )
+        assert "Text." in " ".join(_texts(_parse(page.format("200px", f"{high}Text.")))), high
+        two = page.format("60px", f"First.<br>{high}Text.")
+        assert _texts(_parse(two)) == ["First.", "Up"], high
+    for high, height, shows in (
+        ('<img src="x" height="99" style="vertical-align:top">', "40px", True),
+        ('<img src="x" height="60" style="vertical-align:middle">', "60px", True),
+        ('<img src="x" height="160" style="vertical-align:middle">', "40px", False),
+        # A box with text stands in the line with the last line of that.
+        ('<span style="display:inline-block;height:99px">A</span>', "40px", True),
+        ('<span style="display:inline-block">A<br>B<br>C<br>D</span>', "40px", False),
+        (
+            f'<span style="display:inline-block;height:9px;vertical-align:top">{four}</span>',
+            "40px",
+            True,
+        ),
+        (f'<span style="display:inline-block;height:9px">{four}</span>', "40px", False),
+        # It is not known how high it is, and a page has room for most of them.
+        ('<img src="x">', "792pt", True),
+    ):
+        texts = _texts(_parse(page.format(height, f"{high}Text.")))
+        assert ("Text." in " ".join(texts)) is shows, high
+
+
+def test_a_share_of_a_height_that_nothing_tells_is_none() -> None:
+    page = (
+        '<html><body><div><div style="height:50%;overflow:hidden"><div style="height:20px">'
+        '<div style="line-height:100px">Text.</div></div></div></div>'
+    )
+    assert _texts(parse_filing(f"<!DOCTYPE html>{page}".encode())) == []
+    # An older page takes it of the window.
+    assert _texts(parse_filing(page.encode())) == ["Text."]
 
 
 def test_a_link_takes_the_place_of_one_left_open() -> None:
