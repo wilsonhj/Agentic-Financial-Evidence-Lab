@@ -423,6 +423,16 @@ def test_vertical_alignment_in_a_stretched_clipping_item(layout: str) -> None:
     assert _texts(_parse(page.format("height:20px;align-items:start"))) == ["Costs were 10", "Up"]
 
 
+def test_vertical_alignment_in_a_grid_with_rows_of_their_own_height() -> None:
+    line = 'Costs were <span style="vertical-align:99px">10</span>'
+    grid = "display:grid;grid-template-rows:20px"
+    for page in (
+        f'<div style="{grid};overflow:hidden"><div>{line}</div></div>',
+        f'<div style="{grid}"><div style="overflow:hidden">{line}</div></div>',
+    ):
+        assert _texts(_parse(page + "<div>Up</div>")) == ["Up"], page
+
+
 def test_tall_line_can_hide_text_in_a_short_clipping_box() -> None:
     page = '<div style="overflow:hidden;{}">Draft figure.</div>'
     for css in (
@@ -447,6 +457,25 @@ def test_tall_line_can_hide_text_in_a_short_clipping_box() -> None:
         '<div style="height:20px;overflow:hidden"><div style="line-height:100px">Draft</div></div>'
     )
     assert _texts(_parse(child + "<div>Up</div>")) == ["Up"]
+    clip = "height:20px;overflow:hidden"
+    for hidden in (
+        f'<div style="line-height:100px"><div style="{clip}">Draft.</div></div>',
+        f'<div style="line-height:100px"><div style="{clip};line-height:inherit">A.</div></div>',
+        # It moves all that stands in the line, and what follows it in the box.
+        f'<div style="{clip}">Draft. <b style="line-height:100px">2</b></div>',
+        f'<div style="{clip}"><div style="line-height:100px">Draft.</div>Final.</div>',
+    ):
+        assert _texts(_parse(f"{hidden}<div>Up</div>")) == ["Up"], hidden
+    for shown in (
+        f'<div style="line-height:100px"><div style="{clip};line-height:1">Shown.</div></div>',
+        f'<div style="line-height:100px"><div style="{clip};font:16px serif">Shown.</div></div>',
+        f'<div style="{clip}">Shown.<b style="display:none;line-height:99px">2</b></div>',
+    ):
+        assert _texts(_parse(shown)) == ["Shown."], shown
+    # With a doctype, a browser ignores a height without a unit.
+    page = '<div style="height:{};overflow:hidden;line-height:20px">Text.</div><p>Up</p>'
+    for height, texts in (("20", ["Text.", "Up"]), ("0", ["Up"]), ("9px", ["Up"])):
+        assert _texts(parse_filing(f"<!doctype html>{page.format(height)}".encode())) == texts
 
 
 def test_early_formatting_end_rechecks_the_order_of_the_surviving_item() -> None:
@@ -456,6 +485,9 @@ def test_early_formatting_end_rechecks_the_order_of_the_surviving_item() -> None
     )
     assert _texts(_parse(page.format(1))) == ["20 tax"]
     assert _texts(_parse(page.format(0))) == ["10 net\n20 tax"]
+    placed = page.replace("inline-flex", "inline-grid").replace("order:{}", "grid-row:{}")
+    assert _texts(_parse(placed.format(2))) == ["20 tax"]
+    assert _texts(_parse(placed.format("auto"))) == ["10 net\n20 tax"]
 
 
 def test_early_formatting_end_restores_flex_items_through_display_contents() -> None:
@@ -1415,6 +1447,17 @@ def test_a_font_from_a_variable_set_around_it_is_not_known() -> None:
     )
     assert _texts(_parse(missing.format("var(--missing)"))) == []
     assert _texts(_parse(missing.format("var(--missing,serif)"))) == ["Draft"]
+    # A variable counts only in the element that sets it.
+    user = '<div style="font-family:var(--x,Arial)">Shown.</div>'
+    setter = '<div style="--x:Wingdings">{}</div>'
+    assert _texts(_parse(setter.format("Up") + user)) == ["Up", "Shown."]
+    assert _texts(_parse(setter.format(setter.format("Up")) + user)) == ["Up", "Shown."]
+    assert _texts(_parse(setter.format(setter.format("Up") + user))) == ["Up"]
+    assert _texts(_parse(setter.format(f"<b>{user}</b>"))) == []
+    assert _texts(_parse(f'<b style="--x:Wingdings">Up<div></b>{user}</div>'))[-1] == "Shown."
+    assert _texts(_parse(f'<b style="--x:Wingdings">{"<div>" * 12}</b>{user}')) == []
+    assert _texts(_parse(f'<body style="--x:Wingdings">{user}')) == []
+    assert _texts(_parse(f'<p>Up</p><body style="--x:Wingdings"><p>Up</p>{user}')) == ["Up", "Up"]
     page = '<div style="--x:Symbol"><div style="font-family:var(--x)">Draft figure.</div></div>'
     assert _texts(_parse(page)) == []
     assert _texts(_parse(page.replace("var(--x)", "var(--y,Arial)"))) == ["Draft figure."]

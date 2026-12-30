@@ -42,7 +42,7 @@ import unicodedata
 import uuid
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
@@ -990,6 +990,7 @@ class _Style:
     baseline_shift: float = 0.0  # A vertical alignment, independent of positioned offsets.
     height_limit: float | None = None  # The effective height or maximum height, if constrained.
     line_height: str = ""  # The winning line-height, including a font shorthand.
+    sets: frozenset[str] = frozenset()  # The variables that it may set.
     hops: tuple[float, float] = (0.0, 0.0)
     """The same by a transform, which moves only a box."""
     by_height: bool = False  # Its offsets are shares of the height of the box around it.
@@ -1083,6 +1084,7 @@ class _OpenElement:
     limited_at: int = -1  # A box that restrains the height within a clip.
     available: float = math.inf  # The height available in that box, if known.
     raised: float = 0.0  # Nested inline lifts accumulate on the same line.
+    line: float = 0.0  # About how high its lines are, or 0 if that is usual or not known.
     narrow: bool = False  # The box around its text may be too narrow for that,
     narrows: bool = False  # or that around what has a place of its own in it.
     short: bool = False  # The same for its height.
@@ -1398,7 +1400,7 @@ def _line_width(value: str, around: float, letter: float) -> float:
     return float(size[1]) * _PIXELS[size[2]] if told else 0
 
 
-def _font_list(value: str, customs: dict[str, bool], variables: set[str]) -> str:
+def _font_list(value: str, customs: dict[str, bool], may_set: Callable[[str], bool]) -> str:
     """Even a missing last family invalidates the list without a fallback."""
     pieces: list[str] = []
     start = 0
@@ -1408,7 +1410,7 @@ def _font_list(value: str, customs: dict[str, bool], variables: set[str]) -> str
         ref = _ONE_VARIABLE.fullmatch(match[0])
         if ref and ref[1] in customs:
             pieces.append("serif" if customs[ref[1]] else "wingdings")
-        elif ref and variables.isdisjoint(("?", ref[1])):
+        elif ref and not may_set(ref[1]):
             if ref[2] is None:
                 return "inherit"
             pieces.append(ref[2].strip())
@@ -1848,6 +1850,7 @@ def _style(
     attrs: Mapping[str, str | None],
     variables: set[str],
     *,
+    set_around: Collection[str],
     unitless: bool = False,
     boxless: bool = False,
 ) -> _Style:
@@ -1855,7 +1858,8 @@ def _style(
 
     Without a doctype, a browser takes a size without a unit for pixels. An element
     without a box ignores what its style says about one. The variables are all those that
-    may be set so far, with "?" for any. This adds its own.
+    may be set so far, with "?" for any. This adds its own. Those set around the element
+    are the ones that count in it.
     """
     style = _Style(unseen=tag in _UNSEEN_TAGS | _REPLACED_TAGS)
     # A style may show these all the same.
@@ -1863,7 +1867,8 @@ def _style(
     style.doubtful = tag in _SELDOM_SEEN_TAGS or hidden or "popover" in attrs
     style.doubtful |= (attrs.get("dir") or "").lower() == "rtl"  # Numbers may change places.
     css = _plain_css(attrs.get("style") or "")
-    variables.update(_SETS_VARIABLE.findall(css), "?" if "\\" in css else "")
+    style.sets = frozenset(_SETS_VARIABLE.findall(css))
+    variables.update(style.sets, "?" if "\\" in css else "")
     declarations, left_open, odd = _declarations(css)
     if boxless:
         declarations = [text for text in declarations if not _OF_A_BOX.match(text)]
@@ -2008,6 +2013,8 @@ def _style(
                 stretched[aligned].take(float(not stays), bool(mark), valid)
         if _OWN_HEIGHT.fullmatch(name):
             length = _SIZE.fullmatch(value)
+            if length and not (length[2] or unitless or not float(length[1])):
+                continue  # A browser ignores it.
             told = length is not None and length[2] != "%"
             pixels_high = _offset(value, unitless) if told else 1000.0  # As for a share.
             if "min" in name:
@@ -2161,7 +2168,11 @@ def _style(
         ignored = name == "font" and not _font_size(name, value, unitless)[0]
         if name in ("font", "font-family") and not ignored and (mark or not faces[0]):
             if name == "font-family" and _UNTOLD.search(value):
-                value = _font_list(value, customs, variables)
+                value = _font_list(
+                    value,
+                    customs,
+                    lambda name: "?" in variables or name in style.sets or name in set_around,
+                )
             family = _family(value) if name == "font" else value
             if value in _INHERITS:
                 faces = (bool(mark), None)
@@ -2488,7 +2499,7 @@ def _style(
     )
     style.contents = display == "contents"
     if style.contents and not boxless:
-        return _style(tag, attrs, variables, unitless=unitless, boxless=True)
+        return _style(tag, attrs, variables, set_around=set_around, unitless=unitless, boxless=True)
     unseen = style.unseen and tag not in _MUTE_TAGS and display == ""  # As browsers have it.
     style.unboxed = dropped or unseen or (by_attribute and not until)
     style.alone = display in ("", "block") and tag in _BLOCKS and tag not in ("applet", "object")
@@ -2689,6 +2700,7 @@ class _FilingHTMLParser(HTMLParser):
         self._sheet: list[str] = []  # The latest, which may be in a <template>.
         self._shown: set[str] = set()
         self._variables: set[str] = set()
+        self._set_around: dict[str, int] = {}  # How many of the open elements set each.
         self._doctype = False
         self._starts = True  # Nothing but comments and white space before here.
         self._doubtful_ranges: list[tuple[int, int]] = []
@@ -2924,7 +2936,9 @@ class _FilingHTMLParser(HTMLParser):
             if held < holders[0] and max(holders) + 1 < len(self._open):
                 self._close_from(max(holders) + 1, implied=True)
         if in_table and tag in ("col", "colgroup"):
-            style = _style(tag, attrs, self._variables, unitless=not self._doctype)
+            style = _style(
+                tag, attrs, self._variables, set_around=self._set_around, unitless=not self._doctype
+            )
             # A column paints if its table shows, whatever its own visibility or opacity.
             paints = not (self._inert_at or style.gone or in_gone)
             paints = paints and self._visibility() == "visible"
@@ -2942,7 +2956,13 @@ class _FilingHTMLParser(HTMLParser):
             paints = tag == "hr" and ("color" in attrs or "noshade" in attrs)
             styled = tag in ("hr", "img", "input") and shown and "style" in attrs
             if tag == "embed" or paints or styled:
-                style = _style(tag, attrs, self._variables, unitless=not self._doctype)
+                style = _style(
+                    tag,
+                    attrs,
+                    self._variables,
+                    set_around=self._set_around,
+                    unitless=not self._doctype,
+                )
                 self._push(tag, style, frozenset(attrs.items()))
                 self._close_from(len(self._open) - 1)
         else:
@@ -2951,7 +2971,9 @@ class _FilingHTMLParser(HTMLParser):
                 # Such a tag adds only the attributes that no earlier one has set.
                 attrs = {k: v for k, v in attrs.items() if k not in self._root_attrs[tag]}
                 self._root_attrs[tag].update(attrs)
-            style = _style(tag, attrs, self._variables, unitless=not self._doctype)
+            style = _style(
+                tag, attrs, self._variables, set_around=self._set_around, unitless=not self._doctype
+            )
             # A display override may show these in HTML, but not inside an SVG drawing.
             if (
                 drawn
@@ -2974,7 +2996,13 @@ class _FilingHTMLParser(HTMLParser):
                     # An earlier tag may have set the other one, which counts too.
                     merged = self._root_attrs[tag]
                     if len(merged) > len(attrs):
-                        whole = _style(tag, merged, self._variables, unitless=not self._doctype)
+                        whole = _style(
+                            tag,
+                            merged,
+                            self._variables,
+                            set_around=self._set_around,
+                            unitless=not self._doctype,
+                        )
                     else:
                         whole = style
                     was_hidden = self._root_hidden_by.pop(tag, None) is not None
@@ -2982,6 +3010,7 @@ class _FilingHTMLParser(HTMLParser):
                         self._root_hidden_by[tag] = whole.hidden_by
                     self._root.doubtful |= was_hidden and not whole.left_out
                     style.left_out = False  # This is told for the whole page at its end.
+                self._count_variables(style, 1)  # Those of a second tag count to the end too.
                 self._root.doubtful |= style.doubtful
                 self._root_colored |= not (
                     (style.inks or set()) <= {_BLACK} and (style.papers or set()) <= {_WHITE}
@@ -3074,6 +3103,12 @@ class _FilingHTMLParser(HTMLParser):
                 self._push(element.tag, element.style, element.attrs, element)
             self._track_visibility()
 
+    def _count_variables(self, style: _Style, step: int) -> None:
+        for name in style.sets:
+            self._set_around[name] = self._set_around.get(name, 0) + step
+            if not self._set_around[name]:
+                del self._set_around[name]
+
     def _layout_hosts(self, index: int, outside: _OpenElement | None) -> None:
         element = self._open[index]
         style = element.style
@@ -3165,6 +3200,9 @@ class _FilingHTMLParser(HTMLParser):
             element.height = 1000  # The box around it may stretch it.
         element.boxed |= (style.lifts and element.short) or self._goes_out(style, outside, lays_at)
         element.boxed |= lays_at >= 0 and style.ordered
+        # In a line, one with a place of its own may stand before what comes first.
+        if lays_at >= 0 and self._open[lays_at].style.grid and style.placed:
+            element.boxed |= outside is None or not outside.style.spreads
         # A clip without a height constraint grows with its contents. A stretched
         # item can be constrained by the flex or grid box even with auto height.
         element.limited_at = outside.limited_at if outside else -1
@@ -3173,15 +3211,25 @@ class _FilingHTMLParser(HTMLParser):
             limit = style.height_limit
             if limit is None and tied and lays_at >= 0:
                 limit = self._open[lays_at].style.height_limit
+            if limit is None and any(
+                box.axis == "sized grid"
+                for box in (style, *((self._open[lays_at].style,) if tied and lays_at >= 0 else ()))
+            ):
+                limit = 1000  # Its rows may have a height of their own.
             if limit is not None and limit <= element.available:
                 element.limited_at, element.available = index, limit
-            # A tall line centres the glyphs below the visible part of a short box.
-            if element.limited_at >= 0 and (size := _SIZE.fullmatch(style.line_height)):
-                unit = size[2]
-                font = element.letter * 16
-                factor = {"": font, "em": font, "%": font / 100}.get(unit, _PIXELS.get(unit, 0))
-                line = float(size[1]) * factor
-                element.boxed |= line > 0 and line >= 2 * element.available
+        element.line = outside.line if outside else 0
+        if size := _SIZE.fullmatch(style.line_height):
+            unit = size[2]
+            font = element.letter * 16
+            factor = {"": font, "em": font, "%": font / 100}.get(unit, _PIXELS.get(unit, 0))
+            element.line = float(size[1]) * factor
+        elif style.line_height not in ("", *_INHERITS):
+            element.line = 0
+        # A tall line centres the glyphs below the visible part of a short box. All that
+        # stands in the line, and what follows it in the box, moves down too.
+        if element.limited_at >= 0 and element.line > 0 and not element.unboxed:
+            self._open[element.limited_at].boxed |= element.line >= 2 * element.available
 
     def _push(
         self,
@@ -3236,6 +3284,7 @@ class _FilingHTMLParser(HTMLParser):
         if style.floats or strayed >= 20:  # Filers move notes and rules by less than a line.
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed, unboxed))
+        self._count_variables(style, 1)
         self._open[-1].sought = style.seeks and lays_at >= 0
         if before is not None:
             self._open[-1].slot, self._open[-1].links = before.slot, before.links
@@ -3299,8 +3348,6 @@ class _FilingHTMLParser(HTMLParser):
             size = min(self._changed[-1][2], 1) * 16 if self._changed else 16
             self._open[-1].boxed |= up >= min(1.15 * size, 14) or down > min(0.3 * size, 4)
             self._open[-1].boxed |= self._open[-1].aside > 5
-        # In a line, one with a place of its own may stand before what comes first.
-        self._open[-1].boxed |= in_grid and style.placed and not parent.style.spreads
         # How a box that copies the one around it orders what it holds is not looked into.
         self._open[-1].boxed |= style.copies and (parent.style.lays or parent.style.contents)
         if style.cell and in_grid and tag != self._reopened:
@@ -3543,6 +3590,7 @@ class _FilingHTMLParser(HTMLParser):
             changed = changed or self._open[i].style.changes()
             colored = colored or bool(self._open[i].style.inks or self._open[i].style.papers)
             self._record_hidden(self._open[i])
+            self._count_variables(self._open[i].style, -1)
             self._open_at[self._open[i].tag].pop()
             self._open_at[""].append(i)
             self._open[i] = _OpenElement("", self._pos, _Style(), around=i - 1)
@@ -3600,6 +3648,7 @@ class _FilingHTMLParser(HTMLParser):
             if self._open[-1].tag not in _ENDS_PARAGRAPH:
                 self._line_ended |= self._breaks(len(self._open) - 1)
             element = self._open.pop()
+            self._count_variables(element.style, -1)
             self._open_at[element.tag].pop()
             for indexes in (
                 self._blocks_at,
