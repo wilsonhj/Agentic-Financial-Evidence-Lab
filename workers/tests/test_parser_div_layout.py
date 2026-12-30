@@ -546,6 +546,9 @@ def test_padding_moves_the_edge_that_clips() -> None:
             "box-sizing:border-box;width:40px;padding-left:40px",
         ),
         "box-sizing:border-box;max-height:20px;padding-top:20px",
+        # Not every browser knows this name.
+        f"{border};-moz-box-sizing:content-box;padding-top:20px",
+        "-moz-box-sizing:border-box;height:20px;padding-top:20px",
     ):
         assert _texts(_parse(page.format(style))) == ["Up"], style
     for style in (
@@ -590,6 +593,18 @@ def test_a_tall_line_matters_only_where_text_stands_in_it() -> None:
         (f"height:20px;{clip}", "font:x-large/2 serif"),
     ):
         assert _texts(_parse(page.format(around, own))) == ["Up"], (around, own)
+    column = "display:flex;height:{};flex-direction:column"
+    for height, own in (
+        # A browser ignores these.
+        *(("20px", "flex-shrink:."), ("20px", "flex:x 0 auto"), ("20px", "flex:-1 0 auto")),
+        *(("99px", "flex:0 0 20px;flex-basis:bad"), ("99px", "flex:0 0 20px;flex-basis:-9px")),
+        *(("99px", "flex-basis:20px!important;flex-basis:90px"), ("99px", "flex:0 0 calc(20px)")),
+    ):
+        own = f"{clip};{tall};{own}"
+        assert "Text." not in _texts(_parse(page.format(column.format(height), own))), own
+    for own in ("flex-shrink:0", "flex-shrink:0.0", "flex:1 0 auto", "flex:.5 .0 content"):
+        own = f"{clip};{tall};{own}"
+        assert _texts(_parse(page.format(column.format("20px"), own))) == ["Text.", "Up"], own
     for own in ("height:calc(20px)", "max-height:calc(20px)"):
         assert "Text." not in _texts(_parse(page.format("", f"{own};{clip};{tall}"))), own
     # An empty line moves what follows it too, and so does an empty part of a line.

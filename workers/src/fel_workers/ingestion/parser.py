@@ -582,6 +582,8 @@ _EDGE_SIDES = {
     **{"block-start": ("top",), "block-end": ("bottom",), "block": ("top", "bottom")},
     **{"inline-start": ("left",), "inline-end": ("right",), "inline": ("left", "right")},
 }
+_NO_SHRINK = r"[+]?(?:0+(?:\.0+)?|\.0+)"
+_STIFF = re.compile(rf"none|[+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+) {_NO_SHRINK} (?:auto|content)")
 _HEIGHTS = re.compile(r"(?!line-).*(?:height|block-size|-rows)|grid(?:-template)?")
 _ABSOLUTE_UNITS = {
     **{"px": 1, "pt": 96 / 72, "pc": 16, "in": 96},
@@ -2129,7 +2131,9 @@ def _style(
             "(" in value or value in ("border-box", "content-box", "initial", *_INHERITS)
         ):
             may_be = "(" in value or value in ("border-box", "inherit")
-            border_box.take(float(may_be), bool(mark), True)
+            known = name in ("box-sizing", "-webkit-box-sizing")
+            if known or may_be:  # Only some browsers know another name.
+                border_box.take(float(may_be), bool(mark), known)
         if name.startswith(("padding", "border")):
             _clip_edges(edges, name, value, bool(mark), unitless)
         if _OWN_HEIGHT.fullmatch(name):
@@ -2402,21 +2406,24 @@ def _style(
         if name in ("flex", "-webkit-flex"):
             grow, basis = _flex(value)
             based = based or basis not in ("auto", "content")
-            style.basis = _offset(basis, True) or math.inf
+            # The least of them all, whichever counts.
+            style.basis = min(style.basis, 20 if "(" in basis else _offset(basis, True) or math.inf)
             if mark or not stiff[0]:
                 stiff = (
                     bool(mark),
-                    re.fullmatch(r"none|\S+ [0.]+ (?:auto|content)", value) is not None,
+                    _STIFF.fullmatch(value) is not None,
                 )
             grows.append(grow)
             starts_tiny = starts_tiny or _is_tiny(basis)
         elif name in ("flex-basis", "-webkit-flex-basis"):
             starts_tiny = starts_tiny or _is_tiny(value)
             based = based or value not in ("auto", "content", "initial", "unset")
-            style.basis = _offset(value, True) or math.inf
+            if not value.startswith("-"):
+                far = 20 if "(" in value else _offset(value, True) or math.inf
+                style.basis = min(style.basis, far)
         elif name in ("flex-shrink", "-webkit-flex-shrink"):
             if mark or not stiff[0]:
-                stiff = bool(mark), re.fullmatch("[+]?[0.]+", value) is not None
+                stiff = bool(mark), re.fullmatch(_NO_SHRINK, value) is not None
         elif name in ("flex-grow", "-webkit-flex-grow"):
             grows.append(float(value) if re.fullmatch(_NUMBER, value) else 0)
         if name.removeprefix("-webkit-").startswith("text-decoration"):
