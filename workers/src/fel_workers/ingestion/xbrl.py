@@ -394,7 +394,12 @@ def _credible_accuracy(value: Decimal, stated: int | None) -> int | None:
     """
     if stated is None or abs(stated) > _MAX_ACCURACY:
         return None
-    with _every_digit_of(value):
+    with _every_digit_of(value) as context:
+        if value.adjusted() + stated > context.Emax:
+            raise NormalizationError(
+                ReasonCode.INVALID_SCALE,
+                f"duplicate fact exceeds the decimal range at decimals={stated}",
+            )
         units = value.scaleb(stated)
     return stated if units == units.to_integral_value() else None
 
