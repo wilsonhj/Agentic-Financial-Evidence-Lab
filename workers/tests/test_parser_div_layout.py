@@ -397,6 +397,91 @@ def test_vertical_alignment_can_clip_an_inline_figure() -> None:
         assert _texts(strict) == ["Costs were 10"], number
 
 
+@pytest.mark.parametrize(
+    ("outer", "inner", "percent", "pixels"),
+    [
+        ("line-height:50px", "", "75%", "37.5px"),
+        ("", "line-height:30px", "60%", "18px"),
+        ("", "font:20px/30px serif", "-20%", "-6px"),
+        ("", "line-height:12px", "100%", "12px"),
+        ("line-height:1.5", "font-size:20px", "60%", "18px"),
+    ],
+)
+def test_vertical_alignment_uses_the_elements_line_height(
+    outer: str, inner: str, percent: str, pixels: str
+) -> None:
+    height = 60 if outer == "line-height:50px" else 20
+    page = (
+        f'<div style="overflow:hidden;height:{height}px;{outer}">Costs were '
+        f'<span style="{inner};vertical-align:{{}}">10</span></div><div>Up</div>'
+    )
+    assert _texts(_parse(page.format(percent))) == _texts(_parse(page.format(pixels)))
+
+
+def test_visible_lines_before_a_raised_figure_can_exhaust_the_clip() -> None:
+    page = (
+        '<div style="height:50px;overflow:hidden">Revenue grew.{}Costs were '
+        '<span style="vertical-align:26px">10</span></div><div>Up</div>'
+    )
+    for br in ("<br>", "<br><br>"):
+        assert _texts(_parse(page.format(br))) == ["Up"]
+    for br in (" ", "<br hidden>", '<br style="display:none">'):
+        assert _texts(_parse(page.format(br))) == ["Revenue grew. Costs were 10", "Up"]
+    box = (
+        '<div style="height:80px;overflow:hidden">{}'
+        '<div>Costs fell.<span style="vertical-align:26px">1</span></div></div><div>Up</div>'
+    )
+    for before in (
+        "<div>A<br>B<br>C</div>",
+        "<div>1</div>" * 3,
+        '<div style="height:20px">A</div>' * 3,
+        '<div style="width:5ch;font:16px monospace">One Two Three Four</div>',
+        '<div style="width:15ch;font:16px monospace">' + " ".join(["<b>Sales</b>"] * 8) + "</div>",
+        "<table><tr><td>A</td></tr><tr><td>B</td></tr><tr><td>C</td></tr></table>",
+    ):
+        assert "Costs fell. 1" not in _texts(_parse(box.format(before))), before
+    for before in (
+        "<div>One.</div>",
+        "<div>A<br hidden>B<br hidden>C</div>",
+        '<div style="width:5ch">Consol<b>idated</b></div>',
+        '<div style="width:5ch;white-space:nowrap">One Two Three Four</div>',
+    ):
+        assert _texts(_parse(box.format(before)))[-2:] == ["Costs fell. 1", "Up"], before
+
+
+def test_lowering_accumulates_and_moves_the_next_line() -> None:
+    page = '<div style="height:40px;overflow:hidden">{}</div><div>Up</div>'
+    nested = "Costs were " + '<span style="vertical-align:-13px">' * 3 + "10" + "</span>" * 3
+    assert _texts(_parse(page.format(nested))) == ["Costs were", "Up"]
+    assert _texts(_parse(page.format(nested.replace("-13px", "-3px")))) == ["Costs were 10", "Up"]
+    late = '<div>Costs<span style="vertical-align:-19px">1</span></div><div>Late.</div>'
+    assert _texts(_parse(page.format(late))) == ["Costs 1", "Up"]
+    assert _texts(_parse(page.format(late.replace("-19px", "-99px")))) == ["Costs", "Up"]
+    assert _texts(_parse(page.format(late.replace("-19px", "-2px")))) == ["Costs 1", "Late.", "Up"]
+
+
+def test_page_width_limits_wrapping_before_a_raise() -> None:
+    paragraph = "Sales rose. " * 92
+    page = (
+        f'<div style="height:792pt;overflow:hidden"><div>{paragraph}</div>'
+        '<div>Costs fell.<span style="vertical-align:14px">1</span></div><div>Late.</div></div>'
+    )
+    assert _texts(_parse(page))[-2:] == ["Costs fell. 1", "Late."]
+
+
+def test_a_growing_row_does_not_clip_at_the_minimum() -> None:
+    page = (
+        '<div style="display:grid;grid-template-rows:minmax(20px,{});overflow:hidden">'
+        '<div style="line-height:100px">Text.</div></div>'
+    )
+    for maximum in ("auto", "1fr", "min-content", "max-content", "100px"):
+        assert _texts(_parse(page.format(maximum))) == ["Text."], maximum
+    assert _texts(_parse(page.format("30px"))) == []
+    once = page.replace("minmax(20px,{})", "repeat(1,minmax(20px,{}))")
+    assert _texts(_parse(once.format("auto"))) == ["Text."]
+    assert _texts(_parse(once.format("30px"))) == []
+
+
 def test_nested_raises_only_clip_when_the_line_cannot_grow() -> None:
     mark = '<span style="vertical-align:13px"><span style="vertical-align:13px">10</span></span>'
     box = '<div style="overflow:hidden;{}">Costs were ' + mark + "</div><div>Up</div>"
@@ -481,6 +566,39 @@ def test_a_line_uses_a_font_size_not_the_upper_bound_on_letter_width(size: str) 
     assert _texts(_parse(page)) == ["Costs fell.", "Revenue grew."]
     short = f'<div style="font-size:{size};height:20px;overflow:hidden;line-height:6">Draft.</div>'
     assert _texts(_parse(short)) == []
+
+
+def test_logical_clip_edges_and_invalid_overrides() -> None:
+    page = '<div style="overflow:hidden;box-sizing:border-box;height:20px;{}">Draft.</div>'
+    for css in (
+        "padding-block:20px 0",
+        "padding-block-start:20px",
+        "width:20px;padding-inline-start:20px",
+        "border-block:10px solid",
+        "border-block-start:20px solid",
+        "border-block-style:solid;border-block-width:10px",
+        "padding-top:20px;padding-top:bogus",
+        "padding-top:20px;padding:0 nonsense",
+        "padding-top:20px;padding-top:-1px",
+        "padding-top:20px;padding-top:auto",
+        "border:10px solid;border-style:bad",
+        "border:10px solid;border-width:wrong",
+        "border:10px solid;border:10px nonsense",
+        "border:10px solid;border:0 initial",
+        "border:10px solid;border-style:unset none",
+    ):
+        assert _texts(_parse(page.format(css))) == [], css
+    for css in (
+        "padding-block:0 20px",
+        "padding-top:20px;padding-block:0",
+        "padding-block-start:20px;padding-top:0",
+        "padding-top:20px;padding:initial",
+        "padding-top:20px;padding-top:unset",
+        "border:10px solid;border:unset",
+        "border:10px solid;border-width:initial",
+        "border-block:10px solid;border-block-style:none",
+    ):
+        assert _texts(_parse(page.format(css))) == ["Draft."], css
 
 
 def test_clipped_border_box_counts_borders_and_leading_padding() -> None:
