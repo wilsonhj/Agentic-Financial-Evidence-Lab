@@ -3536,6 +3536,7 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
                 ("border-spacing:30px;border-spacing:bad", False),
                 ("border-spacing:0;border-spacing:calc(30px)", False),
                 ("font-size:30px;border-spacing:1em", False),
+                ("font-size:.0001px;border-spacing:0em;border-spacing:calc(300px)", False),
                 ("border-collapse:collapse;border-collapse:separate", False),
                 ("border-collapse:separate!important;border-collapse:collapse", False),
                 ("border-collapse:collapse!important;border-collapse:separate", True),

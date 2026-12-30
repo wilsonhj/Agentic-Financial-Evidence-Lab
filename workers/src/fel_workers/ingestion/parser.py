@@ -3860,7 +3860,9 @@ class _FilingHTMLParser(HTMLParser):
                 self._open[-1].cell_padding = _pixels_of(attrs, "cellpadding")
                 told = _pixels_of(attrs, "cellspacing")
                 if style.cell_gap is not None:
-                    told = style.cell_gap[0] * self._scales(style, None)[style.cell_gap[1]]
+                    told, unit = style.cell_gap
+                    if told < 1e6:  # Or else it is not known.
+                        told *= self._scales(style, None)[unit]
                 # About as much as usual counts with each row.
                 self._open[-1].cell_gap = 0 if style.joined else max(told - 2, 0)
                 self._down += self._open[-1].cell_gap
