@@ -740,12 +740,105 @@ def test_flex_image_items_and_spans_take_one_place_each(
         (100, "min-width:unset", True),
         (100, "min-width:revert", True),
         (100, "min-width:revert-layer", True),
+        (100, "margin:0 60px", False),
+        (100, "padding:0 60px", False),
+        (100, "border-left:110px solid black", False),
+        (100, "margin:0 10px", True),
+        (100, "width:100px;box-sizing:border-box;padding:0 30px", True),
     ],
 )
 def test_image_width_limits_change_wrapping(width: int, css: str, visible: bool) -> None:
     item = f'<img src="x" width="{width}" height="50" style="{css}">'
     page = (
         f'<div style="width:400px;height:120px;overflow:hidden">{item * 3}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert ("Costs 1" in _texts(_parse(page))) is visible
+
+
+@pytest.mark.parametrize("prop", ["gap", "grid-gap", "row-gap", "grid-row-gap"])
+def test_unicode_gap_does_not_abort_filing_ingestion(prop: str) -> None:
+    for spaces in ("&nbsp;", "&#x2003;", " &#x202f; "):
+        body = f'<p style="{prop}:{spaces}">Revenue was $10 million.</p>'
+        assert _texts(_parse(body)) == ["Revenue was $10 million."]
+
+
+@pytest.mark.parametrize(
+    ("layout", "items", "visible"),
+    [
+        ("flex;flex-wrap:wrap", '<img width="100" height="100">', False),
+        ("flex;flex-wrap:wrap", '<img width="100" height="50">' * 3, True),
+        ("flex;flex-wrap:wrap", '<img width="300" height="50">' * 3, False),
+        (
+            "flex;flex-wrap:wrap",
+            '<div><img width="100" height="100" style="float:left"></div>',
+            False,
+        ),
+        ("grid", '<img width="100" height="50">' * 3, False),
+        ("grid", '<img height="100" style="grid-row:1">', False),
+        ("grid", '<img height="50" style="margin:30px 0">', False),
+        ("grid", '<img height="50" style="margin:10px 0">', True),
+        ("flex;flex-wrap:wrap", '<img height="50" style="margin:30px 0">', False),
+        ("grid", '<img style="position:absolute" height="100"><img height="100">', False),
+        ("grid", '<img style="position:absolute" height="100"><img height="50">', True),
+        (
+            "grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr))",
+            '<img width="100" height="100">',
+            False,
+        ),
+        ("grid", '<span style="height:50px">A</span>' * 3, False),
+        ("grid;grid-template-columns:repeat(3,1fr)", '<img width="100" height="50">' * 3, True),
+        (
+            "grid;grid-template-columns:repeat(3,1fr)",
+            '<span style="height:50px">A</span>' * 3,
+            True,
+        ),
+    ],
+)
+def test_wrapping_items_and_grid_pictures_occupy_their_rows(
+    layout: str, items: str, visible: bool
+) -> None:
+    page = (
+        f'<div style="width:400px;height:120px;overflow:hidden"><div style="display:{layout}">'
+        f"{items}</div>"
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    texts = _texts(_parse(page))
+    assert ("Costs 1" in texts) is visible
+    assert texts[-1] == "Up"
+
+
+@pytest.mark.parametrize("tag", ["img", 'input type="image"', "embed"])
+def test_a_styled_float_is_counted_once(tag: str) -> None:
+    page = (
+        '<div style="width:400px;height:180px;overflow:hidden">{}'
+        '<div style="clear:both">Costs<span style="vertical-align:14px">1</span></div></div>'
+        "<div>Up</div>"
+    )
+    image = f'<{tag} src="x" style="float:left;width:250px;height:100px">'
+    assert _texts(_parse(page.format(image))) == ["Costs 1", "Up"]
+    assert _texts(_parse(page.format(image * 2))) == ["Up"]
+
+
+def test_block_picture_clears_the_float_only_when_requested() -> None:
+    page = (
+        '<div style="width:400px;height:120px;overflow:hidden">'
+        '<div style="float:left;width:50px;height:60px">A</div>'
+        '<img src="x" height="50" style="display:block;clear:{}">'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert _texts(_parse(page.format("both"))) == ["A", "Up"]
+    assert _texts(_parse(page.format("none"))) == ["A", "Costs 1", "Up"]
+
+
+@pytest.mark.parametrize(
+    ("gap", "css", "visible"),
+    [(" ", "", False), ("\n", "", False), ("", "", True), (" ", "white-space:nowrap", True)],
+)
+def test_gap_between_images_can_wrap_the_second(gap: str, css: str, visible: bool) -> None:
+    image = '<img src="x" width="200" height="50">'
+    page = (
+        f'<div style="width:400px;height:110px;overflow:hidden;{css}">{image}{gap}{image}'
         '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
     )
     assert ("Costs 1" in _texts(_parse(page))) is visible
