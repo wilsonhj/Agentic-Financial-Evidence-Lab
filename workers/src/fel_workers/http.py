@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -304,8 +305,9 @@ class ThrottledRetryingClient:
         if value is None:
             return None
         text = value.strip()
-        if re.fullmatch(r"\d{1,10}", text):
-            return float(int(text))
+        if text.isascii() and text.isdecimal():
+            # Even an overflowing delay is above the cap, not permission to retry.
+            return min(float(text), sys.float_info.max)
         try:
             retry_at = parsedate_to_datetime(text)
         except (TypeError, ValueError, IndexError, OverflowError):

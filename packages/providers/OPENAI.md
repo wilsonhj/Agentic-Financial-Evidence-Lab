@@ -57,9 +57,9 @@ HTTP status as integer `.status_code`; the adapter still performs no automatic
 retry. An incomplete response whose exact
 incompletion reason is the output-token limit fails as `output_truncated`,
 distinct from malformed output. Valid usage remains attached to billable failures
-after response decoding. Missing, malformed or inconsistent usage, HTTP failures
-and transport failures have **None** usage/cost, not zero: the caller must retain
-its reservation and reconcile unknown spend. No unsuccessful call is evidence
+after response decoding, including bounded HTTP error bodies. Missing, malformed
+or inconsistent usage and transport failures have **None** usage/cost, not zero:
+the caller must retain its reservation and reconcile unknown spend. No unsuccessful call is evidence
 of free inference. Price/model attribution is caller-pinned; a response model
 mismatch fails and its estimate must be reconciled rather than treated as a
 verified invoice. No provider balance or budget enforcement is claimed here.

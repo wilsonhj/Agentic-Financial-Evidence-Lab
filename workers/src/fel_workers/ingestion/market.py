@@ -80,12 +80,7 @@ def _refusal_code(key: str, value: object) -> str:
         or ("premium" in text and key == "Information")
         or ("subscrib" in text and key == "Information")
     )
-    # The throttling Note itself advertises premium plans, so the key-scoped
-    # rate-limit test must win over those marketing words.
-    if key == "Note" and rate_limit:
-        return "rate_limited"
-    if key == "Information" and entitlement:
-        return "plan_entitlement"
+    # Either refusal key can advertise premium plans in a rate-limit notice.
     if rate_limit:
         return "rate_limited"
     if entitlement:

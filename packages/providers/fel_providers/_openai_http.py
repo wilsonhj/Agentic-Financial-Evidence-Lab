@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import math
-import re
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -90,8 +90,8 @@ def parse_retry_after(value: str | None, *, now: datetime | None = None) -> floa
     if value is None:
         return None
     text = value.strip()
-    if re.fullmatch(r"\d{1,10}", text):
-        return float(int(text))
+    if text.isascii() and text.isdecimal():
+        return min(float(text), sys.float_info.max)
     try:
         retry_at = parsedate_to_datetime(text)
     except (TypeError, ValueError, IndexError, OverflowError):

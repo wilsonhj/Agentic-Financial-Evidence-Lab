@@ -112,6 +112,12 @@ def test_provider_refusal_is_not_reported_as_missing_adjustments(key: str) -> No
         ),
         (
             "Information",
+            "You reached the rate limit of 25 requests per day. Subscribe to premium plans.",
+            "rate_limited",
+            "rate limit",
+        ),
+        (
+            "Information",
             "The TIME_SERIES_DAILY_ADJUSTED endpoint is not available in your current plan.",
             "plan_entitlement",
             "plan entitlement",

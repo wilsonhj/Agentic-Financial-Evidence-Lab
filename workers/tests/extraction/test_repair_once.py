@@ -89,7 +89,10 @@ def test_exactly_one_repair_then_schema_invalid() -> None:
     assert provider.calls == 2
 
 
-def test_billed_provider_exception_counts_usage_before_typed_failure() -> None:
+@pytest.mark.parametrize(("status", "code"), [(200, "output_truncated"), (500, "server_error")])
+def test_billed_provider_exception_counts_usage_before_typed_failure(
+    status: int, code: str
+) -> None:
     model = "gpt-4.1-2025-04-14"
     payload = {
         "id": "resp_truncated",
@@ -106,13 +109,20 @@ def test_billed_provider_exception_counts_usage_before_typed_failure() -> None:
         },
     }
 
+    if status == 500:
+        payload.update(
+            status="failed",
+            error={"type": "server_error", "message": "provider message text"},
+            incomplete_details=None,
+        )
+
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        wire = httpx.Response(200, json=payload)
+        wire = httpx.Response(status, json=payload)
         return httpx.Response(
-            200,
+            status,
             headers=wire.headers,
             stream=httpx.ByteStream(wire.content),
         )
@@ -127,7 +137,7 @@ def test_billed_provider_exception_counts_usage_before_typed_failure() -> None:
         transport=httpx.MockTransport(handler),
     )
     budget = RunBudget(max_cost_usd=Decimal("0.000070"))
-    with pytest.raises(ProviderError, match="output_truncated") as caught:
+    with pytest.raises(ProviderError, match=code) as caught:
         run_model_step(
             provider=provider,
             spec=ROLE_SPECS[Role.KPI],

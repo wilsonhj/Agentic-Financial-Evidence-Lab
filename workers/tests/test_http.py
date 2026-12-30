@@ -93,12 +93,13 @@ def test_retry_after_replaces_exponential_backoff() -> None:
     assert clock.sleeps == [2.0]
 
 
-def test_retry_after_above_cap_fails_without_retrying() -> None:
+@pytest.mark.parametrize("delay", ["120", "00000000120", "12345678901"])
+def test_retry_after_above_cap_fails_without_retrying(delay: str) -> None:
     calls: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(1)
-        return httpx.Response(429, headers={"Retry-After": "120"})
+        return httpx.Response(429, headers={"Retry-After": delay})
 
     clock = FakeClock()
     client = _client(
@@ -107,9 +108,9 @@ def test_retry_after_above_cap_fails_without_retrying() -> None:
         min_interval_seconds=0.0,
         max_retry_after_seconds=30.0,
     )
-    with pytest.raises(RetryLaterError, match="retry after 120") as caught:
+    with pytest.raises(RetryLaterError, match="retry after") as caught:
         client.get("https://example.invalid/x")
-    assert caught.value.retry_after_seconds == 120.0
+    assert caught.value.retry_after_seconds == float(delay)
     assert caught.value.status_code == 429
     assert len(calls) == 1
     assert clock.sleeps == []

@@ -149,7 +149,7 @@ def test_rate_limit_error_type_distinguishes_quota_without_provider_text(
     }
 
     def handler(_):
-        return httpx.Response(429, json=body, headers={"retry-after": "17"})
+        return httpx.Response(429, json=body, headers={"retry-after": "00000000017"})
 
     with pytest.raises(OpenAIStructuredError) as caught:
         provider(handler).generate_structured(REQUEST)

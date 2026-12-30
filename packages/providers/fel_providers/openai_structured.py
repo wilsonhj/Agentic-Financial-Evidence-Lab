@@ -235,6 +235,7 @@ class OpenAIStructuredProvider:
         import httpx
 
         wire: bytes | None = None
+        usage: Usage | None = None
         code = "transport_failure"
         status_code: int | None = None
         retry_after: float | None = None
@@ -263,15 +264,16 @@ class OpenAIStructuredProvider:
                     status_code = response.status_code
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
                     if response.status_code != 200:
-                        code = classify_openai_http_error(
-                            response.status_code,
-                            read_error_body(
-                                response,
-                                elapsed_seconds=lambda: time.monotonic() - started,
-                                deadline_seconds=self._deadline_seconds,
-                            ),
-                            fallback="http_failure",
+                        error_body = read_error_body(
+                            response,
+                            elapsed_seconds=lambda: time.monotonic() - started,
+                            deadline_seconds=self._deadline_seconds,
                         )
+                        code = classify_openai_http_error(
+                            response.status_code, error_body, fallback="http_failure"
+                        )
+                        # Preserve the HTTP classification even if usage is absent or invalid.
+                        usage = self._usage(_json(error_body))
                     elif response.headers.get("content-encoding", "identity") != "identity":
                         code = "invalid_response"
                     else:
@@ -291,10 +293,10 @@ class OpenAIStructuredProvider:
         if wire is None:
             raise OpenAIStructuredError(
                 code,
+                usage,
                 status_code=status_code,
                 retry_after_seconds=retry_after,
             )
-        usage: Usage | None = None
         code = "invalid_response"
         try:
             data = _json(wire)
