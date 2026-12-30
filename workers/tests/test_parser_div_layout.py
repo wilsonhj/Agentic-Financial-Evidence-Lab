@@ -431,6 +431,21 @@ def test_vertical_alignment_in_a_grid_with_rows_of_their_own_height() -> None:
         f'<div style="{grid}"><div style="overflow:hidden">{line}</div></div>',
     ):
         assert _texts(_parse(page + "<div>Up</div>")) == ["Up"], page
+    page = '<div style="display:grid;{};overflow:hidden"><div style="{}">Text.</div></div>'
+    for rows in (
+        *("grid-template-rows:20px", "grid-auto-rows:20px", "grid-template:20px/1fr"),
+        "grid-template-rows:50px 20px",
+    ):
+        assert _texts(_parse(page.format(rows, "line-height:100px"))) == [], rows
+        assert _texts(_parse(page.format(rows, "line-height:20px"))) == ["Text."], rows
+    for rows in ("calc(20px)", "var(--h)", "repeat(2,15pt)"):  # It is not told how high they are.
+        rows = f"grid-template-rows:{rows}"
+        assert _texts(_parse(page.format(rows, "line-height:100px"))) == [], rows
+        inner = f'<div style="display:grid;{rows}"><div style="overflow:hidden">{line}</div></div>'
+        assert _texts(_parse(inner)) == [], rows
+    # These rows grow with their lines.
+    for rows in ("grid-template-columns:1fr 1fr", "grid-template-rows:auto", "grid-auto-rows:1fr"):
+        assert _texts(_parse(page.format(rows, "line-height:100px"))) == ["Text."], rows
 
 
 def test_tall_line_can_hide_text_in_a_short_clipping_box() -> None:
@@ -466,6 +481,14 @@ def test_tall_line_can_hide_text_in_a_short_clipping_box() -> None:
         f'<div style="{clip}"><div style="line-height:100px">Draft.</div>Final.</div>',
     ):
         assert _texts(_parse(f"{hidden}<div>Up</div>")) == ["Up"], hidden
+    # A number stands for a share of the font size of each element, and a share does not.
+    page = '<div style="font-size:{};line-height:{}"><div style="{};font-size:{}">Text.</div></div>'
+    for around, line, own, shows in (
+        *(("4px", "5", "16px", False), ("40px", "1.2", "12px", True)),
+        *(("4px", "500%", "16px", True), ("40px", "1.2em", "12px", False)),
+    ):
+        found = _texts(_parse(page.format(around, line, clip, own) + "<div>Up</div>"))
+        assert found == (["Text.", "Up"] if shows else ["Up"]), (around, line)
     for shown in (
         f'<div style="line-height:100px"><div style="{clip};line-height:1">Shown.</div></div>',
         f'<div style="line-height:100px"><div style="{clip};font:16px serif">Shown.</div></div>',
@@ -1456,6 +1479,12 @@ def test_a_font_from_a_variable_set_around_it_is_not_known() -> None:
     assert _texts(_parse(setter.format(f"<b>{user}</b>"))) == []
     assert _texts(_parse(f'<b style="--x:Wingdings">Up<div></b>{user}</div>'))[-1] == "Shown."
     assert _texts(_parse(f'<b style="--x:Wingdings">{"<div>" * 12}</b>{user}')) == []
+    # A part of a line opens again what ended with the block before. A block does not.
+    ended = '<p><b style="--x:Wingdings">Up</p>'
+    assert _texts(_parse(ended + user)) == ["Up", "Shown."]
+    for tag in ("span", "i", "a", "img alt=''><span"):
+        line = user.replace("div", tag, 1).replace("</div>", "")
+        assert _texts(_parse(f"{ended}<div>{line}</div>")) == ["Up"], tag
     assert _texts(_parse(f'<body style="--x:Wingdings">{user}')) == []
     assert _texts(_parse(f'<p>Up</p><body style="--x:Wingdings"><p>Up</p>{user}')) == ["Up", "Up"]
     page = '<div style="--x:Symbol"><div style="font-family:var(--x)">Draft figure.</div></div>'

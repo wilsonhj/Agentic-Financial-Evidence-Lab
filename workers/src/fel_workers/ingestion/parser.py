@@ -33,6 +33,7 @@ bytes once and passes the hash through.
 from __future__ import annotations
 
 import colorsys
+import functools
 import hashlib
 import itertools
 import math
@@ -991,6 +992,7 @@ class _Style:
     height_limit: float | None = None  # The effective height or maximum height, if constrained.
     line_height: str = ""  # The winning line-height, including a font shorthand.
     sets: frozenset[str] = frozenset()  # The variables that it may set.
+    row: float | None = None  # The least height of a row of its grid, if one may have its own.
     hops: tuple[float, float] = (0.0, 0.0)
     """The same by a transform, which moves only a box."""
     by_height: bool = False  # Its offsets are shares of the height of the box around it.
@@ -1085,6 +1087,7 @@ class _OpenElement:
     available: float = math.inf  # The height available in that box, if known.
     raised: float = 0.0  # Nested inline lifts accumulate on the same line.
     line: float = 0.0  # About how high its lines are, or 0 if that is usual or not known.
+    spacing: float = 0.0  # The same in font sizes, if it asks for that.
     narrow: bool = False  # The box around its text may be too narrow for that,
     narrows: bool = False  # or that around what has a place of its own in it.
     short: bool = False  # The same for its height.
@@ -1398,6 +1401,15 @@ def _line_width(value: str, around: float, letter: float) -> float:
         return float(size[1]) * (16 if size[2] == "em" else _LETTER) * letter
     told = size[2] in ("", "px", "pt", "pc", "in", "cm", "mm", "q")
     return float(size[1]) * _PIXELS[size[2]] if told else 0
+
+
+def _lowest_row(tracks: Mapping[str, Sequence[str]]) -> float | None:
+    """The least of the heights that the rows of a grid may have, but for those that grow."""
+    rows = " ".join((*tracks.get("template-rows", ()), *tracks.get("auto-rows", ())))
+    heights = [_offset(size[0], False) for size in re.finditer(rf"{_NUMBER}(?:[a-z]+|%)", rows)]
+    if _UNTOLD.search(rows):
+        heights.append(20)  # It may be as low as a line.
+    return min((height for height in heights if height > 0), default=None)
 
 
 def _font_list(value: str, customs: dict[str, bool], may_set: Callable[[str], bool]) -> str:
@@ -1850,7 +1862,7 @@ def _style(
     attrs: Mapping[str, str | None],
     variables: set[str],
     *,
-    set_around: Collection[str],
+    set_around: Callable[[str], bool],
     unitless: bool = False,
     boxless: bool = False,
 ) -> _Style:
@@ -2171,7 +2183,7 @@ def _style(
                 value = _font_list(
                     value,
                     customs,
-                    lambda name: "?" in variables or name in style.sets or name in set_around,
+                    lambda name: "?" in variables or name in style.sets or set_around(name),
                 )
             family = _family(value) if name == "font" else value
             if value in _INHERITS:
@@ -2478,6 +2490,7 @@ def _style(
         across = "justify-content" in ends or "justify-items" in items
         down = "align-content" in ends or "align-items" in items
         style.axis = "sized grid" if tracks else "grid"
+        style.row = _lowest_row(tracks)
     elif "-box" in display:
         style.axis = "box"
         across = down = not ends.isdisjoint(("box-pack", "box-align"))
@@ -2937,7 +2950,11 @@ class _FilingHTMLParser(HTMLParser):
                 self._close_from(max(holders) + 1, implied=True)
         if in_table and tag in ("col", "colgroup"):
             style = _style(
-                tag, attrs, self._variables, set_around=self._set_around, unitless=not self._doctype
+                tag,
+                attrs,
+                self._variables,
+                set_around=functools.partial(self._is_set_around, tag),
+                unitless=not self._doctype,
             )
             # A column paints if its table shows, whatever its own visibility or opacity.
             paints = not (self._inert_at or style.gone or in_gone)
@@ -2960,7 +2977,7 @@ class _FilingHTMLParser(HTMLParser):
                     tag,
                     attrs,
                     self._variables,
-                    set_around=self._set_around,
+                    set_around=functools.partial(self._is_set_around, tag),
                     unitless=not self._doctype,
                 )
                 self._push(tag, style, frozenset(attrs.items()))
@@ -2972,7 +2989,11 @@ class _FilingHTMLParser(HTMLParser):
                 attrs = {k: v for k, v in attrs.items() if k not in self._root_attrs[tag]}
                 self._root_attrs[tag].update(attrs)
             style = _style(
-                tag, attrs, self._variables, set_around=self._set_around, unitless=not self._doctype
+                tag,
+                attrs,
+                self._variables,
+                set_around=functools.partial(self._is_set_around, tag),
+                unitless=not self._doctype,
             )
             # A display override may show these in HTML, but not inside an SVG drawing.
             if (
@@ -3000,7 +3021,7 @@ class _FilingHTMLParser(HTMLParser):
                             tag,
                             merged,
                             self._variables,
-                            set_around=self._set_around,
+                            set_around=functools.partial(self._is_set_around, tag),
                             unitless=not self._doctype,
                         )
                     else:
@@ -3102,6 +3123,17 @@ class _FilingHTMLParser(HTMLParser):
             for element in reversed(self._waiting()):
                 self._push(element.tag, element.style, element.attrs, element)
             self._track_visibility()
+
+    def _is_set_around(self, tag: str, name: str) -> bool:
+        """Whether what is around this tag may set a variable."""
+        if name in self._set_around:
+            return True
+        if not self._unclosed or (tag in _BLOCKS and tag not in _REOPENS):
+            return False
+        # Those that ended with a block are opened again around this one.
+        marker = self._unclosed[-1][0]
+        waiting = itertools.takewhile(lambda held: held[0] == marker, reversed(self._unclosed))
+        return any(name in element.style.sets for _, element in waiting)
 
     def _count_variables(self, style: _Style, step: int) -> None:
         for name in style.sets:
@@ -3211,21 +3243,22 @@ class _FilingHTMLParser(HTMLParser):
             limit = style.height_limit
             if limit is None and tied and lays_at >= 0:
                 limit = self._open[lays_at].style.height_limit
-            if limit is None and any(
-                box.axis == "sized grid"
-                for box in (style, *((self._open[lays_at].style,) if tied and lays_at >= 0 else ()))
-            ):
-                limit = 1000  # Its rows may have a height of their own.
+            if limit is None:
+                limit = style.row
+            if limit is None and tied and lays_at >= 0:
+                limit = self._open[lays_at].style.row
             if limit is not None and limit <= element.available:
                 element.limited_at, element.available = index, limit
-        element.line = outside.line if outside else 0
+        element.line, element.spacing = (outside.line, outside.spacing) if outside else (0, 0)
+        font = element.letter * 16
         if size := _SIZE.fullmatch(style.line_height):
-            unit = size[2]
-            font = element.letter * 16
-            factor = {"": font, "em": font, "%": font / 100}.get(unit, _PIXELS.get(unit, 0))
+            factor = {"em": font, "%": font / 100}.get(size[2], _PIXELS.get(size[2], 0))
             element.line = float(size[1]) * factor
+            element.spacing = float(size[1]) if size[2] == "" else 0
         elif style.line_height not in ("", *_INHERITS):
-            element.line = 0
+            element.line = element.spacing = 0
+        if element.spacing:
+            element.line = element.spacing * font
         # A tall line centres the glyphs below the visible part of a short box. All that
         # stands in the line, and what follows it in the box, moves down too.
         if element.limited_at >= 0 and element.line > 0 and not element.unboxed:
