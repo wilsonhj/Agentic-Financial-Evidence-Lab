@@ -517,6 +517,131 @@ def test_boxes_shown_as_cells_stand_side_by_side() -> None:
         assert ("Costs 1" in _texts(_parse(page.format(height, body)))) is shows, (height, body)
 
 
+_CLIPPED = (
+    '<div style="width:400px;height:{}px;overflow:hidden">{}'
+    '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+)
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        '<div style="position:absolute">x</div>',
+        '<span style="position:fixed">x</span>',
+        "<br>",
+        '<img src="x" width="1" height="1">',
+    ],
+)
+def test_what_stands_between_two_cells_ends_their_row(between: str) -> None:
+    cells = ('<div style="display:table-cell">A</div>' + between) * 3
+    assert "Costs 1" not in _texts(_parse(_CLIPPED.format(60, cells)))
+    assert "Costs 1" not in _texts(
+        _parse(_CLIPPED.format(60, f'<div style="display:table-cell">{cells}</div>'))
+    )
+
+
+def test_what_a_grid_row_of_told_height_holds_does_not_make_it_higher() -> None:
+    for rows, item, count, height, shows in (
+        ("grid-template-rows:20px", "A<br>B<br>C<br>D", 1, 60, True),
+        ("grid-template-rows:20px", _LONG, 1, 60, True),
+        ("grid-auto-rows:20px", _LONG, 2, 80, True),
+        ("grid-template-rows:20px;grid-template-columns:repeat(4,1fr)", _LONG, 4, 60, True),
+        ("grid-template-rows:auto", "A<br>B<br>C<br>D", 1, 60, False),
+        ("grid-template-rows:minmax(20px,auto)", "A<br>B<br>C<br>D", 1, 60, False),
+        # A row is as high without anything in it.
+        ("grid-template-rows:20px 20px", "A", 1, 60, False),
+        ("grid-template-rows:20px 20px", "A", 1, 80, True),
+    ):
+        grid = f'<div style="display:grid;{rows}">' + f"<div>{item}</div>" * count + "</div>"
+        assert ("Costs 1" in _texts(_parse(_CLIPPED.format(height, grid)))) is shows, (rows, item)
+
+
+def test_a_box_wider_than_its_cell_takes_no_more_lines_in_it() -> None:
+    table = '<table style="table-layout:fixed;width:200px"><tr><td>{}</td></tr></table>'
+    long = f"{_LONG} {_LONG}"
+    for wide in ("width:800px", "min-width:800px", "float:left;width:800px"):
+        body = table.format(f'<div style="{wide}">{long}</div>')
+        assert "Costs 1" in _texts(_parse(_CLIPPED.format(100, body))), wide
+    assert "Costs 1" not in _texts(_parse(_CLIPPED.format(100, table.format(long))))
+
+
+def test_a_formatting_element_that_ends_early_takes_its_box_along() -> None:
+    for style, body, height, shows in (
+        ("float:right;width:50px", "<div>A<br>B<br>C</b></div>", 60, True),
+        ("float:left;width:50px", "<div>A<br>B<br>C</b>D</div>", 60, True),
+        ("position:absolute", "<div>A<br>B<br>C</b></div>", 60, True),
+        ("float:left;width:50px", "<div><div>A<br>B<br>C</b></div></div>", 60, True),
+        ("display:inline-block", "<div>A<br>B<br>C</b></div>", 60, False),
+        ("display:inline-block", "<div>A<br>B<br>C</b></div>", 130, True),
+        ("display:block", "<div>A<br>B<br>C</b>D</div>", 100, False),
+        ("", "<div>A<br>B<br>C</b></div>", 60, False),
+    ):
+        texts = _texts(_parse(_CLIPPED.format(height, f'<b style="{style}">{body}')))
+        assert ("Costs 1" in texts) is shows, (style, body, height)
+
+
+def test_a_column_tells_how_wide_its_cells_are() -> None:
+    one, two = f"<td>{_LONG}</td>", f"<td>x</td><td>{_LONG}</td>"
+    for columns, row, height, shows in (
+        ('<col width="50">', one, 90, False),
+        ('<col width="50">', one, 230, True),
+        ('<col style="width:50px">', one, 90, False),
+        ('<colgroup width="50">', one, 90, False),
+        ('<colgroup width="50"><col>', one, 90, False),
+        ('<colgroup width="50"><col width="390">', one, 90, True),
+        ('<colgroup><col width="50">', one, 90, False),
+        ('<col width="20%">', one, 90, False),
+        ('<col><col width="50">', two, 90, False),
+        ('<col width="50"><col width="390">', two, 90, True),
+        ('<col span="2" width="50">', two, 90, False),
+        ('<col width="50" span="2">', f"<td colspan=2>{_LONG}</td>", 90, False),
+        ('<col width="0">', one, 90, False),
+        # It takes what the others leave.
+        ('<col width="350">', two, 90, False),
+        # A cell of an earlier row, or one that does not show, moves it.
+        ('<col><col width="50">', f"<td rowspan=2>x</td><td>y</td><tr>{one}", 100, False),
+        ('<col width="50"><col width="390">', f"<td hidden>x</td>{one}", 90, False),
+        # These tell nothing.
+        ("<col>", one, 90, True),
+        ('<col width="50" style="width:auto">', one, 90, True),
+        ('<col width="2*">', one, 90, True),
+        ('<col width="50">', f'<td width="390">{_LONG}</td>', 90, True),
+    ):
+        table = f"<table>{columns}<tr>{row}</table>"
+        texts = _texts(_parse(_CLIPPED.format(height, table)))
+        assert ("Costs 1" in texts) is shows, (columns, row, height)
+
+
+def test_lists_and_quotes_leave_room_beside_their_text() -> None:
+    for tag, times, height, shows in (
+        ("blockquote", 3, 110, False),
+        ("figure", 3, 110, False),
+        ('blockquote style="margin-left:0;margin-right:0"', 3, 110, True),
+        ("ol", 4, 80, False),
+        ("dl><dd", 4, 80, False),
+        ("fieldset", 1, 60, False),
+    ):
+        body = f"<{tag}>" * times + _LONG
+        body += "".join(f"</{name.split()[0]}>" for name in reversed(tag.split("><"))) * times
+        texts = _texts(_parse(_CLIPPED.format(height, body)))
+        assert ("Costs 1" in texts) is shows, (tag, times, height)
+
+
+def test_a_line_without_text_takes_up_room() -> None:
+    nested = "<ul style='margin:0'><li><ul style='margin:0'><li>A</ul></ul>"
+    picture = '<div><img src="x" width="1" height="1"></div>'
+    for body, height, quirks, standards in (
+        (nested, 60, False, True),
+        (nested, 90, True, True),
+        (picture * 2, 60, True, False),
+        (picture * 2, 100, True, True),
+    ):
+        page = _CLIPPED.format(height, body)
+        assert ("Costs 1" in _texts(_parse(page))) is quirks, (body, height)
+        html = f"<!DOCTYPE html><html><body>{page}</body></html>".encode()
+        assert ("Costs 1" in _texts(parse_filing(html))) is standards, (body, height)
+
+
 def test_only_a_cell_in_a_row_spans_rows() -> None:
     page = (
         '<div style="width:400px;height:120px;overflow:hidden"><table><tbody{}><tr{}>'
