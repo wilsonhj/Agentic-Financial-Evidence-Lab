@@ -1024,8 +1024,8 @@ class _Style:
     floor: float = 0.0  # The same, at least.
     own_height: str = ""  # That which a style asks for,
     most_height: str = ""  # and the most that it allows,
-    reach: tuple[float, bool] = (0.0, False)
-    """How far down it may push what follows, whatever it holds, also as a share."""
+    reach: float = 0.0  # How far down it may push what follows, whatever it holds,
+    reach_share: float = 0.0  # also as a share of the height around it.
     edges: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """How high its padding is above and below its content, and its borders."""
     border_box: bool = False  # Its height holds these too.
@@ -1476,11 +1476,11 @@ def _line_width(value: str, around: float, letter: float, *, unknown: float = 0)
     if size is None:
         return unknown
     if size[2] == "%":
-        return around * float(size[1]) / 100
+        return min(around * float(size[1]) / 100, 1e6)
     if size[2] in ("em", "ch"):
-        return float(size[1]) * (16 if size[2] == "em" else _LETTER) * letter
+        return min(float(size[1]) * (16 if size[2] == "em" else _LETTER) * letter, 1e6)
     told = size[2] in ("", "px", "pt", "pc", "in", "cm", "mm", "q")
-    return float(size[1]) * _PIXELS[size[2]] if told else unknown
+    return min(float(size[1]) * _PIXELS[size[2]], 1e6) if told else unknown
 
 
 def _bounded_width(style: _Style, around: float, letter: float, default: float) -> float:
@@ -2706,7 +2706,7 @@ def _style(
     style.edges = top, bottom, inset("top", "bottom")
     style.own_height, style.most_height = heights_won.get("", ""), heights_won.get("max-", "")
     computed = least_is_computed or "(" in style.own_height
-    style.reach = (1e6 if computed else style.floor), False
+    style.reach = 1e6 if computed else style.floor
     above, below = (bool(edges[f"margin-{side}-share"].total()) for side in _UP_AND_DOWN)
     style.margin_shares = above, below
     if grown:  # It grows with what it holds, so that its height is the least that it has.
@@ -2715,7 +2715,10 @@ def _style(
         height = style.own_height or (given[1] + (given[2] or "px") if given else "")
         told_high = _high(height or "none")
         if told_high is not None and "(" not in height:
-            style.reach = max(style.reach, told_high)
+            if told_high[1]:
+                style.reach_share = told_high[0]
+            else:
+                style.reach = max(style.reach, told_high[0])
     if not grown:
         limits_high = (_high(heights_won.get(of, "none")) for of in ("", "max-"))
         style.highs = tuple(high for high in limits_high if high is not None)
@@ -3399,11 +3402,10 @@ class _FilingHTMLParser(HTMLParser):
                         # The ordinary box path below adds its margins and edges.
                         high = self._picture_height(tag, attrs, void_style, holder)
                         box = self._open[holder.limited_at]
-                        if high < 1e6 and self._down - box.began + high > box.available:
-                            box.tall = True
+                        box.tall |= self._sinks(box, high, high)
                         margins = self._margins_of(void_style, holder)
                         high -= sum(self._edges_of(void_style, holder))
-                        void_style.reach = high - sum(far or 0 for far in margins), False
+                        void_style.reach = high - sum(far or 0 for far in margins)
                     else:
                         self._place_picture(tag, attrs, void_style, holder)
             if positioned and void_style is not None:
@@ -3411,7 +3413,7 @@ class _FilingHTMLParser(HTMLParser):
                     size = (attrs.get("size") or "").strip()
                     if not void_style.fixed and size.isascii() and size.isdigit():
                         least = min(float(size), 1e6) - void_style.edges[2]
-                        void_style.reach = max(void_style.reach, (least, False))
+                        void_style.reach = max(void_style.reach, least)
                     # The default rule has a half-em margin on either side of its border.
                     gap = self._open[here].font_pixels / 2
                     top, bottom = void_style.margins
@@ -3826,9 +3828,14 @@ class _FilingHTMLParser(HTMLParser):
         if style and style.stands:
             far = high / 2 if style.stands == "middle" else 0
         self._line_high = max(self._line_high, high, far)
-        # It is not known how high some pictures are. A page has room for most of them.
-        if far < 1e6 and self._down - box.began + far > box.available:
+        if self._sinks(box, high, far):
             box.tall = self._sunk = True
+
+    def _sinks(self, box: _OpenElement, high: float, far: float) -> bool:
+        """Whether something so high moves what is so far down in its line out of the box."""
+        # It is not known how high some pictures are. Only a page has room for most of them.
+        known = high < 1e6 or box.available < 600
+        return known and self._down - box.began + far > box.available
 
     def _place_picture(
         self,
@@ -3893,8 +3900,8 @@ class _FilingHTMLParser(HTMLParser):
             if size is None or (size[2] == "%" and holder.definite is None):
                 return 1e6
             if size[2] == "%":
-                return float(size[1]) / 100 * (holder.definite or 0)
-            return _offset(value, True)
+                return min(float(size[1]) / 100 * (holder.definite or 0), 999_999)
+            return min(_offset(value, True), 999_999)
 
         given = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)(%?)", attrs.get("height") or "")
         high = pixels(given[1] + (given[2] or "px")) if given else 1e6
@@ -3907,9 +3914,11 @@ class _FilingHTMLParser(HTMLParser):
             high = pixels(style.own_height)
         if style.most_height:
             high = min(high, pixels(style.most_height))
-        high, edges = max(high, style.reach[0]), sum(self._edges_of(style, holder))
+        high, edges = max(high, style.reach), sum(self._edges_of(style, holder))
+        if high >= 1e6:
+            return high
         high = max(high, edges) if style.border_box else high + edges
-        return min(high + sum(far or 0 for far in self._margins_of(style, holder)), 1e6)
+        return min(high + sum(far or 0 for far in self._margins_of(style, holder)), 999_999)
 
     def _margins_of(
         self, style: _Style, outside: _OpenElement | None
@@ -3996,6 +4005,8 @@ class _FilingHTMLParser(HTMLParser):
     def _leave_box(self, element: _OpenElement) -> None:
         """Tell how far down it goes on after an element that ends."""
         if not self._is_apart(element):
+            if self._sunk and element.limited_at >= len(self._open):
+                self._end_line()  # Nothing goes on with a line of a box that ends.
             return
         used = max(element.widest, self._line_used)
         self._end_line()
@@ -4009,12 +4020,13 @@ class _FilingHTMLParser(HTMLParser):
         if element.definite is not None and style.highs:
             high = element.definite if style.fixed else min(high, element.definite)
             self._margin = 0
-        least, share = style.reach
-        if share:  # Of a height that is told, but for rows and cells: that of the table counts.
-            limit = self._open[element.limited_at].available if self._open else 0
-            around = outside.definite if outside is not None else None
-            least *= around if around is not None else 0 if self._doctype else limit
-            least = least if element.tag == "table" else 0
+        least = style.reach
+        if style.reach_share and element.tag == "table" and outside is not None:
+            # Rows and cells share out the height of their table.
+            around = outside.definite
+            if around is None:
+                around = 0 if self._doctype else self._open[outside.limited_at].available
+            least = max(least, min(style.reach_share * around, 1e6))
         self._down = element.began + max(high, least)
         if element.tag == "tr":
             self._down = max(self._down, element.most) + 4  # With the space between two rows.

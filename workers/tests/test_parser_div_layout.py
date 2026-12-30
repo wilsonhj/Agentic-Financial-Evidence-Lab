@@ -3182,6 +3182,19 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("150px", "", '<table style="height:20%"><tr><td>A</td></tr></table>', True),
         ("300px", "", '<table style="height:95%"><tr><td>A</td></tr></table>', False),
         ("150px", "", '<table><tr><td style="height:90%">A</td></tr></table>', True),
+        (
+            "300px",
+            "",
+            '<table style="min-height:9px;height:95%"><tr><td>A</td></tr></table>',
+            False,
+        ),
+        (
+            "300px",
+            "",
+            '<table style="min-height:280px;height:5%"><tr><td>A</td></tr></table>',
+            False,
+        ),
+        ("300px", "", '<table style="min-height:9px;height:20%"><tr><td>A</td></tr></table>', True),
         # A margin may be a share of the width.
         ("100px", "width:100px", '<div style="margin-top:10%">A</div>', True),
         ("100px", "width:700px", '<div style="margin-top:10%">A</div>', False),
@@ -3353,9 +3366,45 @@ def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
         (f'<span style="display:inline-block;height:9px">{four}</span>', "40px", False),
         # It is not known how high it is, and a page has room for most of them.
         ('<img src="x">', "792pt", True),
+        ('<img src="x" style="vertical-align:middle">', "792pt", True),
+        ('<img src="x">', "40px", False),
+        # This one is known.
+        ('<img src="x" height="9999999">', "792pt", False),
+        ('<img src="x" style="height:9999999px">', "792pt", False),
     ):
         texts = _texts(_parse(page.format(height, f"{high}Text.")))
         assert ("Text." in " ".join(texts)) is shows, high
+
+
+def test_text_is_cut_off_in_a_box_of_any_kind() -> None:
+    for tag, style in (
+        ("div", ""),
+        ("div", "display:inline-block"),
+        ("span", "display:inline-block"),
+        ("span", "position:absolute"),
+        ("span", "float:left"),
+    ):
+        start = f'<{tag} style="height:40px;overflow:hidden;{style}"><img src="x" height="99">'
+        assert _texts(_parse(f"{start}Text.</{tag}><p>Up</p>")) == ["Up"], (tag, style)
+        assert _texts(_parse(f"<div style='display:flex'>{start}Text.</{tag}></div><p>Up</p>")) == [
+            "Up"
+        ], (tag, style)
+        assert "Text." not in _texts(_parse(f"{start}Text.")), (tag, style)
+
+
+def test_a_width_beyond_all_numbers_does_no_harm() -> None:
+    far = "9" * 400
+    for item in (
+        f'<img src="x" height="9" width="{far}">',
+        f'<img src="x" height="9" width="{far}%">',
+        f'<img src="x" height="9" style="width:{far}px">',
+        f'<img src="x" height="9" style="min-width:{far}%">',
+        f'<img src="x" height="9" style="float:left;width:{far}em">',
+        f'<div style="float:left;width:{far}px">A</div>',
+        f'<span style="display:inline-block;margin:0 {far}px;width:{far}px">A</span>',
+    ):
+        page = f'<div style="height:90px;overflow:hidden">{item}Some text.</div><p>Up</p>'
+        assert _texts(_parse(page))[-1] == "Up", item
 
 
 def test_a_share_of_a_height_that_nothing_tells_is_none() -> None:
