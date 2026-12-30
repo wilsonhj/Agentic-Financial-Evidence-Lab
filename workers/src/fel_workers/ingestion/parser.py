@@ -3803,13 +3803,15 @@ class _FilingHTMLParser(HTMLParser):
         before = self._pos
         if tag not in _INLINE_TAGS:
             self._starts_line = True
+            here = self._around(len(self._open))
+            around = self._open[here] if here >= 0 else None
             self._surely_starts_line |= (
                 tag == "br"
                 and "hidden" not in attr_map
                 and _BREAK_STYLE.fullmatch((attr_map.get("style") or "").lower()) is not None
-                and not (self._open and (self._open[-1].unshown or self._open[-1].beside))
+                and not (around and (around.unshown or around.beside))
             )
-            if self._open and (self._open[-1].low or (self._open[-1].thin and tag != "br")):
+            if around and (around.low or (around.thin and tag != "br")):
                 self._low_is_rough = True
         if tag in _BLOCK_TAGS:
             self._newline()

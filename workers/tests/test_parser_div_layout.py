@@ -739,6 +739,14 @@ def test_early_formatting_end_uses_the_surviving_block_style(style: str) -> None
     assert _texts(_parse(page.format("font-family:Arial"))) == ["Final revenue figure"]
 
 
+def test_early_formatting_end_keeps_the_lines_of_a_low_block() -> None:
+    lines = "<div>One.</div><div>Two.</div><div>Three.</div><div>Four.</div>"
+    page = '<div><b><div style="{}"><span></b>{}</div></div>' + lines
+    for text in ("A<br>B<br>C<br>D", "A<hr>B<img>C"):
+        assert _texts(_parse(page.format("height:0", text))) == [], text
+        assert _texts(_parse(page.format("", text)))[-4:] == ["One.", "Two.", "Three.", "Four."]
+
+
 def test_early_formatting_end_recomputes_inherited_text_style() -> None:
     page = (
         '<div style="font-family:{}"><b style="font-family:{}"><div></b>Revenue grew.</div></div>'
