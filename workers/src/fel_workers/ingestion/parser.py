@@ -405,6 +405,7 @@ _CLIPS = re.compile(r".*(?:hidden|clip|auto|scroll).*")
 # What browsers accept for the properties that surely hide or show. "?" is a value that
 # cannot be told here: it undoes an earlier one, and the text is doubtful.
 _INHERITS = ("inherit", "unset", "revert", "revert-layer")
+_NO_BOX_IN_LINE = ("", "none", "contents", "by attribute", "block", "flow-root", "flex", "grid")
 _VISIBILITY = {
     **{value: value for value in ("visible", "hidden", "collapse")},
     "initial": "visible",
@@ -977,7 +978,8 @@ class _Style:
     bases: tuple[str, ...] = ()  # What it may start from as an item in a row,
     grows: bool = False  # and whether it surely gets wider than that,
     may_grow: bool = False  # or may.
-    cell_gap: float | None = None  # How far the rows of a table are apart.
+    cell_gap: tuple[float, int] | None = None
+    """How far the rows of a table are apart, and in which of _UNITS_OF."""
     joined: bool = False  # They are not.
     rows_high: float | None = None  # How high all rows of a grid are, or else the least.
     stretches: bool = False  # It gets wider for a long word.
@@ -2447,6 +2449,7 @@ def _style(
     edges: defaultdict[str, _Move] = defaultdict(_Move)
     column_gap = _Move()
     gap_units = {"row": _Move(), "column": _Move()}
+    cell_gap, cell_unit, joined = _Move(), _Move(), _Move()
     if tag == "hr":
         for side in _UP_AND_DOWN:
             edges["style-" + side] = _Move(1)
@@ -2870,9 +2873,25 @@ def _style(
                         apart_by.take(far, bool(mark), "(" not in value)
                         gap_units[way].take(_unit_of(gaps[at]), bool(mark), "(" not in value)
         if name == "border-spacing":
-            style.cell_gap = 1e6 if "(" in value else _offset(value.split(" ")[-1], unitless)
-        if name == "border-collapse":
-            style.joined = value == "collapse"
+            gaps = value.split(" ")
+            if "(" in value or value in _INHERITS:
+                cell_gap.take(1e6, bool(mark), False)
+            elif value == "initial":
+                cell_gap.take(0, bool(mark), True)
+            elif len(gaps) <= 2 and all(
+                (told_gap := _SIZE.fullmatch(gap))
+                and gap[0] != "-"
+                and told_gap[2] in _PIXELS
+                and told_gap[2] != "%"
+                and (told_gap[2] or unitless or not float(told_gap[1]))
+                for gap in gaps
+            ):
+                cell_gap.take(_offset(gaps[-1], unitless), bool(mark), True)
+                cell_unit.take(_unit_of(gaps[-1]), bool(mark), True)
+        if name == "border-collapse" and (
+            "(" in value or value in ("collapse", "separate", "initial", *_INHERITS)
+        ):
+            joined.take(float(value == "collapse"), bool(mark), True)
         style.rigid |= name == "table-layout" and value not in ("auto", "initial", "unset")
         if name == "aspect-ratio":
             flat = flat or value != "auto"
@@ -2961,6 +2980,9 @@ def _style(
         (column_gap.total() or 0, int(gap_units["column"].total() or 0)),
     )
     style.shape = ratio.total() or 0
+    if (cells_apart := cell_gap.total()) is not None:
+        style.cell_gap = cells_apart, int(cell_unit.total() or 0)
+    style.joined = bool(joined.total())
     style.margin_units = units("margin")
     if grown:  # It grows with what it holds, so that its height is the least that it has.
         style.margins = style.margins if tag == "table" else (0, 0)
@@ -3039,6 +3061,8 @@ def _style(
     style.font = fonts.get(style.size or "", 1)
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
     display = won.get("display", "")
+    if tag in ("object", *_USUAL_SIZES) and display not in _NO_BOX_IN_LINE and not hidden:
+        display = "inline-block"  # They are boxes in a line in any case.
     by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
     if tag in _SHOWABLE_TAGS and display not in ("", "by attribute", "revert", "revert-layer"):
         style.unseen = display == "?"  # Something that may be set may hide it again.
@@ -3620,12 +3644,7 @@ class _FilingHTMLParser(HTMLParser):
             if tag in _CELLS:
                 padding = self._open[self._innermost("table")].cell_padding
             if css := _asked_for(tag, attrs, padding):
-                own = attrs.get("style") or ""
-                if tag in _USUAL_SIZES:  # They are boxes in a line in any case.
-                    own = re.sub(
-                        r"(?i)\bdisplay\s*:\s*inline\s*(?=[;!]|$)", "display:inline-block", own
-                    )
-                attrs = {**attrs, "style": css + own}
+                attrs = {**attrs, "style": css + (attrs.get("style") or "")}
         if in_table and tag in ("col", "colgroup"):
             style = _style(
                 tag,
@@ -3839,9 +3858,9 @@ class _FilingHTMLParser(HTMLParser):
             self._push(tag, style, frozenset(attrs.items()))
             if tag == "table" and self._open[-1].limited_at >= 0:
                 self._open[-1].cell_padding = _pixels_of(attrs, "cellpadding")
-                told = (
-                    _pixels_of(attrs, "cellspacing") if style.cell_gap is None else style.cell_gap
-                )
+                told = _pixels_of(attrs, "cellspacing")
+                if style.cell_gap is not None:
+                    told = style.cell_gap[0] * self._scales(style, None)[style.cell_gap[1]]
                 # About as much as usual counts with each row.
                 self._open[-1].cell_gap = 0 if style.joined else max(told - 2, 0)
                 self._down += self._open[-1].cell_gap

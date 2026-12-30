@@ -3516,6 +3516,33 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("70px", "", '<table border="20" style="border:0"><tr><td>A</td></tr></table>', True),
         ("70px", "", '<table cellspacing="30"><tr><td>A</td></tr></table>', False),
         ("70px", "", '<table style="border-spacing:30px"><tr><td>A</td></tr></table>', False),
+        # The last valid one counts, but an important one goes first.
+        *(
+            (
+                "70px",
+                "",
+                f'<table cellspacing="30" style="{css}"><tr><td>A</td></tr></table>',
+                shows,
+            )
+            for css, shows in (
+                ("border-spacing:0", True),
+                ("border-spacing:30px 0", True),
+                ("border-spacing:0 30px", False),
+                ("border-spacing:-1px", False),
+                ("border-spacing:0%", False),
+                ("border-spacing:0 0 0", False),
+                ("border-spacing:30px!important;border-spacing:0", False),
+                ("border-spacing:0!important;border-spacing:30px", True),
+                ("border-spacing:30px;border-spacing:bad", False),
+                ("border-spacing:0;border-spacing:calc(30px)", False),
+                ("font-size:30px;border-spacing:1em", False),
+                ("border-collapse:collapse;border-collapse:separate", False),
+                ("border-collapse:separate!important;border-collapse:collapse", False),
+                ("border-collapse:collapse!important;border-collapse:separate", True),
+                ("border-collapse:collapse;border-collapse:bad", True),
+                ("border-collapse:bad", False),
+            )
+        ),
         ("70px", "", '<table cellspacing="2"><tr><td>A</td></tr></table>', True),
         (
             *("70px", ""),
@@ -3542,7 +3569,22 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("170px", "", "<iframe></iframe>", False),
         ("300px", "", "<video></video>", False),
         ("300px", "", '<video hidden height="280"></video>', True),
-        ("300px", "", '<video style="display:inline" height="280"></video>', False),
+        # They are boxes in a line in any case.
+        ("300px", "", '<video style="display:var(--x)" height="280"></video>', False),
+        *(
+            ("300px", "", f'<{tag} style="display:{display}" height="280"></{tag}>', False)
+            for tag in ("video", "canvas", "object")
+            for display in (
+                "inline",
+                "initial",
+                "unset",
+                "inline flow",
+                "in/**/line",
+                "table",
+                "ruby",
+            )
+        ),
+        ("300px", "", '<video style="display:inline;display:none" height="280"></video>', True),
         ("300px", "", '<video style="display:none" height="280"></video>', True),
         ("300px", "", '<video height="280" style="height:50px"></video>', True),
         ("300px", "", '<canvas height="50" style="width:100%"></canvas>', False),
