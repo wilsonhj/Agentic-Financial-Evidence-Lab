@@ -407,6 +407,7 @@ def _build_document_block(
         infer_period_from_fact_rows(
             document_row.get("form"),
             fact_rows,
+            parser_version=version_row["parser_version"],
             period_end_limit=filed_at.date() if isinstance(filed_at, datetime) else None,
         ),
     )

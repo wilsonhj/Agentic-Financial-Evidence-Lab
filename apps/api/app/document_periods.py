@@ -17,6 +17,11 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
+# These versions predate period extraction. Starting with 1.2.0, a missing
+# period may mean the worker rejected inconsistent DEI metadata. Rows from
+# before and after the change share that version, so do not guess for either.
+_LEGACY_PARSERS = ("fel-parser/1.0.0", "fel-parser/1.1.0")
+
 
 @dataclass(frozen=True)
 class InferredPeriod:
@@ -115,9 +120,12 @@ def infer_period_from_fact_rows(
     form: object,
     fact_rows: Sequence[Mapping[str, Any]],
     *,
+    parser_version: str,
     period_end_limit: date | None = None,
 ) -> InferredPeriod | None:
     """Infer from already-loaded financial-fact rows (reader path)."""
+    if parser_version not in _LEGACY_PARSERS:
+        return None
     return infer_reporting_period(
         form,
         _fact_duration_weights(fact_rows),
@@ -138,7 +146,7 @@ _PERIOD_FACTS_SQL = """
     SELECT d.id AS document_id, ff.period_start, ff.period_end, count(*) AS uses
     FROM documents d
     JOIN LATERAL (
-        SELECT dv.id
+        SELECT dv.id, dv.parser_version
         FROM document_versions dv
         WHERE dv.document_id = d.id
           AND dv.status = 'parsed'
@@ -154,6 +162,7 @@ _PERIOD_FACTS_SQL = """
     ) selected ON true
     JOIN financial_facts ff ON ff.document_version_id = selected.id
     WHERE d.id = ANY(%s::uuid[])
+      AND selected.parser_version = ANY(%s::text[])
       AND ff.period_type = 'duration'
       AND ff.period_start IS NOT NULL
       AND ff.period_end IS NOT NULL
@@ -185,7 +194,12 @@ def fill_missing_document_periods(
         return
     rows = conn.execute(
         _PERIOD_FACTS_SQL,
-        (corpus_version_id, corpus_version_id, [row["id"] for row in candidates]),
+        (
+            corpus_version_id,
+            corpus_version_id,
+            [row["id"] for row in candidates],
+            list(_LEGACY_PARSERS),
+        ),
     ).fetchall()
     grouped: dict[Any, Counter[tuple[date, date]]] = {}
     for row in rows:

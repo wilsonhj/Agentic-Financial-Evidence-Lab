@@ -224,7 +224,7 @@ def _display_date(text: str) -> date | None:
         day, month, year = match[1], match[2], match[3]
     try:
         return date(int(year), _MONTHS[month.lower().rstrip(".")], int(day))
-    except ValueError:
+    except (ValueError, KeyError):
         return None
 
 

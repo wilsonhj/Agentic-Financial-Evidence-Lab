@@ -81,7 +81,7 @@ def _seed_corpus(db_url: str) -> dict[str, str]:
     return ids
 
 
-def _seed_legacy_period_corpus(db_url: str) -> dict[str, str]:
+def _seed_legacy_period_corpus(db_url: str, parser_version: str) -> dict[str, str]:
     """A pre-#492 document: NULL document periods, but parsed duration facts."""
     ids = {
         "entity_id": str(uuid.uuid4()),
@@ -104,8 +104,8 @@ def _seed_legacy_period_corpus(db_url: str) -> dict[str, str]:
         conn.execute(
             "INSERT INTO document_versions (id, document_id, parser_version,"
             " normalizer_version, canonical_text_key)"
-            " VALUES (%s, %s, 'p1', 'n1', 'text/sha256/legacy')",
-            (ids["version_id"], ids["document_id"]),
+            " VALUES (%s, %s, %s, 'n1', 'text/sha256/legacy')",
+            (ids["version_id"], ids["document_id"], parser_version),
         )
         conn.execute(
             "INSERT INTO sections (id, document_version_id, heading, heading_path,"
@@ -146,7 +146,7 @@ def _seed_legacy_period_corpus(db_url: str) -> dict[str, str]:
 def test_legacy_document_period_is_derived_read_only(
     client: TestClient, org_fixture: tuple[str, str], db_url: str
 ) -> None:
-    ids = _seed_legacy_period_corpus(db_url)
+    ids = _seed_legacy_period_corpus(db_url, "fel-parser/1.0.0")
     headers = _headers(org_fixture)
 
     listing = client.get(f"/v1/entities/{ids['entity_id']}/documents", headers=headers)
@@ -165,6 +165,18 @@ def test_legacy_document_period_is_derived_read_only(
             (ids["document_id"],),
         ).fetchone()
     assert stored == (None, None)
+
+
+def test_current_parser_null_period_remains_absent(
+    client: TestClient, org_fixture: tuple[str, str], db_url: str
+) -> None:
+    ids = _seed_legacy_period_corpus(db_url, "fel-parser/1.2.0")
+    headers = _headers(org_fixture)
+    listing = client.get(f"/v1/entities/{ids['entity_id']}/documents", headers=headers)
+    detail = client.get(f"/v1/documents/{ids['document_id']}", headers=headers)
+    assert listing.status_code == detail.status_code == 200
+    for document in (listing.json()[0], detail.json()):
+        assert "period_start" not in document and "period_end" not in document
 
 
 def test_point_in_time_document_listing(

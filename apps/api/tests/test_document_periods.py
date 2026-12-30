@@ -48,6 +48,7 @@ def test_fact_rows_ignore_dimensional_and_instant_facts() -> None:
                 "dimensions": {},
             },
         ],
+        parser_version="fel-parser/1.0.0",
     )
 
     assert period is None
@@ -70,10 +71,24 @@ def test_dimensionless_fact_rows_infer_current_quarter() -> None:
                 "dimensions": {},
             },
         ],
+        parser_version="fel-parser/1.1.0",
     )
 
     assert period is not None
     assert (period.start, period.end) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+def test_new_or_unknown_parser_cannot_restore_a_rejected_period() -> None:
+    facts = [
+        {
+            "period_type": "duration",
+            "period_start": date(2025, 9, 28),
+            "period_end": date(2026, 9, 26),
+            "dimensions": {},
+        }
+    ]
+    for version in ("fel-parser/1.2.0", "fel-parser/1.3.0", "unknown"):
+        assert infer_period_from_fact_rows("10-K", facts, parser_version=version) is None
 
 
 def test_apply_inferred_period_never_overrides_stored_metadata() -> None:

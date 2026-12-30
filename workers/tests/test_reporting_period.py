@@ -122,6 +122,28 @@ def test_inconsistent_dei_end_and_context_end_is_not_usable() -> None:
     assert extract_reporting_period(raw, form="10-K") is None
 
 
+def test_month_name_with_nonbreaking_spaces_is_usable() -> None:
+    raw = (
+        _header(_context("q", "2026-02-01", "2026-04-30"))
+        + '<ix:nonNumeric contextRef="q" name="dei:DocumentPeriodEndDate">'
+        + "April&nbsp;30,&#160;2026</ix:nonNumeric></body></html>"
+    ).encode()
+
+    period = extract_reporting_period(raw, form="10-Q")
+    assert period is not None
+    assert (period.start, period.end) == (date(2026, 2, 1), date(2026, 4, 30))
+
+
+def test_malformed_month_cannot_abort_ingestion() -> None:
+    raw = (
+        _header(_context("q", "2026-02-01", "2026-04-30"))
+        + '<ix:nonNumeric contextRef="q" name="dei:DocumentPeriodEndDate">'
+        + "Aprİl 30, 2026</ix:nonNumeric></body></html>"
+    ).encode()
+
+    assert extract_reporting_period(raw, form="10-Q") is None
+
+
 def test_non_periodic_form_has_no_reporting_period() -> None:
     raw = (
         _header(_context("q1", "2026-01-01", "2026-03-31"))

@@ -342,7 +342,9 @@ def test_latest_reader_is_cutoff_safe_version_consistent_and_hash_verified(
                     assert item[link] in returned_fact_ids
 
 
+@pytest.mark.parametrize("parser_version", ["fel-parser/1.1.0", "fel-parser/1.2.0"])
 def test_legacy_reader_period_is_derived_from_dimensionless_facts(
+    parser_version: str,
     client: TestClient,
     org_fixture: tuple[str, str],
     db_url: str,
@@ -368,7 +370,7 @@ def test_legacy_reader_period_is_derived_from_dimensionless_facts(
             tmp_path,
             document_id=document_id,
             text=text,
-            parser_version="p1",
+            parser_version=parser_version,
             normalizer_version="n1",
             created_at=published,
         )
@@ -386,8 +388,11 @@ def test_legacy_reader_period_is_derived_from_dimensionless_facts(
     )
     assert response.status_code == 200, response.text
     meta = response.json()["document"]["meta"]
-    assert meta["period_start"] == "2026-01-01"
-    assert meta["period_end"] == "2026-03-31"
+    if parser_version == "fel-parser/1.1.0":
+        assert meta["period_start"] == "2026-01-01"
+        assert meta["period_end"] == "2026-03-31"
+    else:
+        assert "period_start" not in meta and "period_end" not in meta
 
     with psycopg.connect(db_url) as conn:
         stored = conn.execute(
