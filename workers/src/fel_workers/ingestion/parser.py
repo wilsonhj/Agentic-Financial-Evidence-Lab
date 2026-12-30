@@ -1520,11 +1520,25 @@ def _line_width(value: str, around: float, letter: float, *, unknown: float = 0)
 
 
 _NO_GAP = ("normal", "initial", "unset", "revert", "revert-layer")
-_GAP = re.compile(r"\+?[0-9.]+(?:[a-z]+|%)?")
 # In text that runs from left to right. A block of another kind gives no new passages.
 _SIDE_OF = {"left": "left", "inline-start": "left", "right": "right", "inline-end": "right"}
 # With "auto", the picture itself tells.
-_RATIO = re.compile(r"\+?([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?: ?/ ?\+?([0-9]+(?:\.[0-9]+)?|\.[0-9]+))?")
+_RATIO = re.compile(rf"(?!-)({_NUMBER})(?: ?/ ?(?!-)({_NUMBER}))?")
+
+
+def _gap(value: str, gaps: list[str], most: int, at: int) -> float | None:
+    """How wide one of the gaps between rows or columns is, or None if a browser ignores them."""
+    if "(" in value or value == "inherit":
+        return 1e6  # It cannot be told here.
+    sizes = [None if gap in _NO_GAP else _SIZE.fullmatch(gap) for gap in gaps]
+    if len(gaps) > most:
+        return None
+    for gap, size in zip(gaps, sizes, strict=True):
+        if gap not in _NO_GAP and (size is None or gap[0] == "-"):
+            return None
+        if size and (not size[2] and float(size[1]) or size[2] not in _PIXELS):
+            return None
+    return _offset(gaps[at], False)
 
 
 def _bounded_width(style: _Style, around: float, letter: float, default: float) -> float:
@@ -2683,19 +2697,18 @@ def _style(
             # CSS whitespace was normalized to ASCII spaces. NBSP is not a separator.
             gaps = value.split(" ")
             tiny = tiny or "(" in value or any(_offset(gap, False) > 50 for gap in gaps)
-            valid = all(gap in _NO_GAP or _GAP.fullmatch(gap) for gap in gaps)
-            for way, apart_by, gap in (("row", row_gap, gaps[0]), ("column", column_gap, gaps[-1])):
-                if name in ("gap", "grid-gap", f"{way}-gap", f"grid-{way}-gap"):
-                    if valid:
-                        apart_by.take(_offset(gap, unitless), bool(mark), True)
-                    elif "(" in value:
-                        apart_by.take(1e6, bool(mark), False)
+            for way, apart_by, at in (("row", row_gap, 0), ("column", column_gap, -1)):
+                for_two = name in ("gap", "grid-gap")
+                if for_two or name in (f"{way}-gap", f"grid-{way}-gap"):
+                    far = _gap(value, gaps, 2 if for_two else 1, at)
+                    if far is not None:
+                        apart_by.take(far, bool(mark), "(" not in value)
         if name == "aspect-ratio":
             flat = flat or value != "auto"
             if told_ratio := _RATIO.fullmatch(value):
                 across, down = (min(float(told_ratio[i] or 1), 1e6) for i in (1, 2))
                 ratio.take(across / down if down else 0, bool(mark), True)
-            elif "auto" in value or "(" in value or value in _NO_GAP:
+            elif "auto" in value or "(" in value or value in (*_NO_GAP, "inherit"):
                 ratio.take(0, bool(mark), True)  # Another one tells, if any.
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)

@@ -3528,6 +3528,9 @@ def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
         ('<img src="x" style="width:16px;aspect-ratio:auto 1/1">', "40px", False),
         ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:9/x">', "40px", True),
         ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:auto">', "40px", False),
+        ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:inherit">', "40px", False),
+        ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:1e-2">', "40px", False),
+        ('<img src="x" style="width:16px;aspect-ratio:1e0/1">', "40px", True),
         ('<img src="x" style="width:90px;aspect-ratio:1;aspect-ratio:-9/1">', "40px", False),
         ('<img src="x" style="width:90px;aspect-ratio:-3/1">', "40px", False),
         ('<img src="x" style="width:90px;aspect-ratio:1/0">', "40px", False),
@@ -3577,6 +3580,20 @@ def test_text_is_cut_off_in_a_box_of_any_kind() -> None:
         (100, "<grid;row-gap:25px!important;gap:0><div>A</div><div>B</div><div>C</div>", False),
         (100, "<grid;gap:25px;row-gap:bad><div>A</div><div>B</div><div>C</div>", False),
         (100, "<grid;gap:25px;row-gap:-5px><div>A</div><div>B</div><div>C</div>", False),
+        *(
+            (100, f"<grid;gap:{gaps}><div>A</div><div>B</div><div>C</div>", visible)
+            for gaps, visible in (
+                ("25px;row-gap:0foo", False),
+                ("25px;row-gap:5", False),
+                ("25px;gap:0 0 0", False),
+                ("25px;row-gap:0 0", False),
+                ("0;row-gap:2.5e1px", False),
+                ("0;row-gap:inherit", False),
+                ("0;row-gap:calc(25px)", False),
+                ("25px;row-gap:0e0", True),
+                ("25px;row-gap:unset", True),
+            )
+        ),
         (100, "<grid;gap:25px;gap:normal><div>A</div><div>B</div><div>C</div>", True),
         (
             90,
