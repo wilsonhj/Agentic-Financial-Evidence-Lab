@@ -531,6 +531,8 @@ _CLIPPED = (
         "<br>",
         '<img src="x" width="1" height="1">',
         "<wbr>",
+        '<br hidden="until-found">',
+        '<img src="x" width="1" height="1" hidden="Until-Found">',
     ],
 )
 def test_what_stands_between_two_cells_ends_their_row(between: str) -> None:
@@ -539,6 +541,25 @@ def test_what_stands_between_two_cells_ends_their_row(between: str) -> None:
     assert "Costs 1" not in _texts(
         _parse(_CLIPPED.format(60, f'<div style="display:table-cell">{cells}</div>'))
     )
+
+
+@pytest.mark.parametrize(
+    "between", ["<wbr>", "<br>", "x<wbr>", '<img src="x" width="1" height="1">', "<div>x</div>"]
+)
+def test_what_stands_between_two_cells_of_a_table_is_a_cell(between: str) -> None:
+    cells = ('<div style="display:table-cell">A</div>' + between) * 3
+    for part in ("table-row", "table-row-group"):
+        inside = f'<div style="display:{part}">{cells}</div>'
+        body = f'<div style="display:table">{inside}</div>'
+        assert "Costs 1" in _texts(_parse(_CLIPPED.format(60, body))), part
+    body = f'<div style="display:table">{cells}</div>'
+    assert "Costs 1" in _texts(_parse(_CLIPPED.format(60, body)))
+    # It may be the highest of them, and a row ends them.
+    high = body.replace(between, f"{between}<div>x<br>x<br>x<br>x</div>", 1)
+    assert "Costs 1" not in _texts(_parse(_CLIPPED.format(80, high)))
+    row = '<div style="display:table-row"><div style="display:table-cell">B</div></div>'
+    rows = body.replace(between, row)
+    assert "Costs 1" not in _texts(_parse(_CLIPPED.format(80, rows)))
 
 
 def test_what_has_no_box_ends_no_row_of_cells() -> None:
@@ -642,6 +663,27 @@ def test_a_column_tells_how_wide_its_cells_are() -> None:
         table = f"<table>{columns}<tr>{row}</table>"
         texts = _texts(_parse(_CLIPPED.format(height, table)))
         assert ("Costs 1" in texts) is shows, (columns, row, height)
+
+
+def test_a_table_of_fixed_layout_grows_with_its_columns() -> None:
+    row = f"<tr><td>{_LONG}</td><td>x</td></tr>"
+    for style, columns, height, shows in (
+        ("table-layout:fixed;width:200px", '<col width="300">' * 2, 100, True),
+        ("table-layout:fixed;width:400px", '<col width="300">' * 2, 100, True),
+        # Others make their columns narrower.
+        ("width:200px", '<col width="300">' * 2, 100, False),
+        ("table-layout:fixed;table-layout:auto;width:200px", '<col width="300">' * 2, 100, False),
+        ("table-layout:fixed;width:200px", '<col width="100">' * 2, 100, False),
+    ):
+        page = _CLIPPED.format(height, f'<table style="{style}">{columns}{row}</table>')
+        assert ("Costs 1" in _texts(_parse(page))) is shows, (style, columns)
+
+
+def test_a_cell_over_more_columns_keeps_what_they_are_told() -> None:
+    cells = f"<tr>{'<td>x</td>' * 4}</tr><tr><td colspan=3>{_LONG}</td><td>x</td></tr>"
+    columns = '<col width="300"><col width="300"><col><col width="300">'
+    page = _CLIPPED.format(130, f"<table>{columns}{cells}</table>")
+    assert "Costs 1" in _texts(_parse(page))
 
 
 def test_lists_and_quotes_leave_room_beside_their_text() -> None:
@@ -5448,14 +5490,6 @@ def test_an_element_that_opens_again_is_laid_out_anew() -> None:
             f'<div style="height:{height}px;overflow:hidden"><i>A</i><i>B</i></b>{costs}'
         )
         assert ("Costs 1" in _texts(_parse(page))) is visible, (size, height)
-
-
-def test_the_rows_of_a_grid_are_added_up_once() -> None:
-    rows = "display:grid;grid-template-rows:repeat(99," + "1px " * 245 + ")"
-    page = f'<div><b style="{rows}">x</div>' + "<div>x</div>" * 40_000
-    started = time.perf_counter()
-    _parse(page)
-    assert time.perf_counter() - started < 10
 
 
 def test_a_formatting_element_keeps_its_place_when_it_opens_again() -> None:

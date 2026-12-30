@@ -994,11 +994,13 @@ class _Style:
     cells_apart: float = field(default=0.0, compare=False)  # The same where it is, in pixels,
     cells_join: bool = field(default=False, compare=False)
     rows_high: float | None = None  # How high all rows of a grid are, or else the least.
+    rows_told: float = 0.0  # How high those are together that tell.
     columns_wide: float = 0.0  # How wide its columns are together that tell,
     columns_told: bool = False  # and whether all do.
     table_part: str = ""  # What part of a table it is shown as, unless something moves it.
     stretches: bool = False  # It gets wider for a long word.
-    rigid: bool = False  # Its cells do not.
+    rigid: bool = False  # Its cells do not, or may not.
+    fixes: bool = False  # It is a table that surely has a fixed layout, if it tells its width.
     gaps: tuple[tuple[float, int], ...] = ((0.0, 0), (0.0, 0))
     """The spaces between rows and between items, as told, with one of _UNITS_OF."""
     row_gap: tuple[float, int] = field(default=(0.0, 0), compare=False)  # The same where it is,
@@ -1199,6 +1201,15 @@ class _Columns:
         return self.taken
 
 
+@dataclass(slots=True)
+class _Run:
+    """Cells that stand side by side."""
+
+    start: float  # Where they start,
+    area: float  # and how much all text took up before them.
+    between: bool = False  # Something else stands in a cell of its own beside them.
+
+
 class _Line(NamedTuple):
     """Where a line is that stands in a box which limits the height."""
 
@@ -1270,8 +1281,7 @@ class _OpenElement:
     area: float = 0.0  # How much all text that wraps took up before it,
     word: float = 0.0  # and how wide the longest word was in the box around it.
     words: float = 0.0  # How wide the longest words of the boxes side by side in it are.
-    run: float | None = None  # Where the cells start that stand side by side in it so far,
-    run_area: float = 0.0  # and how much all text took up before them.
+    run: _Run | None = None  # The cells in it that stand side by side so far.
     spanning: float = 0.0  # What the text takes up of the cells in it that span more rows,
     last: float = -1  # and the last of these rows.
     columns: _Columns | None = None  # Those of this table, if they are told.
@@ -1766,6 +1776,12 @@ _SIDE_SPACE = {
     "dd": "margin-left:40px;",
     "fieldset": "margin:0 2px;border:2px solid transparent;padding:.35em .75em .625em;",
 }
+# What starts another row of a table, and what puts anything else in it into a cell.
+_NEW_ROWS = (
+    *("table-row", "table-row-group", "table-header-group", "table-footer-group"),
+    "table-caption",
+)
+_HOLD_ROWS = ("table", "inline-table", *_NEW_ROWS[:4])
 _TABLE_DISPLAYS = {
     **{"tr": "table-row", "tbody": "table-row-group"},
     **{"thead": "table-header-group", "tfoot": "table-footer-group"},
@@ -2563,6 +2579,7 @@ def _style(
     column_gap = _Move()
     gap_units = {"row": _Move(), "column": _Move()}
     cell_gap, cell_unit, joined = _Move(), _Move(), _Move()
+    layouts = set[str]()
     if tag == "hr":
         for side in _UP_AND_DOWN:
             edges["style-" + side] = _Move(1)
@@ -3015,7 +3032,8 @@ def _style(
             as_around = value in ("inherit", "unset")
             joins = None if of_table else 2 if as_around else float(value == "collapse")
             joined.take(joins, bool(mark), True)
-        style.rigid |= name == "table-layout" and value not in ("auto", "initial", "unset")
+        if name == "table-layout":
+            layouts.add(value)
         if name == "aspect-ratio":
             flat = flat or value != "auto"
             if told_ratio := _RATIO.fullmatch(value):
@@ -3107,6 +3125,8 @@ def _style(
     if (cells_apart := cell_gap.total()) is not None:
         style.cell_gap = cells_apart, int(cell_unit.total() or 0)
     style.joined = joined.total()
+    style.rigid = not layouts <= {"auto", "initial", "unset"}
+    style.fixes = layouts == {"fixed"}
     style.margin_units = units("margin")
     if grown:  # It grows with what it holds, so that its height is the least that it has.
         style.margins = style.margins if tag == "table" else (0, 0)
@@ -3283,6 +3303,7 @@ def _style(
                 style.columns_wide = sum(width or 0 for width in side_by_side)
                 style.columns_told = min((wide or 0 for wide in side_by_side), default=0) > 0
         told_rows = [high or 0 for high in style.rows[0]] if style.rows else []
+        style.rows_told = sum(max(high, 0) for high in told_rows)
         style.rows_high = sum(told_rows) if min(told_rows, default=0) > 0 else style.row
     elif "-box" in display:
         style.axis = "box"
@@ -3845,15 +3866,16 @@ class _FilingHTMLParser(HTMLParser):
                     set_around=functools.partial(self._is_set_around, tag),
                     unitless=not self._doctype,
                 )
-            gone = "hidden" in attrs
+            gone = "hidden" in attrs and (attrs["hidden"] or "").lower() != "until-found"
             if void_style is not None:
                 gone = void_style.unboxed or void_style.contents
             if clipped and not gone:
                 holder = self._open[here]
                 host = self._laid_by(holder)
-                if tag == "wbr" and host.run is not None:
-                    self._line_high = max(self._line_high, holder.strut)
-                host.run = None
+                if host.run is not None:
+                    self._stand_between(host)
+                    if tag == "wbr":
+                        self._line_high = max(self._line_high, holder.strut)
                 if void_style is not None:
                     page = self._open_at["html"]
                     page_font = self._open[page[0]].font_pixels if page else 16
@@ -4564,6 +4586,12 @@ class _FilingHTMLParser(HTMLParser):
             width = width or ("" if "" in style.widths else columns.usual)
         room = _MAX_COLUMNS - len(columns.widths)
         columns.widths += [width] * min(_columns_of(attrs, "span"), room)
+        if room and table.style.fixes and table.style.widths.get("", "auto") != "auto":
+            sizes = [_SIZE.fullmatch(wide or "0px") for wide in columns.widths]
+            if all(size and size[2] in _ABSOLUTE_UNITS for size in sizes):
+                # Such a table gets as wide as its columns.
+                wide = sum(_line_width(size[0], 0, _LETTER) for size in sizes if size)
+                table.line_width = max(table.line_width, wide)
 
     def _width_of_columns(self, attrs: Mapping[str, str | None]) -> str:
         """The CSS for the width that its columns give a cell, if they tell."""
@@ -4580,9 +4608,10 @@ class _FilingHTMLParser(HTMLParser):
         if own and all(own) and min(after, columns.most) <= len(told):
             # They become narrower if there is no room for all of them.
             return f"width:{sum(own) * min(around / sum(told), 1):.2f}px;"
-        # It takes no more than what the others leave.
+        # It takes no more than what the others leave, or what its own columns tell.
         rest = sum(told) - sum(own)
-        return f"width:{max(around - rest, 1):.2f}px;" if rest else ""
+        least = max(sum(own) * min(around / max(sum(told), 1), 1), 1)
+        return f"width:{max(around - rest, least):.2f}px;" if rest else ""
 
     def _take_columns(self, attrs: Mapping[str, str | None]) -> None:
         """Note which columns a cell takes up."""
@@ -4695,13 +4724,9 @@ class _FilingHTMLParser(HTMLParser):
         element.area = self._area
         cell = outside is not None and self._is_cell(element, outside)
         if outside is not None and outside.run is not None and boxed and not cell:
-            part = outside.style.table_part
             if not element.style.detached:
-                self._end_line()
-                if part == "table-row":
-                    self._down, self._margin = outside.run, 0  # It is in a cell of its own.
-                outside.run = None
-            elif part not in ("table", "inline-table", "table-row") and outside.tag != "table":
+                self._stand_between(outside, element.style.table_part)
+            elif outside.style.table_part not in _HOLD_ROWS:
                 outside.run = None  # The next cell has a table of its own around it.
         if self._is_apart(element):
             element.word, self._word = self._word, 0
@@ -4713,16 +4738,20 @@ class _FilingHTMLParser(HTMLParser):
             if alone or element.tag in ("table", *_CELLS):
                 element.floats, self._floats = self._floats, _Sides()
             if outside is not None and cell:
-                if outside.style.table_part == "table-row":
+                if outside.run is not None:
+                    if outside.run.between:
+                        outside.most = max(outside.most, self._down)
+                        outside.run.between = False
+                elif outside.style.table_part == "table-row":
                     outside.most = max(outside.most, self._down)
-                    outside.run, outside.run_area = outside.began, outside.area
-                elif outside.run is None:
+                    outside.run = _Run(outside.began, outside.area)
+                else:
                     if outside.style.table_part not in ("table", "inline-table"):
                         joined = element.style.cells_join  # It has a table of its own around it.
                         self._down += 0 if joined else element.style.cells_apart
-                    outside.run = outside.most = self._down
-                    outside.run_area, outside.words = element.area, 0
-                self._down, self._margin = outside.run, 0
+                    outside.most, outside.words = self._down, 0
+                    outside.run = _Run(self._down, element.area)
+                self._down, self._margin = outside.run.start, 0
             above, _, borders = self._edges_of(element.style, outside)
             top = self._margins_of(element.style, outside)[0]
             if top is None:
@@ -4749,6 +4778,27 @@ class _FilingHTMLParser(HTMLParser):
         if table.columns:
             table.columns.held.clear()
 
+    def _stand_between(self, host: _OpenElement, part: str = "") -> None:
+        """Go on after the cells in a box with something that is none itself."""
+        run, whole = host.run, host.style.table_part
+        if run is None:
+            return
+        if whole in _HOLD_ROWS and (part not in _NEW_ROWS or whole == "table-row"):
+            if not run.between:  # It is in a cell all the same.
+                self._end_line()
+                self._down, self._margin, run.between = run.start, 0, True
+            return
+        self._end_line()
+        self._go_below(host)
+
+    def _go_below(self, host: _OpenElement) -> None:
+        """Go on below the cells in a box."""
+        if host.run is not None and host.run.between:
+            self._down = max(self._down, host.most)
+            if host.tag != "tr" and not host.style.cells_join:
+                self._down += host.style.cells_apart
+        host.run = None
+
     def _is_cell(self, element: _OpenElement, outside: _OpenElement) -> bool:
         """Whether it stands beside the other cells of a row."""
         return element.style.table_part == "table-cell" and not outside.style.lays
@@ -4773,6 +4823,8 @@ class _FilingHTMLParser(HTMLParser):
         room = style.columns_wide if style.columns_told else room
         at = self._innermost("table")
         table = self._open[at] if element.tag != "table" and at >= 0 else element
+        no_cells = element.run is None
+        self._go_below(element)
         if element.tag == "tr" or style.grid or style.axis.startswith("row"):
             # The boxes in it share its width, so that their text takes more lines than alone.
             shared = self._area - element.area
@@ -4788,13 +4840,12 @@ class _FilingHTMLParser(HTMLParser):
         elif element.tag in ("table", *_ROW_GROUPS):
             # No cell goes on below the group that it is in.
             self._end_group(table)
-        elif style.table_part in ("table", "inline-table") and element.run is None:
+        elif style.table_part in ("table", "inline-table") and no_cells:
             # What is no cell of it stands in one all the same.
             self._down += 0 if style.cells_join else style.cells_apart
         if style.grid and style.rows:
-            told_rows = [max(row or 0, 0) for row in style.rows[0]]
-            gaps = self._row_gap(element) * max(len(told_rows) - 1, 0)
-            self._down = max(self._down, element.began + sum(told_rows) + gaps)
+            gaps = self._row_gap(element) * max(len(style.rows[0]) - 1, 0)
+            self._down = max(self._down, element.began + style.rows_told + gaps)
         high = self._down - element.began
         lines = self._down
         if outside is not None and not element.outer_line:
@@ -4906,9 +4957,9 @@ class _FilingHTMLParser(HTMLParser):
             real = outside.tag == "tr" and outside.style.table_part == "table-row"
             if not real and outside.run is not None:
                 # It is a row that no element stands for, or that none but its style tells.
-                shared = self._area - outside.run_area
+                shared = self._area - outside.run.area
                 room = max(outside.line_width or 200, outside.words)
-                outside.most = max(outside.most, outside.run + shared / room)
+                outside.most = max(outside.most, outside.run.start + shared / room)
                 self._down = outside.most + (0 if style.cells_join else style.cells_apart)
 
     def _fill_line(self, data: str, around: _OpenElement) -> None:
@@ -4916,10 +4967,10 @@ class _FilingHTMLParser(HTMLParser):
         text = bool(data.strip(" \t\r\n\f"))
         if text and around.style.grid:
             around.items = None  # It takes up a place of its own.
-        if text:
-            around.run = None
         if around.limited_at < 0 or around.unboxed or around.tag in _MUTE_TAGS:
             return
+        if text:
+            self._stand_between(self._laid_by(around))
         kept = around.white_space not in ("normal", "nowrap", "initial")
         for number, part in enumerate(re.split("\r\n?|\n", data) if kept else (data,)):
             if number:
