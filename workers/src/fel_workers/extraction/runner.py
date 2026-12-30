@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 
 from fel_providers.interfaces import (
     StructuredGenerationRequest,
@@ -47,6 +48,33 @@ class StepResult:
     attempt_request_hashes: tuple[str, ...]
     attempts: int
     instructions_hash: str
+
+
+def _reported_failure_usage(exc: Exception) -> tuple[int, int, Decimal] | None:
+    """Strictly read provider-reported usage from a safe typed failure.
+
+    Provider protocols do not expose a failure type, but the explicit OpenAI
+    adapter carries the same metered fields on its sanitized exception. Missing
+    or malformed metadata is unknown spend, never evidence of a free call, and
+    is therefore not written into the deterministic budget ledger.
+    """
+    try:
+        input_tokens = getattr(exc, "input_tokens", None)
+        output_tokens = getattr(exc, "output_tokens", None)
+        estimated_cost = getattr(exc, "estimated_cost_usd", None)
+    except Exception:
+        return None
+    if (
+        type(input_tokens) is not int
+        or type(output_tokens) is not int
+        or input_tokens < 0
+        or output_tokens < 0
+        or not isinstance(estimated_cost, Decimal)
+        or not estimated_cost.is_finite()
+        or estimated_cost < 0
+    ):
+        return None
+    return input_tokens, output_tokens, estimated_cost
 
 
 def _matches_type(value: object, expected: object) -> bool:
@@ -237,6 +265,13 @@ def run_model_step(
         try:
             result: StructuredModelResult = provider.generate_structured(request)
         except Exception as exc:  # noqa: BLE001 — typed boundary
+            reported_usage = _reported_failure_usage(exc)
+            if reported_usage is not None:
+                budget.record_usage(
+                    input_tokens=reported_usage[0],
+                    output_tokens=reported_usage[1],
+                    estimated_cost_usd=reported_usage[2],
+                )
             raise ProviderError(f"provider raised on attempt {attempt}: {exc}") from exc
 
         prov, model = result.provider, result.model

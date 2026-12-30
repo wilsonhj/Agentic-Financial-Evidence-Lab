@@ -6,9 +6,44 @@ import json
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, Any
+
+from fel_providers._openai_http import (
+    classify_openai_http_error,
+    parse_retry_after,
+    read_error_body,
+)
+from fel_providers.interfaces import EmbeddingUsageEvent
+
+
+class EmbeddingUsage(EmbeddingUsageEvent):
+    """Compatibility constructor for the pre-registry positional usage shape.
+
+    New code should use keyword construction. The positional order remains the
+    original ``model, input_tokens, total_tokens, estimated_cost_usd,
+    status_code[, provider]`` order so PR #529 callers do not silently misbind
+    token counts into provider/model fields.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        input_tokens: int | None,
+        total_tokens: int | None,
+        estimated_cost_usd: Decimal | None,
+        status_code: int | None,
+        provider: str = "openai",
+    ) -> None:
+        super().__init__(
+            provider=provider,
+            model=model,
+            input_tokens=input_tokens,
+            total_tokens=total_tokens,
+            estimated_cost_usd=estimated_cost_usd,
+            status_code=status_code,
+        )
+
 
 if TYPE_CHECKING:
     import httpx
@@ -17,31 +52,36 @@ _ENDPOINT = "https://api.openai.com/v1/embeddings"
 _MODELS = frozenset({"text-embedding-3-small", "text-embedding-3-large"})
 
 
-@dataclass(frozen=True)
-class EmbeddingUsage:
-    """Safe per-attempt metadata. None means unknown, never free usage."""
-
-    model: str
-    input_tokens: int | None
-    total_tokens: int | None
-    estimated_cost_usd: Decimal | None
-    status_code: int | None
-    provider: str = "openai"
-
-
 class OpenAIEmbeddingError(RuntimeError):
     """Static diagnostics only; known billable usage survives invalid results."""
 
-    def __init__(self, code: str, usage: EmbeddingUsage | None = None) -> None:
-        super().__init__(f"OpenAI embedding request failed: {code}")
+    def __init__(
+        self,
+        code: str,
+        usage: EmbeddingUsage | None = None,
+        *,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        # Retrieval callers historically match the broad static HTTP class in
+        # exception text. Keep that compatibility category while `code` carries
+        # the exact machine-readable cause.
+        http_codes = {"authentication_failed", "quota_exceeded", "rate_limited", "server_error"}
+        shown = f"{code} (http_error)" if code in http_codes else code
+        super().__init__(f"OpenAI embedding request failed: {shown}")
         self.code = code
         self.usage = usage
+        self.retry_after_seconds = retry_after_seconds
 
     @property
     def is_transient(self) -> bool:
         """Allow an explicit resume after reconciliation, never an automatic retry."""
         status = self.usage.status_code if self.usage else None
-        return self.code in {"transport_error", "deadline_exceeded"} or (
+        return self.code in {
+            "transport_error",
+            "deadline_exceeded",
+            "rate_limited",
+            "server_error",
+        } or (
             self.code == "http_error"
             and status is not None
             and (status in (408, 429) or 500 <= status < 600)
@@ -78,10 +118,12 @@ class OpenAIEmbeddingProvider:
         api_key: str,
         model: str,
         price_per_million_tokens: Decimal,
-        usage_sink: Callable[[EmbeddingUsage], None],
+        usage_sink: Callable[[EmbeddingUsageEvent], None],
         transport: httpx.BaseTransport | None = None,
         timeout_seconds: float = 10.0,
         max_response_bytes: int = 2_000_000,
+        deadline_seconds: float = 60.0,
+        max_input_bytes: int = 128_000,
     ) -> None:
         if (
             not isinstance(api_key, str)
@@ -99,6 +141,11 @@ class OpenAIEmbeddingProvider:
             or not 0 < timeout_seconds <= 30
             or type(max_response_bytes) is not int
             or not 1 <= max_response_bytes <= 4_000_000
+            or type(max_input_bytes) is not int
+            or not 1 <= max_input_bytes <= 128_000
+            or type(deadline_seconds) not in (int, float)
+            or not math.isfinite(deadline_seconds)
+            or not 0 < deadline_seconds <= 60
         ):
             raise OpenAIEmbeddingError("invalid_configuration")
         self._api_key = api_key
@@ -108,6 +155,8 @@ class OpenAIEmbeddingProvider:
         self._transport = transport
         self._timeout = timeout_seconds
         self._max_response_bytes = max_response_bytes
+        self._max_input_bytes = max_input_bytes
+        self._deadline_seconds = float(deadline_seconds)
 
     @property
     def model(self) -> str:
@@ -126,7 +175,7 @@ class OpenAIEmbeddingProvider:
             valid = (
                 len(sizes) == len(texts)
                 and all(0 < size <= 8192 for size in sizes)
-                and sum(sizes) <= 128_000
+                and sum(sizes) <= self._max_input_bytes
             )
             if valid:
                 payload = json.dumps(
@@ -148,6 +197,7 @@ class OpenAIEmbeddingProvider:
 
         code: str | None = None
         status: int | None = None
+        retry_after: float | None = None
         body = bytearray()
         try:
             started = time.monotonic()
@@ -168,8 +218,17 @@ class OpenAIEmbeddingProvider:
                     },
                 ) as response:
                     status = response.status_code
+                    retry_after = parse_retry_after(response.headers.get("retry-after"))
                     if status != 200:
-                        code = "http_error"
+                        code = classify_openai_http_error(
+                            status,
+                            read_error_body(
+                                response,
+                                elapsed_seconds=lambda: time.monotonic() - started,
+                                deadline_seconds=self._deadline_seconds,
+                            ),
+                            fallback="http_error",
+                        )
                     elif response.headers.get("content-encoding", "identity") != "identity":
                         code = "invalid_encoding"
                     else:
@@ -179,7 +238,7 @@ class OpenAIEmbeddingProvider:
                             else response.iter_raw()
                         )
                         for chunk in chunks:
-                            if time.monotonic() - started > 60:
+                            if time.monotonic() - started > self._deadline_seconds:
                                 code = "deadline_exceeded"
                                 break
                             if len(body) + len(chunk) > self._max_response_bytes:
@@ -189,7 +248,18 @@ class OpenAIEmbeddingProvider:
         except Exception:
             # Transport diagnostics may contain Authorization, input or upstream body.
             code = "transport_error"
-        usage = EmbeddingUsage(self.model, None, None, None, status)
+        # A malformed status must not prevent the per-attempt usage notification.
+        if status is not None and (type(status) is not int or not 100 <= status <= 599):
+            status = None
+            code = "invalid_response"
+        usage = EmbeddingUsage(
+            provider="openai",
+            model=self.model,
+            input_tokens=None,
+            total_tokens=None,
+            estimated_cost_usd=None,
+            status_code=status,
+        )
         data: Any = None
         if code is None:
             try:
@@ -206,7 +276,14 @@ class OpenAIEmbeddingProvider:
                 with localcontext() as ctx:
                     ctx.prec = 50
                     cost = Decimal(prompt) * self._price / Decimal(1_000_000)
-                usage = EmbeddingUsage(self.model, prompt, total, cost, status)
+                usage = EmbeddingUsage(
+                    provider="openai",
+                    model=self.model,
+                    input_tokens=prompt,
+                    total_tokens=total,
+                    estimated_cost_usd=cost,
+                    status_code=status,
+                )
             except Exception:
                 code = "invalid_response"
         sink_failed = False
@@ -218,7 +295,7 @@ class OpenAIEmbeddingProvider:
         if sink_failed:
             raise OpenAIEmbeddingError("usage_sink_failed", usage)
         if code is not None:
-            raise OpenAIEmbeddingError(code, usage)
+            raise OpenAIEmbeddingError(code, usage, retry_after_seconds=retry_after)
         vectors: list[list[float]] = []
         invalid = False
         try:

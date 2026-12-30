@@ -94,6 +94,48 @@ def test_provider_refusal_is_not_reported_as_missing_adjustments(key: str) -> No
     assert "upstream text" not in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("key", "upstream", "code", "reason"),
+    [
+        (
+            "Note",
+            "Thank you for using Alpha Vantage! Our standard API rate limit is 25 requests "
+            "per day. Please subscribe to any of the premium plans to continue.",
+            "rate_limited",
+            "rate limit",
+        ),
+        (
+            "Note",
+            "Our standard API call frequency is 5 calls per minute and 500 calls per day.",
+            "rate_limited",
+            "rate limit",
+        ),
+        (
+            "Information",
+            "The TIME_SERIES_DAILY_ADJUSTED endpoint is not available in your current plan.",
+            "plan_entitlement",
+            "plan entitlement",
+        ),
+        (
+            "Information",
+            "This premium endpoint requires a subscription under your current plan.",
+            "plan_entitlement",
+            "plan entitlement",
+        ),
+    ],
+)
+def test_provider_refusals_distinguish_rate_limit_from_plan_entitlement(
+    key: str, upstream: str, code: str, reason: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={key: upstream})
+
+    with pytest.raises(MarketDataError, match=reason) as caught:
+        _provider(handler).daily_adjusted("SYNX", start=START, end=END)
+    assert caught.value.code == code
+    assert upstream not in str(caught.value)
+
+
 def test_non_json_body_is_a_market_data_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"<html>maintenance</html>")

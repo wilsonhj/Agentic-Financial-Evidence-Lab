@@ -51,3 +51,25 @@ def test_wall_clock_precheck() -> None:
     budget = RunBudget(max_wall_seconds=0)
     with pytest.raises(BudgetExceeded):
         budget.precheck(reserve_output_tokens=1)
+
+
+@pytest.mark.parametrize(
+    ("input_tokens", "output_tokens", "cost"),
+    [
+        (-1, 1, Decimal("0")),
+        (1, -1, Decimal("0")),
+        (1, 1, Decimal("NaN")),
+        (1, 1, Decimal("-0.01")),
+    ],
+)
+def test_recorded_usage_rejects_invalid_metering(
+    input_tokens: int, output_tokens: int, cost: Decimal
+) -> None:
+    budget = RunBudget()
+    with pytest.raises(ValueError, match="metered values"):
+        budget.record_usage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            estimated_cost_usd=cost,
+        )
+    assert budget.calls_used == 0

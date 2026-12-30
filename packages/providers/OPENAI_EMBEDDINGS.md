@@ -2,8 +2,9 @@
 
 This is an offline-tested provider implementation, not live wiring, BYOK storage,
 provider promotion, index publication or benchmark acceptance. Import directly from
-`fel_providers.openai_embeddings`; existing provider interfaces and exports are
-unchanged. `embed(list[str]) -> list[list[float]]` preserves `EmbeddingProvider`.
+`fel_providers.openai_embeddings` or construct through the scoped registry in
+[`REGISTRY.md`](REGISTRY.md). `embed(list[str]) -> list[list[float]]` preserves
+`EmbeddingProvider`; the registry adds no second canonical metered method.
 
 Construct `OpenAIEmbeddingProvider` with an explicit user-authorized `api_key`,
 `model` (`text-embedding-3-small` or `text-embedding-3-large`), finite nonnegative
@@ -42,20 +43,31 @@ The [index builder](../retrieval/EMBEDDING_BATCHES.md) handles batch sizing and 
 
 ## Usage and failures
 
-`EmbeddingUsage` contains only pinned provider/model, input/total tokens, estimated
-Decimal cost and HTTP status. The callback runs once per attempted request, including
-failed responses and network failures. Missing or malformed usage is `None` (unknown),
+`EmbeddingUsageEvent` contains only pinned provider/model, input/total tokens,
+estimated Decimal cost and HTTP status. `EmbeddingUsage` remains a compatibility
+type preserving the pre-registry positional constructor. The callback runs once per attempted request,
+including failed responses and network failures. Missing or malformed usage is
+`None` (unknown),
 never zero or free. Valid prompt/total counts must agree and be positive integers
 within the documented request token ceiling. Pricing accepts at most 12 fractional
 places, bounded to 0–1000 USD/million tokens; cost arithmetic uses a local Decimal
-context independent of the caller's precision.
+context independent of the caller's precision. Registry construction requires the
+sink even though the method signature cannot carry usage.
 
 Known usage is delivered before vector validation, so a billable malformed vector
 still carries its charge. Unparseable/oversized/duplicate JSON, missing usage and
 HTTP errors remain unknown and require caller reconciliation. Never refund an
 unknown attempt merely because no vectors were returned.
 
-`OpenAIEmbeddingError.code` is a static classification. `.usage` preserves the
+`OpenAIEmbeddingError.code` is a static classification. HTTP failures distinguish
+`authentication_failed`, `quota_exceeded`, `rate_limited` and `server_error` from
+other `http_error` statuses using only status codes and exact structured error
+type/code fields; provider message text is never copied. A valid `Retry-After`
+header is exposed as numeric `.retry_after_seconds` for caller-controlled
+reconciliation; the adapter still performs no automatic retry. For compatibility
+with existing retrieval callers, the human-readable exception text also carries
+the broad `(http_error)` category for those HTTP causes; `.code` remains the exact
+machine-readable cause. `.usage` preserves the
 known or unknown attempted-call metadata; preflight errors have no usage. Callback
 failure raises `usage_sink_failed` with metadata for reconciliation and does not
 return vectors. The callback might have persisted before failing: use a caller-owned
