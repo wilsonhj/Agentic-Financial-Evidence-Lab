@@ -3326,9 +3326,43 @@ def test_only_new_lines_end_the_reach_of_a_low_box() -> None:
     assert _texts(_parse(f"{low}<div>One.<br>Two.</div><div>Next.</div>"))[-1] == "Next."
 
 
+def test_leading_inline_fact_is_part_of_the_same_overlapping_line() -> None:
+    low = '<div style="height:0">Revenue fell 12%.</div>'
+    other = "<div><ix:nonNumeric>Revenue</ix:nonNumeric> rose 12%.</div>"
+    assert _texts(_parse(f"{low}{other}<div>Next.</div>")) == ["Next."]
+
+
+def test_zero_line_height_can_overlap_even_short_text_in_a_narrow_box() -> None:
+    text = "Revenue <b>declined</b> last quarter."
+    box = '<div style="font:16px/0 monospace;width:{}ch">' + text + "</div>"
+    assert _texts(_parse(box.format(10))) == []
+    assert _texts(_parse(box.format(60))) == ["Revenue declined last quarter."]
+    assert _texts(_parse(box.format(-10))) == ["Revenue declined last quarter."]
+    nested = f'<div style="width:10ch"><div style="line-height:0">{text}</div></div>'
+    assert _texts(_parse(nested)) == []
+    for parent, child in (
+        ("width:10ch", "width:60ch"),
+        ("width:10ch", "white-space:nowrap"),
+        ("width:10ch;white-space:nowrap", ""),
+    ):
+        page = f'<div style="{parent}"><div style="line-height:0;{child}">{text}</div></div>'
+        assert _texts(_parse(page)) == ["Revenue declined last quarter."], (parent, child)
+    for width in (
+        "width:10ch;width:60ch",
+        "width:60ch!important;width:10ch",
+        "width:10ch;min-width:60ch",
+        "max-width:10ch;max-width:none",
+        "width:10ch;white-space:nowrap",
+    ):
+        page = f'<div style="font:16px/0 monospace;{width}">{text}</div>'
+        assert _texts(_parse(page)) == ["Revenue declined last quarter."], width
+
+
 def test_one_line_is_not_over_itself() -> None:
     line = '<div style="line-height:0">{}</div>'
     assert _texts(_parse(line.format("Net <b>income</b> rose."))) == ["Net income rose."]
+    pre = '<div style="font:16px/0 monospace;white-space:pre">{}</div>'
+    assert _texts(_parse(pre.format("Revenue was 123." * 3 + "\n" + "Revenue was 456." * 3))) == []
     for text in (
         "Net<br>income",
         'Net <b style="display:block">income</b>',
@@ -3340,6 +3374,9 @@ def test_one_line_is_not_over_itself() -> None:
 
 
 def test_a_height_that_a_browser_ignores_hides_nothing() -> None:
+    for prop in ("logical-height", "max-logical-height", "-webkit-height", "-webkit-block-size"):
+        page = f'<div style="{prop}:0">Revenue rose.</div><div>Next.</div>'
+        assert _texts(_parse(page)) == ["Revenue rose.", "Next."], prop
     for low in ("height:-1px", "max-height:-1px", "line-height:-1", "height:-0.5em"):
         texts = _texts(_parse(f'<div style="{low}">Revenue rose.</div><div>One.</div>'))
         assert texts == ["Revenue rose.", "One."], low

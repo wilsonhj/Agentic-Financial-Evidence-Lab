@@ -448,6 +448,9 @@ _VALID = {
     "opacity": re.compile(rf"{_NUMBER}%?|initial|inherit|unset|revert(?:-layer)?|\?"),
     "visibility": re.compile(r"visible|hidden|collapse|initial|inherit|unset|revert(?:-layer)?|\?"),
     "font-size": re.compile("zero|own|relative"),
+    "white-space": re.compile(
+        r"normal|nowrap|pre(?:-line|-wrap)?|break-spaces|initial|unset|inherit"
+    ),
     "letter-spacing": re.compile(
         rf"normal|0|{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
         r"|initial|inherit|unset|revert(?:-layer)?|\?"
@@ -564,8 +567,9 @@ _SPACE = re.compile(rf"auto|0|({_NUMBER})(p[txc]|in|cm|mm|q|r?em)")
 _FONT_UNIT = re.compile(r"\(|(?<=[0-9.])[a-z%]+")
 _FONT_UNITS = frozenset("px pt pc in cm mm q em %".split())
 _INLINE_TAGS = frozenset("a abbr acronym b cite em font i small span strong sub sup u".split())
-_PLAIN_TAGS = _INLINE_TAGS | {"body", "div", "html", "p"}
+_PLAIN_TAGS = _INLINE_TAGS | {"body", "div", "html", "p", "ix:nonnumeric", "ix:nonfraction"}
 _LOW = re.compile(r"(?:-webkit-)?(max-)?(?:height|block-size|logical-height)")
+_LINE_WIDTH = re.compile(r"(min-|max-)?(?:width|inline-size)|-webkit-(min-|max-)?logical-width")
 # The values that a browser takes for the height of a box or of a line.
 _A_HEIGHT = (
     rf"(?:(?!-(?![0.]*+(?![0-9.]))){_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|r?lh)?"
@@ -951,6 +955,9 @@ class _Style:
     low: bool = False  # What follows may lie over its text.
     thin: bool | None = None  # The same for its lines, or None as around it.
     rough: bool = field(default=False, compare=False)  # Its text may have any height.
+    # Explicit min, preferred and max widths in ch, for estimating wraps on very low lines.
+    columns: tuple[float, float | None, float] | None = None
+    wraps_text: bool | None = None
     padded: bool = field(default=False, compare=False)  # Its text may start lower in it.
     inset: float = field(default=0.0, compare=False)
     """How many pixels narrower than the box around it it is, at most."""
@@ -990,6 +997,8 @@ class _OpenElement:
     thin: bool = False  # The lines in it may lie over each other.
     low: bool = False  # It, or a box around it, may be too low for its text.
     rough: bool = False  # Its text may have any height.
+    line_limit: float = 80
+    wraps_text: bool = True
     inset: float = 0.0  # How many pixels narrower than the page it is, at most.
     beside: bool = False  # It may stand next to what comes before it.
     symbols: bool = False  # Its letters look like signs.
@@ -1296,7 +1305,7 @@ def _is_tiny(size: str, *, pixels: bool = False) -> bool:
 
 def _low_sizes(name: str, value: str) -> list[tuple[str, str]]:
     """The heights that a declaration sets, by what they are of."""
-    if box := _LOW.fullmatch(name):
+    if name in _BOX and (box := _LOW.fullmatch(name)):
         return [(box[1] or "", value)]
     if name == "font" and value not in _INHERITS:  # It sets the usual height, or its own.
         found = _LINE_HEIGHT.search(value)
@@ -1776,6 +1785,7 @@ def _style(
     # Nothing in its style may make its text higher than a line.
     usual = tag != "font" or "size" not in attrs
     lows: dict[str, tuple[bool, bool | None]] = {}  # The same, and it may be too low for a line.
+    widths: dict[str, tuple[bool, float | None]] = {}  # Explicit line widths in characters.
     places: dict[str, set[str]] = {}  # In a grid.
     tracks: dict[str, list[str]] = {}  # All that are set for one, by the rest of the name.
     # Filers place logos and charts this way, so an image does not count.
@@ -2072,6 +2082,13 @@ def _style(
             if changed in _VALID and _VALID[changed].fullmatch(new):
                 if mark or not wins.get(changed, (False, ""))[0]:
                     wins[changed] = (bool(mark), new)
+        if width := _LINE_WIDTH.fullmatch(name):
+            limit = width[1] or width[2] or ""
+            allowed = _HEIGHT["max-" if limit == "max-" else ""]
+            if allowed.fullmatch(value) and (mark or not widths.get(limit, (False, None))[0]):
+                length = _SIZE.fullmatch(value)
+                columns = float(length[1]) if length and length[2] == "ch" else None
+                widths[limit] = (bool(mark), columns)
         if name in _BOX and name != "line-height":
             length = _SIZE.fullmatch(value)
             told = length is not None and length[2] in ("px", "pt", "pc", "in", "cm", "mm", "q")
@@ -2179,6 +2196,11 @@ def _style(
     style.papers = frozenset(papers) if painted else None
     style.veils = frozenset(veils)
     won = {name: value for name, (_, value) in wins.items()}
+    if widths:
+        chars = {key: n for key, (_, n) in widths.items() if n is not None}
+        style.columns = (chars.get("min-", 0), chars.get(""), chars.get("max-", 80))
+    if "white-space" in won and won["white-space"] not in _INHERITS:
+        style.wraps_text = won["white-space"] != "nowrap"
     space = won.get("letter-spacing", "inherit")
     if space == "?" or any(map(_MAY_HIDE["letter-spacing"].fullmatch, _in_two_units(space))):
         style.doubtful = True
@@ -2603,7 +2625,7 @@ class _FilingHTMLParser(HTMLParser):
             self._line_length = len(data) + (0 if starts else self._line_length)
             if starts or self._low_from is None:
                 self._note_low(self._pos, 1)
-            if self._line_length > 80:  # It may fill more than one line.
+            if self._line_length > (around.line_limit if around.wraps_text else 80):
                 self._lies_under = True
 
     def _note_low(self, start: int, lines: int) -> None:
@@ -2925,6 +2947,14 @@ class _FilingHTMLParser(HTMLParser):
             or tag not in _PLAIN_TAGS
             or self._open[-1].inset > 200  # Its text may take more lines than usual.
         )
+        self._open[-1].wraps_text = (
+            host.wraps_text if style.wraps_text is None else style.wraps_text
+        )
+        columns = host.line_limit
+        if in_box and style.columns:
+            minimum, preferred, maximum = style.columns
+            columns = max(minimum, min(maximum, columns if preferred is None else preferred))
+        self._open[-1].line_limit = min(80, columns)
         self._open[-1].beside = parent.beside or style.lays or style.floats or style.inline
         if self._open[-1].low or self._open[-1].thin:
             within = (host.low or host.thin) and (self._low_is_rough or tag not in _INLINE_TAGS)
