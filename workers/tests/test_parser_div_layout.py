@@ -410,6 +410,15 @@ def test_nested_raises_only_clip_when_the_line_cannot_grow() -> None:
     )
     assert _texts(_parse(page.format(""))) == ["Revenue grew.", "Costs fell. 1"]
     assert _texts(_parse(page.format("height:20px"))) == ["Revenue grew."]
+    for height in ("80px", "792pt"):
+        full = page.replace("overflow:hidden", f"height:{height};overflow:hidden")
+        assert _texts(_parse(full.format(""))) == ["Revenue grew.", "Costs fell. 1"]
+    short = page.replace("overflow:hidden", "height:20px;overflow:hidden")
+    assert _texts(_parse(short.format(""))) == ["Revenue grew."]
+    tail = short.format("").removesuffix("</div>") + "<div>Later.</div></div><div>Up</div>"
+    assert _texts(_parse(tail)) == ["Revenue grew.", "Up"]
+    prior = tail.replace("20px", "80px").replace("<div>Revenue grew.</div>", "<div>Up.</div>" * 3)
+    assert _texts(_parse(prior)) == ["Up.", "Up.", "Up.", "Up"]
 
 
 @pytest.mark.parametrize("layout", ["flex", "grid"])
@@ -446,6 +455,60 @@ def test_vertical_alignment_in_a_grid_with_rows_of_their_own_height() -> None:
     # These rows grow with their lines.
     for rows in ("grid-template-columns:1fr 1fr", "grid-template-rows:auto", "grid-auto-rows:1fr"):
         assert _texts(_parse(page.format(rows, "line-height:100px"))) == ["Text."], rows
+
+
+@pytest.mark.parametrize("display", ["inline-block", "inline-flex", "inline-grid"])
+def test_raised_inline_box_itself_stands_in_the_surrounding_line(display: str) -> None:
+    page = (
+        '<div style="height:20px;overflow:hidden">Costs were <span style="vertical-align:13px">'
+        f'<span style="display:{display};vertical-align:13px">10</span></span></div>'
+    )
+    assert _texts(_parse(page + "<div>Up</div>")) == ["Up"]
+    swapped = page.replace(f"display:{display};", "").replace(
+        "vertical-align:13px", f"display:{display};vertical-align:13px", 1
+    )
+    # A flex or grid item ignores its own vertical alignment.
+    expected = ["Up"] if display == "inline-block" else ["Costs were 10", "Up"]
+    assert _texts(_parse(swapped + "<div>Up</div>")) == expected
+
+
+@pytest.mark.parametrize("size", ["1rem", "large", "calc(16px + 1px)", "medium"])
+def test_a_line_uses_a_font_size_not_the_upper_bound_on_letter_width(size: str) -> None:
+    page = (
+        '<div style="height:792pt;overflow:hidden"><div>Costs fell.</div>'
+        f'<div style="font-size:{size};line-height:1.5">Revenue grew.</div></div>'
+    )
+    assert _texts(_parse(page)) == ["Costs fell.", "Revenue grew."]
+    short = f'<div style="font-size:{size};height:20px;overflow:hidden;line-height:6">Draft.</div>'
+    assert _texts(_parse(short)) == []
+
+
+def test_clipped_border_box_counts_borders_and_leading_padding() -> None:
+    page = '<div style="overflow:hidden;box-sizing:border-box;height:20px;{}">Draft.</div>'
+    for css in (
+        "padding-top:20px",
+        "padding:20px 0 0",
+        "padding-top:20px!important;padding-top:0",
+        "width:20px;padding-left:20px",
+        "border:10px solid",
+        "border-style:solid;border-width:10px 0",
+        "height:60px;line-height:100px;border:20px solid",
+    ):
+        assert _texts(_parse(page.format(css))) == [], css
+    for css in (
+        "padding-top:20px;box-sizing:content-box",
+        "padding-top:20px;padding:0",
+        "padding-top:20px;min-height:60px",
+        "padding-bottom:20px",
+        "padding:10px 0",
+        "border:10px",
+        "border:10px solid;border-style:none",
+        "border:10px solid;height:auto",
+    ):
+        assert _texts(_parse(page.format(css))) == ["Draft."], css
+    assert _texts(_parse(page.replace("hidden", "visible").format("padding-top:20px"))) == [
+        "Draft."
+    ]
 
 
 def test_tall_line_can_hide_text_in_a_short_clipping_box() -> None:
@@ -2450,6 +2513,33 @@ def test_an_element_that_opens_again_is_not_read_again(tag: str) -> None:
     finally:
         tracemalloc.stop()
     assert peak < 200_000
+
+
+def test_reopened_style_keeps_a_bounded_set_of_variables() -> None:
+    css = "".join(f"--v{i}:red;" for i in range(50)) + "--icons:Wingdings"
+    parser = parser_module._FilingHTMLParser()
+    parser.feed(f'<div><b style="{css}">First</div>')
+    parser.feed("<div>Second")
+    assert len(parser._set_around) <= 16
+    page = (
+        f'<div><b style="{css}">First</div><div>Second'
+        '<span style="font-family:var(--icons,Arial)">Draft</span>'
+        '<span style="font-family:var(--unknown,Arial)"> shown.</span></b></div>'
+        '<div style="font-family:var(--icons,Arial)">Later</div>'
+    )
+    assert _texts(_parse(page)) == ["First", "Second", "shown.", "Later"]
+    before = '<div style="--icons:Wingdings">Before</div>'
+    other = css.removesuffix("--icons:Wingdings")
+    for tag in ("b", "div"):
+        inside = (
+            f'<{tag} style="{other}"><span style="font-family:var(--icons,Arial)">'
+            f"Visible</span></{tag}>"
+        )
+        assert _texts(_parse(before + inside + "<div>After</div>")) == [
+            "Before",
+            "Visible",
+            "After",
+        ]
 
 
 def test_elements_with_equal_attributes_share_them() -> None:
