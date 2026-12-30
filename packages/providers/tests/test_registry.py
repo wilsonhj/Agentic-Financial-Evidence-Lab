@@ -546,6 +546,71 @@ def test_custom_catalog_rejects_duplicate_routes() -> None:
         ProviderRegistry([DEFAULT_PROVIDER_CATALOG[0], DEFAULT_PROVIDER_CATALOG[0]])
 
 
+def test_custom_mock_catalog_cannot_grant_a_forbidden_scope() -> None:
+    entry = next(e for e in DEFAULT_PROVIDER_CATALOG if e.route == mock_embedding_route())
+    registry = ProviderRegistry(
+        [replace(entry, allowed_scopes=frozenset({"evaluation"}))], allow_mock=True
+    )
+    with pytest.raises(ProviderRegistryError, match="route_scope_forbidden"):
+        registry.build_embedding(
+            entry.route, None, expected_scope="user", usage_sink=lambda _event: None
+        )
+
+
+def test_custom_catalog_cannot_mislabel_fixed_embedding_dimensions() -> None:
+    entry = next(e for e in DEFAULT_PROVIDER_CATALOG if e.route == embedding_route())
+    route = replace(entry.route, dimensions=256)
+    with pytest.raises(ProviderRegistryError, match="invalid_route"):
+        ProviderRegistry([replace(entry, route=route)]).build_embedding(
+            route, grant(), expected_scope="evaluation", usage_sink=lambda _event: None
+        )
+
+
+def test_custom_embedding_input_ceiling_applies_before_transport() -> None:
+    entry = next(e for e in DEFAULT_PROVIDER_CATALOG if e.route == embedding_route())
+    events: list[EmbeddingUsageEvent] = []
+    provider = ProviderRegistry([replace(entry, max_input_bytes=1)]).build_embedding(
+        entry.route,
+        grant(),
+        expected_scope="evaluation",
+        usage_sink=events.append,
+        transport=httpx.MockTransport(lambda _request: pytest.fail("over-limit embedding sent")),
+    )
+    with pytest.raises(OpenAIEmbeddingError, match="invalid_input"):
+        provider.embed(["é"])
+    assert not events
+
+
+def test_custom_structured_input_ceiling_applies_before_transport() -> None:
+    entry = next(e for e in DEFAULT_PROVIDER_CATALOG if e.route == structured_route())
+    provider = ProviderRegistry([replace(entry, max_input_bytes=1)]).build_structured(
+        entry.route,
+        grant(),
+        expected_scope="evaluation",
+        validate_output=validate,
+        transport=httpx.MockTransport(lambda _request: pytest.fail("over-limit request sent")),
+    )
+    with pytest.raises(OpenAIStructuredError, match="invalid_request"):
+        provider.generate_structured(REQUEST)
+
+
+def test_invalid_http_status_still_emits_one_unknown_embedding_event() -> None:
+    events: list[EmbeddingUsageEvent] = []
+    provider = ProviderRegistry().build_embedding(
+        embedding_route(),
+        grant(),
+        expected_scope="evaluation",
+        usage_sink=events.append,
+        transport=httpx.MockTransport(lambda _request: httpx.Response(600)),
+    )
+    with pytest.raises(OpenAIEmbeddingError) as caught:
+        provider.embed(["input"])
+    assert len(events) == 1
+    assert caught.value.usage == events[0]
+    assert events[0].status_code is None
+    assert events[0].estimated_cost_usd is None
+
+
 def test_registry_catalog_entries_are_immutable() -> None:
     registry = ProviderRegistry()
     with pytest.raises(TypeError):

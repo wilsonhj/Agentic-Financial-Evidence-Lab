@@ -123,6 +123,7 @@ class OpenAIEmbeddingProvider:
         timeout_seconds: float = 10.0,
         max_response_bytes: int = 2_000_000,
         deadline_seconds: float = 60.0,
+        max_input_bytes: int = 128_000,
     ) -> None:
         if (
             not isinstance(api_key, str)
@@ -140,6 +141,8 @@ class OpenAIEmbeddingProvider:
             or not 0 < timeout_seconds <= 30
             or type(max_response_bytes) is not int
             or not 1 <= max_response_bytes <= 4_000_000
+            or type(max_input_bytes) is not int
+            or not 1 <= max_input_bytes <= 128_000
             or type(deadline_seconds) not in (int, float)
             or not math.isfinite(deadline_seconds)
             or not 0 < deadline_seconds <= 60
@@ -152,6 +155,7 @@ class OpenAIEmbeddingProvider:
         self._transport = transport
         self._timeout = timeout_seconds
         self._max_response_bytes = max_response_bytes
+        self._max_input_bytes = max_input_bytes
         self._deadline_seconds = float(deadline_seconds)
 
     @property
@@ -171,7 +175,7 @@ class OpenAIEmbeddingProvider:
             valid = (
                 len(sizes) == len(texts)
                 and all(0 < size <= 8192 for size in sizes)
-                and sum(sizes) <= 128_000
+                and sum(sizes) <= self._max_input_bytes
             )
             if valid:
                 payload = json.dumps(
@@ -244,6 +248,10 @@ class OpenAIEmbeddingProvider:
         except Exception:
             # Transport diagnostics may contain Authorization, input or upstream body.
             code = "transport_error"
+        # A malformed status must not prevent the per-attempt usage notification.
+        if status is not None and (type(status) is not int or not 100 <= status <= 599):
+            status = None
+            code = "invalid_response"
         usage = EmbeddingUsage(
             provider="openai",
             model=self.model,

@@ -137,6 +137,7 @@ class OpenAIStructuredProvider:
         timeout_seconds: float = 30.0,
         deadline_seconds: float = 60.0,
         max_output_tokens_limit: int = 100000,
+        max_input_bytes: int = 2 * 1024 * 1024,
     ) -> None:
         valid = (
             isinstance(api_key, str)
@@ -156,6 +157,8 @@ class OpenAIStructuredProvider:
             and 0 < deadline_seconds <= 600
             and type(max_output_tokens_limit) is int
             and 1 <= max_output_tokens_limit <= 100000
+            and type(max_input_bytes) is int
+            and 1 <= max_input_bytes <= 2 * 1024 * 1024
         )
         prices = (input_price_per_million, cached_input_price_per_million, output_price_per_million)
         if not valid or any(
@@ -175,6 +178,7 @@ class OpenAIStructuredProvider:
         self._timeout_seconds = float(timeout_seconds)
         self._deadline_seconds = float(deadline_seconds)
         self._max_output_tokens_limit = max_output_tokens_limit
+        self._max_input_bytes = max_input_bytes
 
     def _usage(self, data: dict[str, Any]) -> Usage:
         usage = data["usage"]
@@ -269,7 +273,7 @@ class OpenAIStructuredProvider:
             },
             allow_nan=False,
         ).encode()
-        if len(body) > 2 * 1024 * 1024:
+        if len(body) > self._max_input_bytes:
             raise OpenAIStructuredError("invalid_request")
         import httpx
 

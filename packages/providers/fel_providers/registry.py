@@ -364,6 +364,7 @@ class ProviderRegistry:
             max_response_bytes=entry.max_response_bytes,
             timeout_seconds=entry.timeout_seconds,
             deadline_seconds=entry.deadline_seconds,
+            max_input_bytes=entry.max_input_bytes,
             max_output_tokens_limit=cast(int, entry.max_output_tokens),
         )
 
@@ -391,6 +392,8 @@ class ProviderRegistry:
             raise ProviderRegistryError("route_not_registered")
         if grant is None:
             raise ProviderRegistryError("grant_required")
+        if route.dimensions != OpenAIEmbeddingProvider.dimensions:
+            raise ProviderRegistryError("invalid_route")
         return OpenAIEmbeddingProvider(
             api_key=grant.secret,
             model=route.model,
@@ -400,6 +403,7 @@ class ProviderRegistry:
             timeout_seconds=entry.timeout_seconds,
             max_response_bytes=entry.max_response_bytes,
             deadline_seconds=entry.deadline_seconds,
+            max_input_bytes=entry.max_input_bytes,
         )
 
     def _entry_for(
@@ -430,6 +434,8 @@ class ProviderRegistry:
                 raise ProviderRegistryError("grant_forbidden")
             if not self._allow_mock:
                 raise ProviderRegistryError("mock_disabled")
+            if expected_scope not in entry.allowed_scopes:
+                raise ProviderRegistryError("route_scope_forbidden")
             return entry
         if grant is None:
             raise ProviderRegistryError("grant_required")
