@@ -31,6 +31,9 @@ _FACT = '<ix:nonFraction name="us-gaap:Assets" contextRef="c1" unitRef="usd">{}<
 _SHOWN = "visibility:visible;font-size:10pt"
 
 
+_LONG = "Revenue from contracts with customers grew in each quarter of fiscal 2025"
+
+
 def _parse(html: str) -> ParsedDocument:
     parsed = parse_filing(f"<html><body>{html}</body></html>".encode())
     _verify(parsed)
@@ -577,6 +580,9 @@ def test_parallel_columns_keep_track_heights_and_cleared_floats() -> None:
         ("margin:0 10px", "", False),
         ("border:2px solid", "", False),
         ("padding:0 10px;box-sizing:border-box", "", True),
+        ("width:40%;margin:0 5%", "", True),
+        ("width:40%;margin:0 9%", "", False),
+        ("width:45%;font-size:30px;padding:0 1em", "", False),
     ],
 )
 def test_inline_level_wrap_counts_gaps_and_outer_width(css: str, gap: str, visible: bool) -> None:
@@ -667,6 +673,16 @@ def test_image_height_inside_a_clip_uses_height_properties_only(tag: str) -> Non
             '<div style="display:flex;flex-direction:column;gap:40px">'
             "<div>A</div><div>B</div></div>",
             True,
+        ),
+        # Text that wraps makes its box as wide as it can be.
+        *(
+            (
+                75,
+                f'<div style="display:inline-block">{text}</div>'
+                '<div style="display:inline-block">Up.</div>',
+                False,
+            )
+            for text in (_LONG, f"<div>{_LONG}</div>")
         ),
         (70, '<hr size="60">', False),
         (70, '<hr size="60" style="height:5px">', True),
@@ -821,6 +837,27 @@ def test_a_styled_float_is_counted_once(tag: str) -> None:
     assert _texts(_parse(page.format(image * 2))) == ["Up"]
 
 
+@pytest.mark.parametrize(
+    ("height", "css", "visible"),
+    [
+        (100, "margin-top:16px", True),
+        (120, "margin-top:80px", True),
+        (110, "margin-top:80px", False),
+        (100, "padding-top:16px", False),
+    ],
+)
+def test_the_margin_of_a_cleared_box_lies_beside_the_float(
+    height: int, css: str, visible: bool
+) -> None:
+    page = (
+        f'<div style="width:400px;height:{height}px;overflow:hidden">'
+        '<div style="float:left;width:50px;height:60px">A</div>'
+        f'<div style="clear:both;{css}">Costs<span style="vertical-align:14px">1</span></div>'
+        "</div><div>Up</div>"
+    )
+    assert ("Costs 1" in _texts(_parse(page))) is visible
+
+
 def test_block_picture_clears_the_float_only_when_requested() -> None:
     page = (
         '<div style="width:400px;height:120px;overflow:hidden">'
@@ -858,6 +895,28 @@ def test_gap_between_images_can_wrap_the_second(gap: str, css: str, visible: boo
         ("", "padding:0 10px", False),
         ("", "border:1px solid", False),
         ("", "box-sizing:border-box;padding:0 10px", True),
+        # Shares are of the box, and letters are as wide as its own.
+        ("column-gap:5%", "width:45%", True),
+        ("column-gap:12%", "width:45%", False),
+        ("column-gap:1em;font-size:10px", "width:195px", True),
+        ("column-gap:1em;font-size:30px", "width:190px", False),
+        ("column-gap:1rem;font-size:30px", "width:190px", True),
+        ("", "width:160px;padding:0 5%", True),
+        ("", "width:170px;padding:0 5%", False),
+        ("", "width:150px;font-size:30px;padding:0 1em", False),
+        # An item starts from its basis, and is as wide as it asks for without one.
+        ("", "flex:0 0 100%", False),
+        ("", "flex-basis:250px", False),
+        ("", "width:100px;flex:1 1 60%", False),
+        ("", "width:300px;flex-basis:100px", True),
+        ("column-gap:20px", "flex-basis:190px", True),
+        ("", "width:300px;flex-basis:auto", False),
+        ("", "width:300px;flex-basis:content", True),
+        ("", "flex-basis:300px;flex-basis:50px", True),
+        ("", "flex-basis:300px;flex-basis:-1px", False),
+        ("", "flex-basis:300px;max-width:100px", True),
+        ("", "flex-basis:100px;min-width:250px", False),
+        ("", "flex-basis:calc(100% - 1px)", False),
     ],
 )
 def test_flex_outer_width_includes_gaps_and_item_edges(
@@ -881,6 +940,9 @@ def test_flex_outer_width_includes_gaps_and_item_edges(
         ("h1", 90, "font-size:inherit", True),
         ("h1", 90, "margin:0", True),
         ("h2", 85, "", False),
+        ("p", 110, "font-size:30px;margin:0 0 2em", False),
+        ("p", 110, "font-size:30px;margin:0;padding-top:2em", False),
+        ("p", 80, "font-size:8px;margin:0;padding-top:3em", True),
         ("figure", 60, "", False),
         ("figure", 60, "margin-block:0", True),
         ("figure", 100, "", True),
@@ -3281,6 +3343,90 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("140px", "", '<div style="margin:20px 0">A</div>' * 2, True),
         ("120px", "", '<div style="margin:20px 0">A</div>' * 2, False),
         ("90px", "", "<p>A</p><p>B</p>", False),
+        # Those in a box of its own kind do not meet those around it.
+        ("120px", "", '<p>A</p><div style="display:flow-root"><p>B</p></div>', False),
+        ("120px", "", '<p>A</p><div style="overflow:hidden"><p>B</p></div>', False),
+        ("120px", "", '<div style="display:flow-root"><p>B</p></div><p>A</p>', False),
+        ("120px", "", "<p>A</p><div><p>B</p></div>", True),
+        # A list in another has none.
+        ("110px", "", "<ul><li>A<ul><li>B</ul></ul>", True),
+        ("110px", "", "<ol><li>A<div><dl><dd>B</dl></div></ol>", True),
+        ("110px", "", "<ul><li>A</ul><ul><li>B</ul>", False),
+        ("110px", "", '<ul><li>A<ul style="margin:16px 0"><li>B</ul></ul>', False),
+        # Cells are as wide as their attribute asks for.
+        ("90px", "width:400px", f'<table><tr><td width="50">{_LONG}</td></tr></table>', False),
+        (
+            *("90px", "width:400px"),
+            f'<table width="100%"><tr><td width="15%">{_LONG}</td><td>B</td></tr></table>',
+            False,
+        ),
+        ("90px", "width:400px", f'<table width="80"><tr><td>{_LONG}</td></tr></table>', False),
+        ("90px", "width:400px", f'<table width="390"><tr><td>{_LONG}</td></tr></table>', True),
+        ("90px", "width:400px", '<table><tr><td width="0">A b c</td></tr></table>', True),
+        *(
+            ("60px", "width:400px", f'<table><tr><td width="1%">{text}</td></tr></table>', shows)
+            for text, shows in (
+                ("$", True),
+                ("<div>(1,234.5)</div>", True),
+                ("<span>12%</span>", True),
+                ("1,234 5,678 9,012 3,456", False),
+            )
+        ),
+        *(
+            (
+                *("100px", "width:400px"),
+                f'<table style="{table}"><tr><td style="width:50px;{cell}">'
+                "Internationalisation a a a a a a a a a a a a a a a a</td></tr></table>",
+                shows,
+            )
+            for table, cell, shows in (
+                ("", "", True),
+                ("table-layout:fixed;width:50px", "", False),
+                ("", "display:block", False),
+                ("", "max-width:50px", False),
+                ("", "word-break:break-all", False),
+                ("", "overflow-wrap:anywhere", False),
+            )
+        ),
+        (
+            *("90px", "width:400px"),
+            f'<table><tr><td width="50" style="width:390px">{_LONG}</td></tr></table>',
+            True,
+        ),
+        (
+            *("90px", "width:900px"),
+            f'<table><tr><td width="50" nowrap>{_LONG}</td></tr></table>',
+            True,
+        ),
+        # Items of a row wrap their text where they surely end.
+        *(
+            (
+                *("100px", "width:400px"),
+                f'<div style="display:flex"><div style="{css}">{text}</div></div>',
+                shows,
+            )
+            for css, text, shows in (
+                *(
+                    (f"flex:0 0 60px;{css}", "Internationalisation" + " a" * 16, shows)
+                    for css, shows in (
+                        ("", True),
+                        ("min-width:0", False),
+                        ("width:60px", False),
+                        ("max-width:60px", False),
+                    )
+                ),
+                ("flex:0 0 60px", _LONG, False),
+                ("flex:0 0 0", _LONG, False),
+                ("flex:1 1 60px", _LONG, True),
+                ("flex:0 0 390px", _LONG, True),
+            )
+        ),
+        # A box may be wider than most pages.
+        ("60px", "width:1600px", f"<div>{'word ' * 30}</div>", True),
+        ("60px", "width:1600px", f"<div>{'word ' * 80}</div>", False),
+        # No size is too much.
+        ("20px", "font-size:1e999px", 'A <img src="x"> B', False),
+        ("20px", "font-size:1e300em;line-height:1e300", 'A <img src="x"> B', False),
         ("300px", "", '<img src="x" height="50">', True),
         ("300px", "", '<img src="x">', False),
         ("300px", "", '<img src="x" height="50" style="width:9px">', True),
@@ -3531,6 +3677,11 @@ def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
         ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:inherit">', "40px", False),
         ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:1e-2">', "40px", False),
         ('<img src="x" style="width:16px;aspect-ratio:1e0/1">', "40px", True),
+        (
+            '<span style="aspect-ratio:1"><img src="x" style="width:16px;aspect-ratio:inherit">'
+            "</span>",
+            *("40px", True),
+        ),
         ('<img src="x" style="width:90px;aspect-ratio:1;aspect-ratio:-9/1">', "40px", False),
         ('<img src="x" style="width:90px;aspect-ratio:-3/1">', "40px", False),
         ('<img src="x" style="width:90px;aspect-ratio:1/0">', "40px", False),
@@ -3588,11 +3739,32 @@ def test_text_is_cut_off_in_a_box_of_any_kind() -> None:
                 ("25px;gap:0 0 0", False),
                 ("25px;row-gap:0 0", False),
                 ("0;row-gap:2.5e1px", False),
-                ("0;row-gap:inherit", False),
+                ("25px;row-gap:inherit", True),
                 ("0;row-gap:calc(25px)", False),
                 ("25px;row-gap:0e0", True),
                 ("25px;row-gap:unset", True),
             )
+        ),
+        # A flex box may stretch a picture, and its height with it.
+        (100, '<flex><img src="x" style="width:16px;aspect-ratio:1;flex-grow:1">', False),
+        (100, '<flex><img src="x" style="width:16px;aspect-ratio:1;flex-basis:200px">', False),
+        (100, '<flex><img src="x" style="max-width:30px;aspect-ratio:1;flex-grow:1">', True),
+        (100, '<grid><img src="x" style="width:16px;aspect-ratio:1">', True),
+        *(
+            (100, f"<grid;{gaps}><div>A</div><div>B</div><div>C</div>", visible)
+            for gaps, visible in (
+                ("gap:calc(20px + 20px)!important;row-gap:0!important", True),
+                ("gap:calc(20px + 20px)!important;row-gap:0", False),
+                ("row-gap:inherit;row-gap:calc(20px + 20px)", False),
+            )
+        ),
+        (100, "<grid;row-gap:0><grid;row-gap:inherit><div>A</div><div>B</div><div>C</div>", True),
+        (100, "<grid;gap:25px><grid;gap:inherit><div>A</div><div>B</div><div>C</div>", False),
+        (
+            70,
+            "<grid;font-size:30px;row-gap:1em><div style='font-size:9px'>A</div>"
+            "<div style='font-size:9px'>B</div>",
+            False,
         ),
         (100, "<grid;gap:25px;gap:normal><div>A</div><div>B</div><div>C</div>", True),
         (
