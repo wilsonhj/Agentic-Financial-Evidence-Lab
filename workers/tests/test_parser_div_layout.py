@@ -389,6 +389,12 @@ def test_vertical_alignment_can_clip_an_inline_figure() -> None:
         plain = page.replace("overflow:hidden", "").format(f"vertical-align:{alignment}")
         assert _texts(_parse(plain)) == ["Costs were 10"], alignment
     assert _texts(_parse(page.format("display:none;vertical-align:99px"))) == ["Costs were"]
+    # Without a doctype, a number is one of pixels. With one, a browser ignores it.
+    for number, texts in (("-99", ["Costs were"]), ("99", []), ("2", ["Costs were 10"])):
+        numbered = f'<html><body>{page.format(f"vertical-align:{number}")}</body></html>'
+        assert _texts(parse_filing(f"{numbered}<p>Up</p>".encode())) == [*texts, "Up"], number
+        strict = parse_filing(f"<!doctype html>{numbered}".encode())
+        assert _texts(strict) == ["Costs were 10"], number
 
 
 def test_early_formatting_end_restores_flex_items_through_display_contents() -> None:

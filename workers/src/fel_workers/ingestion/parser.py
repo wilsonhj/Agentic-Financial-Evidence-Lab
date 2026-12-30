@@ -2207,7 +2207,11 @@ def _style(
                 or _UNTOLD.search(value)
             )
             value = "" if told else "?"
-        elif name == "letter-spacing" and unitless and re.fullmatch(_NUMBER, value):
+        elif (
+            name in ("letter-spacing", "vertical-align")
+            and unitless
+            and re.fullmatch(_NUMBER, value)
+        ):
             value += "px"
         # A variable may stand for any of these values.
         untold = name == "all" and _UNTOLD.search(value) is not None
