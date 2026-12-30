@@ -1880,6 +1880,9 @@ def _flex(value: str) -> tuple[float, str]:
     return numbers[0] if numbers else 1, basis
 
 
+_MAX_BASES = 16
+
+
 def _that_count(bases: Sequence[tuple[str, bool, bool]]) -> tuple[str, ...]:
     """The sizes that a flex item may start from, by the declarations that may count."""
     counting = []
@@ -1893,7 +1896,7 @@ def _that_count(bases: Sequence[tuple[str, bool, bool]]) -> tuple[str, ...]:
                 counting.append(value)
             if surely and (mark or not any_important):
                 break
-    return tuple(counting)
+    return tuple(dict.fromkeys(counting))
 
 
 def _least_basis(bases: Sequence[str]) -> float:
@@ -2892,6 +2895,8 @@ def _style(
         style.border_box = bool(border_box.total())
         style.stiff = stiff[1] and not based
         style.bases = _that_count(bases)
+        if len(style.bases) > _MAX_BASES:  # Each box that it goes on in looks at them again.
+            style.bases, style.doubtful = style.bases[:_MAX_BASES], True
         style.basis = _least_basis(style.bases)
         style.grows = min(grows, default=0) > 0
     if clips and style.border_box:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import pathlib
 import re
+import time
 import tracemalloc
 import uuid
 from collections.abc import Iterator
@@ -835,6 +836,22 @@ def test_a_styled_float_is_counted_once(tag: str) -> None:
     image = f'<{tag} src="x" style="float:left;width:250px;height:100px">'
     assert _texts(_parse(page.format(image))) == ["Costs 1", "Up"]
     assert _texts(_parse(page.format(image * 2))) == ["Up"]
+
+
+def test_a_style_keeps_few_sizes_to_start_from() -> None:
+    # Such a style is looked at again in each paragraph that it goes on in.
+    many = ";".join(f"flex-basis:calc({size}px)" for size in range(50_000))
+    row = '<p style="display:flex">'
+    page = f'{row}<b style="{many}">Up</p>' + f"{row}Up</p>" * 1_499
+    started = time.perf_counter()
+    assert _texts(_parse(page)) == ["Up"] * 1_500
+    assert time.perf_counter() - started < 10
+    # Not all of them count then, so that no new passage does.
+    for sizes, shown in ((16, ["Up."]), (17, [])):
+        css = ";".join(f"flex-basis:calc({size}px)" for size in range(sizes))
+        assert _texts(_parse(f'<div style="{css}">Up.</div><p>Seen.</p>')) == [*shown, "Seen."]
+    same = "flex-basis:calc(5px);" * 40
+    assert _texts(_parse(f'<div style="{same}">Up.</div>')) == ["Up."]
 
 
 @pytest.mark.parametrize(
