@@ -685,6 +685,19 @@ def test_a_share_of_an_item_that_may_be_stretched_counts() -> None:
         assert "Costs 1" not in _texts(parse_filing(page.encode())), display
 
 
+def test_an_item_of_a_grid_may_be_cut_off_at_a_share_of_its_row() -> None:
+    for style, shows in (
+        ("height:50%;overflow:hidden", False),
+        ("max-height:50%;overflow:hidden", False),
+        ("height:50%", True),
+        ("height:100%;overflow:hidden", True),
+    ):
+        body = f'<div style="display:grid"><div style="{style}"><div>One.</div>Two.</div></div>'
+        for doctype in ("", "<!DOCTYPE html>"):
+            page = f"{doctype}<html><body>{body}</body></html>"
+            assert ("Two." in _texts(parse_filing(page.encode()))) is shows, (style, doctype)
+
+
 def test_a_share_of_no_known_height_leaves_the_others() -> None:
     for body, shows in (
         # The box is as high as it is told, or a picture as its shape tells.
@@ -2434,6 +2447,21 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("text-decoration-line:inherit;text-decoration-color:white", True),
         ("text-decoration:line-through", False),
         ("text-decoration:underline;text-decoration-color:#0000ff", False),
+        # A line under or over the text may cover it, or that of the next line.
+        (
+            "text-decoration:underline;text-decoration-thickness:20px;"
+            "text-decoration-skip-ink:none;text-underline-offset:-14px",
+            True,
+        ),
+        ("text-decoration:underline;text-underline-offset:calc(0px - 14px)", True),
+        ("text-decoration:underline 20px", True),
+        ("text-decoration:underline.9e9px", True),
+        ("text-decoration:overline 1em", True),
+        ("text-decoration-line:underline;text-decoration-thickness:200%", True),
+        ("text-decoration:underline 2px", False),
+        ("text-decoration:underline #000000;text-decoration-thickness:from-font", False),
+        ("text-decoration:underline;text-underline-offset:4px", False),
+        ("text-decoration:underline;text-underline-offset:revert-layer", False),
         ("-webkit-text-stroke:20px white", True),
         ("-webkit-text-stroke-width:20px", True),
         ("outline:20px solid white;outline-offset:-9px", True),

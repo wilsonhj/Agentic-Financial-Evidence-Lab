@@ -371,6 +371,9 @@ _PLAIN_LINE = re.compile(
     r"(?:(?:none|underline|overline|line-through|blink|solid|double|dotted|dashed|wavy|auto|all"
     r"|from-font|currentcolor|initial|inherit|unset|revert|revert-layer)(?: |$))+"
 )
+_LINE_SIZES = re.compile(
+    r"(?<![0-9])((?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:e[-+]?[0-9]++)?)([a-z]++|%)"
+)
 _ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^0-9a-f\r\n\f]))")
 # An escaped mark, such as "\;", counts for nothing, and neither does one in a URL.
 _CSS_MARK = re.compile(r"\\[^\r\n\f]?|(?<![\w-])url\([^)]*\)?|[][(){};]")
@@ -2548,6 +2551,7 @@ def _style(
         wins["font-size"] = (False, "own")
     limits = tiny = clips = lined = shrinks = False
     struck = tag in ("del", "s", "strike")
+    crossed = False  # A line under or over it may cover it, or the text of the next line.
     grows: list[float] = []
     growths: list[tuple[str, bool, bool]] = []  # The same as below, with "?" if not known.
     fonts: dict[str, float] = {}
@@ -3006,6 +3010,11 @@ def _style(
         if name.removeprefix("-webkit-").startswith("text-decoration"):
             struck = struck or re.search(r"line-through|\(|inherit|revert", value) is not None
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
+            for size, unit in _LINE_SIZES.findall(re.sub("#[0-9a-f]+", "", value)):
+                thick = float(size) * (0.16 if unit == "%" else _PIXELS.get(unit, 16))
+                crossed = crossed or thick > 3
+        if name == "text-underline-offset":
+            crossed = crossed or "(" in value or value[0] == "-"
         if name.startswith("overflow"):
             clips = clips or _CLIPS.fullmatch(value) is not None
         if name in ("contain", "content-visibility"):
@@ -3123,7 +3132,7 @@ def _style(
     if left_open:  # The end of the style closes the bracket.
         name, _, value = left_open.partition(":")
         _unsettle(wins, (_unescaped(name, "[A-Za-z-]") or "").strip(), "!" in value)
-    style.doubtful |= (clips and limits) or (struck and lined)
+    style.doubtful |= (clips and limits) or (struck and lined) or crossed
     # A box of its own height and width does not shrink around what it holds.
     style.clips = clips and (shrinks or not (own_sizes.get("height") and own_sizes.get("width")))
     # The parts of a table grow with what they hold.
@@ -4294,6 +4303,9 @@ class _FilingHTMLParser(HTMLParser):
             element.height = 1000  # The box around it may stretch it.
         element.boxed |= (style.lifts and element.short) or self._goes_out(style, outside, lays_at)
         element.boxed |= lays_at >= 0 and style.ordered
+        if lays_at >= 0 and self._open[lays_at].style.grid and style.cuts:
+            # A share of its row may be lower than its text, which tells how high the row is.
+            element.boxed |= any(share and far < 1 for far, share in style.highs)
         # In a line, one with a place of its own may stand before what comes first.
         if lays_at >= 0 and self._open[lays_at].style.grid and style.placed:
             element.boxed |= outside is None or not outside.style.spreads
