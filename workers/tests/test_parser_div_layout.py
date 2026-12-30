@@ -570,6 +570,10 @@ def test_text_that_a_browser_turns_around_is_not_cited() -> None:
     # The inner block stays open, and is no longer inside the hidden element.
     ended = "<div><b hidden>Draft<div></b>Costs were &#x200f;10 20 in all.</div></div>"
     assert _texts(_parse(ended)) == []
+    # It opens again in the next block, and so hides the sign there.
+    again = "<div><b {}>Draft</div><div>&#x200f;x</b>Revenue grew.</div>"
+    assert _texts(_parse(again.format("hidden"))) == ["Revenue grew."]
+    assert _texts(_parse(again.format(""))) == ["Draft"]
     # A sign in the text reaches to the end of its block, and one that is not shown nowhere.
     signs = ("&#x202e;", "&#x202b;", "&#x2067;", "&#x200f;", "&#x61c;", "&#x5d0;", "&#x661;")
     for sign in signs:
@@ -1206,6 +1210,24 @@ def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
         inside = f'<div style="{font}"><span style="font-family:Arial">Results</span></div>'
         assert _texts(_parse(inside)) == ["Results"]
     assert _texts(_parse('<div><font face="Wingdings">\xd8</font></div>')) == []
+    # A letter that a reader does not see makes no passage of a sign.
+    bullet = '<div>{}<font face="Wingdings">\xd8</font>{}</div>'
+    for unseen in ("<span hidden>page</span>", '<i style="opacity:0">page</i>'):
+        assert _texts(_parse(bullet.format("", unseen))) == [], unseen
+        assert _texts(_parse(bullet.format(unseen, ""))) == [], unseen
+        assert _texts(_parse(bullet.format("", f"{unseen} Yes")))[-1] == "Yes", unseen
+    # A browser takes another font for letters that such a font does not have.
+    for word in (
+        "\u043c\u043b\u043d",
+        "\u0432\u044b\u0440\u0443\u0447\u043a\u0430 \u0438",
+        "\u58f2\u4e0a",
+    ):
+        for page in (
+            '<div style="font-family:Wingdings">{}</div>',
+            '<div><font face="Webdings"></div><div>{}</div>',
+        ):
+            assert _texts(_parse(page.format(word))) == [word], page
+            assert _texts(_parse(page.format(f"{word} 2020"))) == [], page
     for font in (  # The last one does not count.
         "font-family:Wingdings!important;font-family:Arial",
         *("font-family:Arial;font-family:var(--x,Wingdings)", "--x:Symbol;font-family:var(--x)"),
@@ -2143,8 +2165,9 @@ def test_an_element_after_a_list_marker_does_not_copy_the_long_text_before_it() 
         f'<b style="{"".join(f"background-color:#{color:06x};" for color in range(50_000))}">',
         f"<b {' '.join(f'a{number}' for number in range(50_000))}>",
         f"<a href=x {' '.join(f'a{number}' for number in range(50_000))}>",
+        f"<font size=5 {' '.join(f'a{number}' for number in range(50_000))}>",
     ],
-    ids=["colors", "backgrounds", "attributes", "link"],
+    ids=["colors", "backgrounds", "attributes", "link", "font"],
 )
 def test_an_element_that_opens_again_is_not_read_again(tag: str) -> None:
     parser = parser_module._FilingHTMLParser()

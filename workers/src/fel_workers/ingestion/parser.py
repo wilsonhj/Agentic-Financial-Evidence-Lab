@@ -1064,6 +1064,7 @@ class _OpenElement:
     rooted: dict[str, bool] | None = None
     slot: str = ""  # The place in it for which this element is.
     links: bool = False  # It is an <a> with an address.
+    sized: bool = False  # It is a <font> with a size.
     placed: list[tuple[int, int, str]] = field(default_factory=list)  # Such elements in it.
     unshown: bool = False  # It, or one around it in the same <template>, shows nothing.
     sought: bool = (
@@ -1383,6 +1384,14 @@ def _line_width(value: str, around: float, letter: float) -> float:
         return float(size[1]) * (16 if size[2] == "em" else _LETTER) * letter
     told = size[2] in ("", "px", "pt", "pc", "in", "cm", "mm", "q")
     return float(size[1]) * _PIXELS[size[2]] if told else 0
+
+
+def _shows_signs(text: str) -> bool:
+    """Whether a symbol font may show any of it as signs.
+
+    Such a font has no letters after those of Latin-1 but its own, and Greek ones that look so.
+    """
+    return any((c <= "\xff" and not c.isspace()) or unicodedata.category(c) == "Co" for c in text)
 
 
 def _font_scale(value: str, *, own: bool) -> float:
@@ -2558,6 +2567,7 @@ class _FilingHTMLParser(HTMLParser):
         # The open run of text outside tables, and whether it holds a letter.
         self._run_start: int | None = None
         self._run_has_letter = False
+        self._signs: list[tuple[int, int]] = []  # The text that a font may show as signs.
         self._open: list[_OpenElement] = []
         self._open_at: defaultdict[str, list[int]] = defaultdict(list)  # tag -> indexes in _open
         self._blocks_at: list[int] = []  # Indexes in _open of the _BLOCKS.
@@ -3067,9 +3077,11 @@ class _FilingHTMLParser(HTMLParser):
         self._open[-1].sought = style.seeks and lays_at >= 0
         if before is not None:
             self._open[-1].slot, self._open[-1].links = before.slot, before.links
+            self._open[-1].sized = before.sized
         elif attrs:
             self._open[-1].slot = dict(attrs).get("slot") or ""
             self._open[-1].links = tag == "a" and any(name == "href" for name, _ in attrs)
+            self._open[-1].sized = tag == "font" and any(name == "size" for name, _ in attrs)
         parent = self._open[around]  # Or itself, if there is none.
         self._open[-1].unshown = (parent.unshown and not parent.shadow) or (
             style.left_out
@@ -3094,7 +3106,7 @@ class _FilingHTMLParser(HTMLParser):
         self._open[-1].white_space = style.white_space or host.white_space
         self._open[-1].splits = {**host.splits, **style.splits} if style.splits else host.splits
         letter = max(style.scale[0], style.scale[1] * host.letter) or host.letter
-        if tag in ("big", *_HEADING_LEVELS) or (tag == "font" and "size" in dict(attrs)):
+        if tag in ("big", *_HEADING_LEVELS) or self._open[-1].sized:
             letter *= 3  # Its own size is not looked up.
         self._open[-1].letter = letter = min(letter, 100)
         self._open[-1].line_width = line_width = host.line_width
@@ -3665,13 +3677,7 @@ class _FilingHTMLParser(HTMLParser):
 
     def visible_parts(self, start: int, end: int, *, surely: bool = False) -> list[tuple[int, int]]:
         """Split a range around the text that the filing hides, or may hide."""
-        hidden = self._unsure if surely else self._hidden
-        parts = []
-        cut = bisect_right(hidden, start, key=lambda found: found[1])
-        while cut < len(hidden) and hidden[cut][0] < end:
-            parts.append((start, hidden[cut][0]))
-            start, cut = hidden[cut][1], cut + 1
-        return [(a, b) for a, b in (*parts, (start, end)) if a < b]
+        return _outside(self._unsure if surely else self._hidden, start, end)
 
     def _skip_hidden_titles(self) -> None:
         """Let the first block that shows be the title of a heading without an end tag."""
@@ -3704,8 +3710,9 @@ class _FilingHTMLParser(HTMLParser):
             # headings and each <p> were cited before, and doubt does not remove them.
             run = start in self._run_starts
             parts = self.visible_parts(start, end, surely=run)
-            # As in _end_run, but the letter must be one that the reader sees.
-            if not run or any(any(map(str.isalpha, text[a:b])) for a, b in parts):
+            # As in _end_run, but the letter must be one that the reader sees as such.
+            letters = (piece for a, b in parts for piece in _outside(self._signs, a, b))
+            if not run or any(any(map(str.isalpha, text[a:b])) for a, b in letters):
                 if run:
                     parts = [piece for a, b in parts for piece in _split_long(text, a, b)]
                 visible += parts
@@ -4027,12 +4034,13 @@ class _FilingHTMLParser(HTMLParser):
             if self._capture_kind is not None:
                 self._capture_parts.append(data)
             return
+        if not data.isspace():
+            self._reopen()  # Unclosed formatting tells how the text looks, and whether it shows.
         if not data.isascii() and not _RIGHT_TO_LEFT.isdisjoint(
             map(unicodedata.bidirectional, set(data))
         ):
             self._note_turn()
-        if not data.isspace():
-            self._reopen()  # Unclosed formatting determines whether letters are symbols.
+        signs = bool(self._open) and self._open[-1].symbols and _shows_signs(data)
         if self._table_stack and self._table_stack[-1].cell_parts is not None:
             cell_parts = self._table_stack[-1].cell_parts
             normalized = " ".join(data.split())
@@ -4046,7 +4054,6 @@ class _FilingHTMLParser(HTMLParser):
                 self._run_start = self._pos + (
                     bool(self._parts) and not self._parts[-1].endswith((" ", "\n"))
                 )
-            signs = bool(self._open) and self._open[-1].symbols
             self._run_has_letter |= not signs and any(map(str.isalpha, data))
         if self._open_at["style"]:
             self._sheet.append(data)
@@ -4059,11 +4066,14 @@ class _FilingHTMLParser(HTMLParser):
             if text and not self._inert_at and self._shows_text():
                 self._note_overlap(text, data)
                 self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
-            if self._open and self._open[-1].symbols and len(text) > 3:
+            if signs and len(text) > 3:
                 self._open[-1].boxed = True
         elif self._open and self._open[-1].thin and not self._inert_at and self._shows_text():
             self._line_gap = True
+        start = self._pos
         self._append_data(data)
+        if signs:
+            self._signs.append((start, self._pos))
 
     # -- headings / sections -------------------------------------------------------
 
@@ -4246,6 +4256,16 @@ def _trim_range(text: str, start: int, end: int) -> tuple[int, int]:
     while end > start and text[end - 1].isspace():
         end -= 1
     return start, end
+
+
+def _outside(ranges: list[tuple[int, int]], start: int, end: int) -> list[tuple[int, int]]:
+    """Split a range around those of these that lie in it. They are in order, and apart."""
+    parts = []
+    cut = bisect_right(ranges, start, key=lambda found: found[1])
+    while cut < len(ranges) and ranges[cut][0] < end:
+        parts.append((start, ranges[cut][0]))
+        start, cut = ranges[cut][1], cut + 1
+    return [(a, b) for a, b in (*parts, (start, end)) if a < b]
 
 
 def _split_long(text: str, start: int, end: int) -> list[tuple[int, int]]:
