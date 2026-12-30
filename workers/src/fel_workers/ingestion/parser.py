@@ -673,6 +673,8 @@ _PLAIN_PAPER = re.compile(
     rf"none|initial|#(?:[0-9a-f]{{3,4}}|[0-9a-f]{{6}}|[0-9a-f]{{8}})|{'|'.join(_NAMED_COLORS)}"
 )
 _UNREADABLE: _Rgb = (-1, -1, -1)  # Text of this color, or on it, may not be seen.
+# Browsers give these a background of their own, and black text.
+_OWN_PAPERS: dict[str, _Rgb] = {"button": (239, 239, 239), "dialog": _WHITE, "mark": (255, 255, 0)}
 _MAX_COLORS = 16  # No filer gives one element more; it bounds the work.
 # Browsers read bgcolor on these only.
 _BGCOLOR_TAGS = frozenset(
@@ -823,6 +825,7 @@ class _Style:
     hidden_by: str = ""  # What leaves it out: final or one of _MAY_SHOW.
     final_text: bool = False  # The same for the text in no other element inside it.
     left_out: bool = False
+    gone: bool = False  # It surely has no box, not even that of a column.
     contents: bool = False  # It has no box of its own.
     inline: bool = False  # It is a block that a style puts inside a line of text.
     box: bool = False  # It is no part of a line, or a box of its own in one.
@@ -1634,10 +1637,10 @@ def _style(
     places: dict[str, set[str]] = {}  # In a grid.
     tracks: dict[str, list[str]] = {}  # All that are set for one, by the rest of the name.
     # Filers place logos and charts this way, so an image does not count.
-    painted_over = (
-        tag in _MEDIA_TAGS
-        or (tag in _BGCOLOR_TAGS and bool(attrs.get("background")))
-        or (tag == "hr" and ("color" in attrs or "noshade" in attrs))
+    painted_over = tag in _MEDIA_TAGS
+    # Any background that its style surely sets replaces this one.
+    old_paint = (tag in _BGCOLOR_TAGS and bool(attrs.get("background"))) or (
+        tag == "hr" and ("color" in attrs or "noshade" in attrs)
     )
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
     strays: dict[str, float] = {}
@@ -1784,6 +1787,10 @@ def _style(
             clip = re.search(r"(?<![\w-])(?:text|border-area)(?![\w-])", value) is not None
             within = _BOXES.findall(value)[-1:] == ["content"]
             valid = name == "background" and "(" not in value and _is_usual_paper(value)
+            no_image = name == "background-image" and value in ("none", "initial")
+            clears = valid or (name == "background" and value == "transparent")
+            if clears or (no_image and tag != "hr"):  # The paint of a rule is a color.
+                old_paint = False
             if (within or valid) and (mark or not inside[0]):
                 inside = (bool(mark), within)
             if clip or (name == "background" and _PLAIN_PAPER.fullmatch(value)):
@@ -1930,12 +1937,15 @@ def _style(
         narrow, short = narrow or itself, short or itself
     style.cuts = clips
     papers |= {None} if inside[1] else set()
-    if tag == "mark" and not boxless:  # Browsers give it these colors.
+    painted_over |= old_paint
+    if tag in _OWN_PAPERS:
         inks = inks or {_BLACK}
-        papers |= {_rgb("yellow")[0]} if papers <= {None} else set()
-        painted = True
-    elif tag == "mark":
-        inks = inks or {_BLACK}
+        if not boxless:
+            papers |= {_OWN_PAPERS[tag]} if papers <= {None} else set()
+            painted = True
+    if tag == "dialog" and not (positions and positions <= {"static", "relative"}):
+        positions.add("absolute")  # As browsers place it.
+        wins.setdefault("position", (False, "absolute"))
     style.doubtful |= clipped[1]
     if places:
         lines = _lines(places)
@@ -2015,6 +2025,7 @@ def _style(
         seen = float(opacity[0]) / (100 if won["opacity"].endswith("%") else 1)
     if tag == "html" and display in _INSIDE_LINE:
         display = "block"  # A browser gives the root a box all the same.
+    style.gone = display == "none" or (by_attribute and not until)
     dropped = display in ("none", "table-column", "table-column-group")
     style.left_out = (
         dropped
@@ -2413,14 +2424,8 @@ class _FilingHTMLParser(HTMLParser):
             while len(self._table_stack) > len(self._open_at["table"]):
                 self.tables.append(self._table_stack.pop())
         table = max(unseen, self._innermost("table"))
-        if in_table and tag in ("col", "colgroup"):
-            style = _style(tag, attrs, self._variables, unitless=not self._doctype)
-            if self._floats_at and (style.paints or (style.papers or {None}) != {None}):
-                self._open[self._floats_at[-1]].covers = True
-            if style.folds:
-                # Which cells it hides is not worked out, so that the whole table is left out.
-                style = self._open[table].style
-                style.left_out, style.hidden_by = True, style.hidden_by or "style"
+        group = self._innermost("colgroup") if tag == "col" else -1
+        in_gone = group > table and self._open[group].style.gone
         drawn = self._in_drawing()  # There, these names mean nothing.
         for name in () if drawn else _ENDS_TABLE_PART.get(tag, ()):
             if self._innermost(name) > table:
@@ -2435,6 +2440,18 @@ class _FilingHTMLParser(HTMLParser):
             held = max(unseen, *map(self._innermost, ("caption", *_CELLS)))
             if held < holders[0] and max(holders) + 1 < len(self._open):
                 self._close_from(max(holders) + 1, implied=True)
+        if in_table and tag in ("col", "colgroup"):
+            style = _style(tag, attrs, self._variables, unitless=not self._doctype)
+            # A column paints if its table shows, whatever its own visibility or opacity.
+            paints = not (self._inert_at or style.gone or in_gone)
+            paints = paints and self._visibility() == "visible"
+            paints = paints and (style.paints or (style.papers or {None}) != {None})
+            if self._floats_at and paints:
+                self._open[self._floats_at[-1]].covers = True
+            if style.folds:
+                # Which cells it hides is not worked out, so that the whole table is left out.
+                style = self._open[table].style
+                style.left_out, style.hidden_by = True, style.hidden_by or "style"
         # A void tag never closes, and </body> does not close what is still open.
         if tag in _VOID_TAGS:
             # It may cover text.

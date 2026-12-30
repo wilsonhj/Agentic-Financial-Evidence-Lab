@@ -1526,6 +1526,15 @@ def test_white_text_shows_on_the_background_around_it() -> None:
     assert _texts(_parse(inside)) == ["Up"]
     navy = '<div style="color:white;background:navy">Up {} on</div>'
     assert _texts(_parse(navy.format('<span style="background:white">999</span>'))) == ["Up", "on"]
+    # Browsers give these a light background and black text, whatever is around them.
+    for tag in ("button", "dialog open"):
+        own = (
+            f'<div style="background:navy;color:white"><{tag} style="{{}}">Draft</{tag[:6]}></div>'
+        )
+        for css in ("color:white", "color:inherit", "color:white;background:none"):
+            assert _texts(_parse(own.format(css))) == []
+        for css in ("", "color:black", "color:white;background:navy"):
+            assert _texts(_parse(own.format(css))) == ["Draft"]
     clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
     assert _texts(_parse(clear.format(white))) == ["Results"]
     # A browser ignores a background that is not valid.
@@ -3390,12 +3399,53 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         '<table><col bgcolor="white"><tr><td></td></tr></table>',
         *('<hr color="white" size="99">', '<hr noshade size="99">'),
         '<hr color="white" style="height:99px">',
+        '<table background="a.png" style="background-color:transparent"><tr><td></td></tr></table>',
+        '<table background="a.png" style="background-image:12px"><tr><td></td></tr></table>',
+        '<table background="a.png" style="background:none;background:url(b.png)"></table>',
+        '<hr color="white" size="99" style="background-image:none">',
+        # These hide a cell, but not the paint of a column.
+        *(
+            f'<table><col bgcolor="white" style="{css}"><tr><td></td></tr></table>'
+            for css in ("visibility:hidden", "opacity:0", "display:table-column")
+        ),
+        '<table><colgroup style="visibility:hidden"><col bgcolor="white"></colgroup></table>',
     ],
 )
 def test_other_paint_in_a_box_over_other_text_gives_no_new_passage(paint: str) -> None:
     box = f'<div>Draft</div><div style="{{}}">{paint}</div><p>Up</p>'
     assert _texts(_parse(box.format("position:absolute;top:0"))) == ["Up"]
     assert "Draft" in _texts(_parse(box.format("margin:0")))
+
+
+@pytest.mark.parametrize(
+    "paint",
+    [
+        '<table style="display:none"><col bgcolor="white"><tr><td></td></tr></table>',
+        '<table hidden><col bgcolor="white"><tr><td></td></tr></table>',
+        '<table style="visibility:hidden"><col bgcolor="white"><tr><td></td></tr></table>',
+        '<table><col bgcolor="white" style="display:none"><tr><td></td></tr></table>',
+        '<table><col bgcolor="white" hidden><tr><td></td></tr></table>',
+        '<table><colgroup bgcolor="white" style="display:none"></colgroup></table>',
+        '<table><colgroup style="display:none"><col bgcolor="white"></colgroup></table>',
+        *(
+            f'<table background="a.png" style="{css}"><tr><td></td></tr></table>'
+            for css in ("background-image:none", "background:none", "background:transparent")
+        ),
+        '<hr color="white" size="99" style="background:none">',
+    ],
+)
+def test_paint_that_does_not_show_covers_nothing(paint: str) -> None:
+    box = f'<div>Results</div><div style="position:absolute;top:0">{paint}</div><p>Up</p>'
+    assert _texts(_parse(box)) == ["Results", "Up"]
+
+
+def test_an_open_dialog_may_cover_what_follows() -> None:
+    page = "<dialog open{}>Final</dialog><div>Draft</div><p>Up</p>"
+    for css in ("width:100%", "position:fixed", "position:inherit", "position:foo"):
+        assert _texts(_parse(page.format(f' style="{css}"'))) == ["Up"]
+    for css in ("position:static", "position:relative"):
+        assert _texts(_parse(page.format(f' style="{css}"'))) == ["Final", "Draft", "Up"]
+    assert _texts(_parse("<dialog>Final</dialog><div>Results</div>")) == ["Results"]
 
 
 def test_a_box_that_paints_nothing_covers_nothing() -> None:
