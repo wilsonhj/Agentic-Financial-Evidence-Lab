@@ -994,6 +994,7 @@ class _Style:
     cells_join: bool = field(default=False, compare=False)
     rows_high: float | None = None  # How high all rows of a grid are, or else the least.
     columns_wide: float = 0.0  # How wide its columns are together that tell.
+    table_part: str = ""  # What part of a table it is shown as, unless something moves it.
     stretches: bool = False  # It gets wider for a long word.
     rigid: bool = False  # Its cells do not.
     gaps: tuple[tuple[float, int], ...] = ((0.0, 0), (0.0, 0))
@@ -1245,6 +1246,8 @@ class _OpenElement:
     area: float = 0.0  # How much all text that wraps took up before it,
     word: float = 0.0  # and how wide the longest word was in the box around it.
     words: float = 0.0  # How wide the longest words of the boxes side by side in it are.
+    run: float | None = None  # Where the cells start that stand side by side in it so far,
+    run_area: float = 0.0  # and how much all text took up before them.
     spanning: float = 0.0  # What the text takes up of the cells in it that span more rows,
     last: float = -1  # and the last of these rows.
     rows: int = 0  # How many rows of this table have ended,
@@ -1723,6 +1726,11 @@ def _rows_of(attrs: Iterable[tuple[str, str | None]]) -> float:
     return rows or math.inf  # Or else it goes on to the end of its group.
 
 
+_TABLE_DISPLAYS = {
+    **{"tr": "table-row", "tbody": "table-row-group"},
+    **{"thead": "table-header-group", "tfoot": "table-footer-group"},
+    **dict.fromkeys(_CELLS, "table-cell"),
+}
 # Where a picture stands in its line, by its attribute.
 _STANDS = {
     **{"top": "top", "texttop": "text-top", "absbottom": "bottom"},
@@ -3139,6 +3147,8 @@ def _style(
     style.font = fonts.get(style.size or "", 1)
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
     display = won.get("display", "")
+    if tag == "textarea" and display == "contents":
+        display = "none"  # It never shows what it holds without its box.
     if tag in _TAKE_ROOM and display not in _NO_MEDIA_BOX and not hidden:
         # They are boxes in any case, whatever they hold.
         display = "inline-block" if _MEDIA_IN_LINE.fullmatch(display) else "block"
@@ -3157,6 +3167,8 @@ def _style(
     placed = place in ("absolute", "fixed") or side.startswith(("left", "right", "inline"))
     style.detached = place in ("absolute", "fixed")
     style.floated = placed and not style.detached
+    usual_part = display in ("", "revert", "revert-layer")
+    style.table_part = (_TABLE_DISPLAYS.get(tag, "") if usual_part else display) * (not placed)
     if style.floated:
         style.side = _SIDE_OF.get(side, "")
     clear = won.get("clear", "none")
@@ -4092,7 +4104,8 @@ class _FilingHTMLParser(HTMLParser):
             if style.bases and not style.grows and in_row:
                 starts = _start_widths(style, line_width, letter, usual, usual, 200)
                 usual = max(min(*starts, 1e6 if stays else line_width), 1)
-            if tag in _CELLS or (in_row and not stays):  # It shrinks to the room that there is.
+            cell = tag in _CELLS or style.table_part == "table-cell"
+            if cell or (in_row and not stays):  # It shrinks to the room that there is.
                 usual = min(usual, line_width or 200)
                 least = _SIZE.fullmatch(style.widths.get("min-", ""))
                 if least and least[2] in _ABSOLUTE_UNITS and not style.border_box:
@@ -4456,6 +4469,8 @@ class _FilingHTMLParser(HTMLParser):
         self, style: _Style, outside: _OpenElement | None
     ) -> tuple[float | None, float | None]:
         scales, (top, bottom) = self._scales(style, outside), style.margins
+        if style.table_part == "table-cell" and outside is not None and not outside.style.lays:
+            return 0, 0
         return (
             None if top is None else top * scales[style.margin_units[0]],
             None if bottom is None else bottom * scales[style.margin_units[1]],
@@ -4505,6 +4520,7 @@ class _FilingHTMLParser(HTMLParser):
         return (
             element.outer_line is not None
             or element.row_end is not None
+            or style.table_part.startswith("table-")
             or style.starts_line
             or style.own_lines
             or (element.tag in _BLOCKS and not style.inline)
@@ -4557,6 +4573,13 @@ class _FilingHTMLParser(HTMLParser):
                 element.row_end = max(self._down, outside.row_top + (element.row[1] or 0))
                 self._down, self._margin = outside.row_top, 0
         element.area = self._area
+        cell = outside is not None and self._is_cell(element, outside)
+        if outside is not None and outside.run is not None and boxed and not cell:
+            if not element.style.detached:
+                self._end_line()
+                if outside.style.table_part == "table-row":
+                    self._down, self._margin = outside.run, 0  # It is in a cell of its own.
+                outside.run = None
         if self._is_apart(element):
             element.word, self._word = self._word, 0
             self._end_line()
@@ -4564,8 +4587,17 @@ class _FilingHTMLParser(HTMLParser):
             alone = element.style.flow_root or element.outer_line or element.row_end is not None
             if alone or element.tag in ("table", *_CELLS):
                 element.floats, self._floats = self._floats, _Sides()
-            if outside is not None and outside.tag == "tr" and element.tag in _CELLS:
-                self._down, self._margin = outside.began, 0
+            if outside is not None and cell:
+                if outside.style.table_part == "table-row":
+                    outside.most = max(outside.most, self._down)
+                    outside.run, outside.run_area = outside.began, outside.area
+                elif outside.run is None:
+                    if outside.style.table_part not in ("table", "inline-table"):
+                        joined = element.style.cells_join  # It has a table of its own around it.
+                        self._down += 0 if joined else element.style.cells_apart
+                    outside.run = outside.most = self._down
+                    outside.run_area, outside.words = element.area, 0
+                self._down, self._margin = outside.run, 0
             above, _, borders = self._edges_of(element.style, outside)
             top = self._margins_of(element.style, outside)[0]
             if top is None:
@@ -4578,7 +4610,13 @@ class _FilingHTMLParser(HTMLParser):
                 self._margin = 0  # What it holds is apart from what is around it.
             if above + borders:
                 self._down, self._margin = self._down + above + borders / 2, 0
+            if style.table_part in ("table", "inline-table") and element.tag != "table":
+                self._down += 0 if style.cells_join else style.cells_apart
         element.began = element.most = element.row_top = self._down
+
+    def _is_cell(self, element: _OpenElement, outside: _OpenElement) -> bool:
+        """Whether it stands beside the other cells of a row."""
+        return element.style.table_part == "table-cell" and not outside.style.lays
 
     def _leave_box(self, element: _OpenElement) -> None:
         """Tell how far down it goes on after an element that ends."""
@@ -4613,12 +4651,18 @@ class _FilingHTMLParser(HTMLParser):
             # No cell goes on below the group that it is in.
             if table.spans:
                 self._down, table.spans = max(self._down, *table.spans.values()), None
+        elif style.table_part in ("table", "inline-table") and element.run is None:
+            # What is no cell of it stands in one all the same.
+            self._down += 0 if style.cells_join else style.cells_apart
         high = self._down - element.began
         lines = self._down
         if outside is not None and not element.outer_line:
             wide = element.line_width if "" in style.widths else used
             outside.widest = max(outside.widest, wide + self._beyond(style, outside))
-        if element.definite is not None and style.highs:
+        cell = outside is not None and self._is_cell(element, outside)
+        if element.definite is not None and style.highs and cell:
+            high = max(high, element.definite if style.fixed else 0)  # It grows.
+        elif element.definite is not None and style.highs:
             high = element.definite if style.fixed else min(high, element.definite)
             self._margin = 0
             self._area = element.area  # Its text does not make it higher.
@@ -4690,17 +4734,20 @@ class _FilingHTMLParser(HTMLParser):
                 self._add_to_line(outside, high, style, end)
                 self._line_used += width + (gap if self._line_used else 0)
                 self._margin = 0
-        cell = outside is not None and outside.tag == "tr" and element.tag in _CELLS
         self._word = max(self._word, element.word)
         if outside is not None and (cell or outside.style.axis.startswith("row")):
-            fixed = outside.style.inline_box and "" in style.widths
+            fixed = outside.style.inline_box and "" in style.widths and not cell
             outside.words += max(word, element.line_width) if fixed else word
             self._word = element.word
             # It takes no room from the others.
             stays = not cell and (style.stays or element.line_width > outside.line_width)
         else:
             stays = False
-        spans = _rows_of(element.attrs) if cell else 1
+        spans = _rows_of(element.attrs) if cell and element.tag in _CELLS else 1
+        if outside is not None and spans > 1:
+            groups = [held for held in self._open[at + 1 :] if held.tag in _ROW_GROUPS]
+            if outside.style.table_part != "table-row" or any(it.style.lays for it in groups):
+                spans = 1  # The cell is in a row of its own.
         if style.detached or stays:
             self._area = element.area
         if outside is not None and cell:
@@ -4712,12 +4759,21 @@ class _FilingHTMLParser(HTMLParser):
                 table.spans[last] = max(table.spans.get(last, 0), self._down)
                 self._down = outside.most
             outside.most = self._down = max(outside.most, self._down)
+            real = outside.tag == "tr" and outside.style.table_part == "table-row"
+            if not real and outside.run is not None:
+                # It is a row that no element stands for, or that none but its style tells.
+                shared = self._area - outside.run_area
+                room = max(outside.line_width or 200, outside.words)
+                outside.most = max(outside.most, outside.run + shared / room)
+                self._down = outside.most + (0 if style.cells_join else style.cells_apart)
 
     def _fill_line(self, data: str, around: _OpenElement) -> None:
         """Tell how far down it goes on after some text."""
         text = bool(data.strip(" \t\r\n\f"))
         if text and around.style.grid:
             around.items = None  # It takes up a place of its own.
+        if text:
+            around.run = None
         if around.limited_at < 0 or around.unboxed or around.tag in _MUTE_TAGS:
             return
         kept = around.white_space not in ("normal", "nowrap", "initial")

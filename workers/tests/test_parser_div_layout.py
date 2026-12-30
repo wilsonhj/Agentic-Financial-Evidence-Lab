@@ -477,6 +477,75 @@ def test_row_height_is_the_largest_cell_not_the_sum() -> None:
     assert "Later." not in _texts(_parse(page.format(row.replace("Cash", "A<br>B<br>C") * 20)))
 
 
+def test_boxes_shown_as_cells_stand_side_by_side() -> None:
+    page = (
+        '<div style="width:400px;height:{}px;overflow:hidden">{}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+
+    def cell(text: str, more: str = "") -> str:
+        return f'<div style="display:table-cell;{more}">{text}</div>'
+
+    def table(*rows: str, more: str = "") -> str:
+        return f'<div style="display:table;{more}">' + "".join(rows) + "</div>"
+
+    def row(text: str) -> str:
+        return f'<div style="display:table-row">{text}</div>'
+
+    for body, height, shows in (
+        (table(cell("A") * 3), 60, True),
+        (cell("A") * 3, 60, True),
+        (table(row(cell("A") * 3)), 60, True),
+        (table(row(cell("A") * 3) * 2), 80, True),
+        (table(row(cell("A") * 3) * 2), 40, False),
+        # A row is as high as its highest cell.
+        (table(cell("A"), cell("A<br>B<br>C"), cell("A")), 60, False),
+        (table(cell("A"), cell("A<br>B<br>C"), cell("A")), 100, True),
+        (table(cell(_LONG) * 4), 130, False),
+        (table(cell("A<br>B<br>C", "height:5px") * 3), 60, False),
+        (table(cell(_LONG, "width:800px") * 3), 60, False),
+        (table(cell("A") * 3, more="border-spacing:20px"), 60, False),
+        (table(cell("A") * 3, more="border-spacing:20px"), 100, True),
+        (table("<div>A</div>", more="border-spacing:20px"), 60, False),
+        # Another box between them ends the row.
+        (cell("A") + "<div>B</div>" + cell("A") + "<div>B</div>", 80, False),
+        (cell("A") + "<span>B</span>" + cell("A") + "B", 80, False),
+        # These are no cells.
+        (cell("A", "display:block") * 3, 60, False),
+        (f'<div style="display:grid">{cell("A") * 3}</div>', 60, False),
+    ):
+        assert ("Costs 1" in _texts(_parse(page.format(height, body)))) is shows, (height, body)
+
+
+def test_only_a_cell_in_a_row_spans_rows() -> None:
+    page = (
+        '<div style="width:400px;height:120px;overflow:hidden"><table><tbody{}><tr{}>'
+        "<td rowspan=3{}>A<br>B<br>C<br>D</td><td>x</td><tr><td>y</td><tr><td>z</td></table>"
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert "Costs 1" in _texts(_parse(page.format("", "", "")))
+    for style in ("display:table-cell", "position:relative"):
+        assert "Costs 1" in _texts(_parse(page.format("", "", f' style="{style}"')))
+    changed = [f"display:{way}" for way in ("block", "inline-block", "flex", "contents", "inherit")]
+    for style in (*changed, "float:left"):
+        assert "Costs 1" not in _texts(_parse(page.format("", "", f' style="{style}"'))), style
+    for way in ("block", "flex", "grid"):
+        style = f' style="display:{way}"'
+        assert "Costs 1" not in _texts(_parse(page.format("", style, ""))), style
+    assert "Costs 1" not in _texts(_parse(page.format(' style="display:grid"', "", "")))
+
+
+def test_a_text_field_without_a_box_does_not_show() -> None:
+    field = '<div>Up</div><textarea style="display:{}">Draft revenue 125%</textarea>'
+    for display, texts in (
+        ("contents", ["Up"]),
+        ("block;display:contents", ["Up"]),
+        ("contents;display:block", ["Up", "Draft revenue 125%"]),
+        ("block", ["Up", "Draft revenue 125%"]),
+    ):
+        assert _texts(_parse(field.format(display))) == texts, display
+
+
 def test_a_cell_that_spans_rows_ends_with_the_last_of_them() -> None:
     page = (
         '<div style="height:{}px;overflow:hidden"><table>{}</table>'
