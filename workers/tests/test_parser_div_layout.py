@@ -758,7 +758,7 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("transform:translate(0,0) scale(1.000)", False),
         ("position:relative;left:-1pt;margin-top:-1em", False),
         ("-webkit-text-fill-color:currentcolor", False),
-        ("font:normal 10pt / 0 Arial", False),
+        ("font:normal 10pt / 0 Arial", True),
         ("background-image:url(data:image/png;base64,AA==)", False),
         ("zoom:min(1, calc((100vw - 32px) / 612pt))", False),
         ("font-size:calc(1em + 2pt);color:rgba(0, 0, 0, 1)", False),
@@ -768,7 +768,19 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:ffffff", True),
         ("color:white;background-color:000080", True),
         ("text-indent:-252pt;margin-left:252pt", False),
-        ("height:0;line-height:0", False),
+        ("margin-left:1in;text-indent:-1in", False),
+        ("padding-left:3cm;text-indent:-3cm", False),
+        ("text-indent:-1in", True),
+        ("margin-left:.5in;text-indent:-1in", True),
+        ("margin-left:9in;text-indent:-9in", True),
+        *(
+            (f"font-size:10pt;-webkit-text-stroke{css}", False)
+            for css in ("-width:0px", ":0", ":0 white", ":#fff 0.0pt", "-color:white", ":initial")
+        ),
+        *(
+            (f"font-size:10pt;-webkit-text-stroke{css}", True)
+            for css in ("-width:thin", ":1px white", ":white medium", "-width:var(--x)", ":.5px")
+        ),
         ("position:relative;top:-9pt;overflow:hidden", False),
         ("opacity:0", True),
         ("opacity:.0%", True),
@@ -818,7 +830,6 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("color:#fefefe", True),
         ("height:1px;overflow:hidden", True),
         ("max-height:1px;overflow:hidden", True),
-        ("height:1px", False),
         ("height:12pt;overflow:hidden", False),
         ("color:#767676", False),
         ("background:black", True),
@@ -1132,6 +1143,60 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
 def test_a_style_hides_when_it_does_or_may_hide(style: str, hidden: bool) -> None:
     html = f'<div style="{style}">Text.</div><p>Seen.</p>'
     assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
+
+
+def test_text_that_may_lie_over_other_text_is_not_cited() -> None:
+    for low in (
+        *("height:0", "height:5px", "max-height:0", "height:20px;height:0", "height:calc(0px)"),
+        *("block-size:0", "height:0;height:bogus", "height:0!important;height:20px"),
+        *("line-height:0", "line-height:20%", "line-height:3px", "font:10pt/0 Arial"),
+    ):
+        box = f'<div>Up</div><div style="{low}">Draft figure.</div>'
+        assert _texts(_parse(f"{box}<div>Final figure.</div>")) == ["Up"], low
+        assert _texts(_parse(f"<div>{box}</div><div><b>Final</b></div>")) == ["Up"], low
+        # Nothing lies over it here.
+        assert _texts(_parse(f"{box}<div>&nbsp;</div>")) == ["Up", "Draft figure."], low
+    for high in (
+        *("height:12pt", "height:0;height:20px", "height:0;min-height:20px", "min-height:0"),
+        *("height:0;height:auto", "line-height:0;line-height:1", "line-height:0;font:10pt Arial"),
+        *("height:50%", "line-height:100%", "height:0;height:auto!important;height:0"),
+    ):
+        box = f'<div style="{high}">Figure.</div><div>Next.</div>'
+        assert _texts(_parse(box)) == ["Figure.", "Next."], high
+    lines = '<div style="line-height:0">Revenue was 10{}Costs were 20</div>'
+    assert _texts(_parse(lines.format("<br>"))) == []
+    assert _texts(_parse('<div style="line-height:0">' + "Revenue rose. " * 9 + "</div>")) == []
+    # The lines of a block count, and not those that a part of one asks for.
+    own = '<div style="line-height:0"><div style="line-height:1">One</div><div>Two</div></div>'
+    assert _texts(_parse(own)) == ["One", "Two"]
+    mark = '<div>Net income<sup style="line-height:0">1</sup> rose.</div><div>Next.</div>'
+    assert _texts(_parse(mark)) == ["Net income 1 rose.", "Next."]
+    empty = '<div style="height:0">&nbsp;</div><div style="line-height:0"><br></div><div>Up</div>'
+    empty = f'<div style="height:1pt">\u200b</div>{empty}'
+    assert _texts(_parse(empty)) == ["Up"]
+    for hiding in ("display:none", "font-size:0", "visibility:hidden"):
+        hidden = f'<div style="height:0;{hiding}">Draft</div><div>Up</div>'
+        assert _texts(_parse(hidden)) == ["Up"]
+    row = '<table><tr style="height:0"><td><div>One</div></td></tr></table><div>Up</div>'
+    assert _texts(_parse(row))[-1] == "Up"
+
+
+def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
+    for font in (
+        *("font-family:Wingdings", "font-family:'Wingdings 2',serif", "font:10pt Symbol"),
+        *("font:bold 10pt/1.2 'Symbol'", "font-family:Webdings!important"),
+    ):
+        assert _texts(_parse(f'<div style="{font}">Draft figure.</div><div>Up</div>')) == ["Up"]
+        assert _texts(_parse(f'<div><span style="{font}">\xd8</span></div><div>Up</div>')) == ["Up"]
+        box = f'<div><span style="{font}">\xfe</span> Yes</div>'
+        assert _texts(_parse(box)) == ["\xfe Yes"]
+        inside = f'<div style="{font}"><span style="font-family:Arial">Results</span></div>'
+        assert _texts(_parse(inside)) == ["Results"]
+    assert _texts(_parse('<div><font face="Wingdings">\xd8</font></div>')) == []
+    for font in ("font-family:'Segoe UI Symbol'", "font:10pt Segoe UI Symbol", "font:9pt Arial"):
+        assert _texts(_parse(f'<div style="{font}">Results</div>')) == ["Results"], font
+    fallback = '<div style="font-family:Arial,Symbol">Results</div>'
+    assert _texts(_parse(fallback)) == ["Results"]
 
 
 def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
@@ -1531,10 +1596,17 @@ def test_white_text_shows_on_the_background_around_it() -> None:
         own = (
             f'<div style="background:navy;color:white"><{tag} style="{{}}">Draft</{tag[:6]}></div>'
         )
-        for css in ("color:white", "color:inherit", "color:white;background:none"):
-            assert _texts(_parse(own.format(css))) == []
-        for css in ("", "color:black", "color:white;background:navy"):
-            assert _texts(_parse(own.format(css))) == ["Draft"]
+        for css in (
+            *("", ";background:foo", ";background:none;background-color:revert"),
+            *(";background-image:none", ";background:none;all:revert"),
+        ):
+            assert _texts(_parse(own.format(f"position:static;color:white{css}"))) == [], css
+        for css in (
+            *("", "color:black", "color:white;background:navy", "color:white;background:none"),
+            *("color:white;background:transparent", "color:white;background-color:transparent"),
+            "color:white;background:none!important;background-color:revert",
+        ):
+            assert _texts(_parse(own.format(css))) == ["Draft"], css
     clear = '<div style="background:navy"><div style="background:none repeat">{}</div></div>'
     assert _texts(_parse(clear.format(white))) == ["Results"]
     # A browser ignores a background that is not valid.
@@ -3013,14 +3085,20 @@ def test_a_font_that_a_browser_may_ignore_hides_nothing() -> None:
         *("0/1bogus Arial", "0/var(--missing) Arial", "0/-1 Arial", "0/12foo Arial"),
         *("0/inherit Arial", "0/1/2 Arial", "0 Arial,", "0 Arial 9", "0/1 inherit"),
         *("0 Arial,,serif", "0 'Arial' serif", "0 Arial, initial"),
+        *("0/calc(foo) Arial", "0/calc(1 + 1px) Arial", "0/-0.1 Arial", "0/-01 Arial"),
     ):
         assert _texts(_parse(page.format(font))) == ["Revenue increased."], font
+        # A browser that ignores it keeps the size that was set before, unless a variable counts.
+        before = _texts(_parse(f'<p style="font-size:0;font:{font}">Revenue increased.</p>'))
+        assert before == ([] if "(" not in font else ["Revenue increased."]), font
         # But it may count.
         assert _texts(_parse(f'<div style="font:{font}">Draft</div>')) == [], font
     for font in (
         *("0 Arial", "0/1 Arial", "0/normal Arial", "0/120% Arial", "0 / 1.2em Arial"),
         *("0/12pt 'Times New Roman', Times, serif", "bold 0/0 -apple-system,Arial"),
         *("0 Times New Roman", "0 Arial , sans-serif", "italic 0 ＭＳ明朝"),
+        *("0/-0 Arial", "0/-0.0px Arial", "0/calc(1) Arial", "0/calc(1.2em + 2px) Arial"),
+        *("0/min(1em,2px) Arial", "0 inherit Foo", "0 Arial, Foo default"),
     ):
         assert _texts(_parse(page.format(font))) == [], font
         shown = f'<div style="font:{font.replace("0", "9pt", 1)}">Revenue increased.</div>'
@@ -3031,9 +3109,19 @@ def test_a_style_may_show_what_browsers_hide_with_a_style() -> None:
     page = '<p>Revenue <{0} style="display:{1}">increased</{0}> this year.</p>'
     for tag in ("title", "style", "script", "noframes", "rp"):
         for shown in ("inline", "block", "contents", "initial", "unset", "var(--x)"):
+            if tag == "style" and shown == "var(--x)":
+                continue  # A sheet may set it.
             assert _texts(_parse(page.format(tag, shown))) == ["Revenue increased this year."]
         for hidden in ("none", "revert", "revert-layer", "foo"):
             assert _texts(_parse(page.format(tag, hidden))) == ["Revenue", "this year."]
+    for tag in ("title", "script"):  # A variable may hide it all the same.
+        inside = page.format(tag, "var(--x)")
+        assert _texts(_parse(f'<div style="--x:none">{inside}</div>')) == ["Revenue", "this year."]
+        unset = page.format(tag, "var(--x,none)")
+        assert _texts(_parse(unset)) == ["Revenue", "this year."]
+        # Nothing sets it here, so that the value in its place counts.
+        unset = page.format(tag, "var(--x, inline)")
+        assert _texts(_parse(unset)) == ["Revenue increased this year."]
     for tag in ("template", "iframe", "noembed", "noscript", "canvas"):
         assert _texts(_parse(page.format(tag, "inline"))) == ["Revenue", "this year."]
 
@@ -3489,9 +3577,15 @@ def test_paint_that_does_not_show_covers_nothing(paint: str) -> None:
 
 def test_an_open_dialog_may_cover_what_follows() -> None:
     page = "<dialog open{}>Final</dialog><div>Draft</div><p>Up</p>"
-    for css in ("width:100%", "position:fixed", "position:inherit", "position:foo"):
+    for css in (
+        *("width:100%", "position:fixed", "position:inherit", "position:foo", "position:revert"),
+        *("position:static;position:absolute", "position:absolute!important;position:static"),
+    ):
         assert _texts(_parse(page.format(f' style="{css}"'))) == ["Up"]
-    for css in ("position:static", "position:relative"):
+    for css in (
+        *("position:static", "position:relative", "position:initial", "position:unset"),
+        *("position:absolute;position:static!important", "position:absolute;position:static"),
+    ):
         assert _texts(_parse(page.format(f' style="{css}"'))) == ["Final", "Draft", "Up"]
     assert _texts(_parse("<dialog>Final</dialog><div>Results</div>")) == ["Results"]
 
