@@ -681,6 +681,76 @@ def test_measured_items_inside_a_clip(height: int, items: str, visible: bool) ->
     assert texts[-1] == "Up"
 
 
+@pytest.mark.parametrize(
+    ("attrs", "visible"),
+    [
+        ("", False),
+        ('style="display:block"', False),
+        ('style="display:none"', True),
+        ('style="position:absolute"', True),
+        ("hidden", True),
+    ],
+)
+def test_image_between_margins_keeps_them_apart_only_in_flow(attrs: str, visible: bool) -> None:
+    page = (
+        '<div style="width:400px;height:120px;overflow:hidden">'
+        '<div style="margin-bottom:40px">A</div>'
+        f'<img src="x" width="20" height="20" {attrs}>'
+        '<div style="margin-top:40px">Costs<span style="vertical-align:14px">1</span></div>'
+        "</div><div>Up</div>"
+    )
+    assert ("Costs 1" in _texts(_parse(page))) is visible
+
+
+@pytest.mark.parametrize(
+    ("item", "count", "gap", "visible"),
+    [
+        ('<img src="x" width="100" height="50">', 3, 0, False),
+        ('<img src="x" width="100" height="50" style="color:blue">', 3, 0, False),
+        ('<img src="x" width="100" height="30">', 2, 15, True),
+        ('<img src="x" width="100" height="30">', 2, 45, False),
+        ('<img src="x" width="100" height="30" style="display:block">', 2, 15, True),
+        ("<span>A</span>", 6, 0, False),
+        ('<span style="height:50px">A</span>', 3, 0, False),
+    ],
+)
+def test_flex_image_items_and_spans_take_one_place_each(
+    item: str, count: int, gap: int, visible: bool
+) -> None:
+    page = (
+        '<div style="width:400px;height:120px;overflow:hidden">'
+        f'<div style="display:flex;flex-direction:{{}};row-gap:{gap}px">{item * count}</div>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert ("Costs 1" in _texts(_parse(page.format("column")))) is visible
+    assert "Costs 1" in _texts(_parse(page.format("row")))
+
+
+@pytest.mark.parametrize(
+    ("width", "css", "visible"),
+    [
+        (300, "max-width:100px", True),
+        (300, "max-width:25%", True),
+        (100, "min-width:300px", False),
+        (100, "min-width:75%", False),
+        (100, "max-width:100px;min-width:300px", False),
+        (100, "width:300px;max-width:100px", True),
+        (300, "max-width:calc(300px)", False),
+        (300, "max-width:30rem", False),
+        (100, "min-width:unset", True),
+        (100, "min-width:revert", True),
+        (100, "min-width:revert-layer", True),
+    ],
+)
+def test_image_width_limits_change_wrapping(width: int, css: str, visible: bool) -> None:
+    item = f'<img src="x" width="{width}" height="50" style="{css}">'
+    page = (
+        f'<div style="width:400px;height:120px;overflow:hidden">{item * 3}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert ("Costs 1" in _texts(_parse(page))) is visible
+
+
 def test_visible_lines_before_a_raised_figure_can_exhaust_the_clip() -> None:
     page = (
         '<div style="height:50px;overflow:hidden">Revenue grew.{}Costs were '
