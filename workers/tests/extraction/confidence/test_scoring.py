@@ -15,6 +15,7 @@ from workers.tests.extraction.test_confidence_and_priority import (  # type: ign
 
 from fel_workers.extraction.confidence.artifacts import (
     ConfidenceArtifactError,
+    artifact_content_hash,
     parse_confidence_pinset,
 )
 from fel_workers.extraction.confidence.features import LOGICAL_FIELDS
@@ -90,6 +91,18 @@ def test_insufficient_calibration_scores_zero_and_high_priority() -> None:
     assert confidence["reason"] == "insufficient_data"
 
 
+@pytest.mark.parametrize("sample_count", [1, 99])
+def test_field_fit_cannot_claim_more_samples_than_the_family(sample_count: int) -> None:
+    bad = pinset("kpi")
+    family = bad["artifacts"]["kpi"]
+    family["sample_count"] = sample_count
+    family["artifact_hash"] = artifact_content_hash(family)
+    draft = _validate([_kpi()], bad).proposals[0]
+    assert draft.record_confidence == Decimal("0.000")
+    assert draft.review_priority == "high"
+    assert draft.validation_summary["confidence"]["status"] == "malformed_calibration"
+
+
 def test_artifact_hash_mismatch_is_malformed_not_trusted() -> None:
     bad = pinset("kpi")
     bad["artifacts"]["kpi"]["artifact_hash"] = "sha256:" + "0" * 64
@@ -111,6 +124,16 @@ def test_citation_integrity_failure_forces_record_zero() -> None:
     assert draft.field_confidences["evidence_support"] == "0.200"
     assert draft.validation_summary["confidence"]["status"] == "scored_zero_citation_integrity"
     assert draft.review_priority == "high"  # citation validator also blocks it
+
+
+@pytest.mark.parametrize("evidence", [[], [{}]])
+def test_no_usable_citation_forces_record_zero(evidence: list[Any]) -> None:
+    payload = _kpi()
+    payload["evidence"] = evidence
+    draft = _validate([payload], pinset("kpi")).proposals[0]
+    assert draft.record_confidence == Decimal("0.000")
+    assert draft.review_priority == "high"
+    assert draft.validation_summary["confidence"]["status"] == "scored_zero_citation_integrity"
 
 
 def test_partial_citation_is_not_integrity_zero_but_scores_lower_evidence_support() -> None:

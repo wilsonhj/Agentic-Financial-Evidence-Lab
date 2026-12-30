@@ -222,7 +222,7 @@ def _fail_closed(
 
 
 def _citation_integrity_failed(draft: ProposalDraft) -> bool:
-    if any(row.get("citation_status") == "invalid" for row in draft.evidence):
+    if not draft.evidence or any(row.get("citation_status") == "invalid" for row in draft.evidence):
         return True
     blockers = [str(item) for item in draft.validation_summary.get("blockers") or []]
     return any(

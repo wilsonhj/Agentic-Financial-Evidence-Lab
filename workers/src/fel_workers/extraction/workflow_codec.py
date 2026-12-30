@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from fel_ontology.models import OntologyDocument
 from fel_workers.extraction.confidence.scoring import UNSCORED
 from fel_workers.extraction.errors import CutoffViolation, IntegrityError
 from fel_workers.extraction.hashing import sha256_hex
@@ -31,7 +32,13 @@ def _assert_restored_cutoff(span_id: str, published_at: datetime | None, as_of: 
         )
 
 
-def _restore_output(state: WorkflowState, step_name: str, output: Any) -> None:
+def _restore_output(
+    state: WorkflowState,
+    step_name: str,
+    output: Any,
+    *,
+    ontology: OntologyDocument | None = None,
+) -> None:
     if output is None:
         return
     if step_name == "assemble_evidence" and isinstance(output, list):
@@ -93,27 +100,22 @@ def _restore_output(state: WorkflowState, step_name: str, output: Any) -> None:
             state.raw_proposals.extend(proposals)
     elif step_name == "normalize" and isinstance(output, dict):
         state.normalized = list(output.get("normalized") or [])
-    elif step_name == "validate" and isinstance(output, dict):
-        state.normalized = list(output.get("normalized") or state.normalized)
+    elif step_name in ("validate", "detect_conflicts") and isinstance(output, dict):
+        if step_name == "validate":
+            state.normalized = list(output.get("normalized") or state.normalized)
+        elif state.validated or not state.normalized:
+            return
         # Rebuild drafts so resume after validate does not lose proposals.
         rebuilt = validate_proposals(
             run_id=state.request.run_id,
             payloads=state.normalized,
             evidence_by_span=dict(evidence_map(state.evidence)),
+            ontology=ontology,
             confidence_pinset=state.request.input_manifest.get("confidence_calibration", UNSCORED),
             as_of=state.request.as_of,
         )
         state.validated = rebuilt.proposals
         state.conflicts = rebuilt.conflicts
-    elif step_name == "detect_conflicts" and isinstance(output, dict):
-        if not state.validated and state.normalized:
-            rebuilt = validate_proposals(
-                run_id=state.request.run_id,
-                payloads=state.normalized,
-                evidence_by_span=dict(evidence_map(state.evidence)),
-            )
-            state.validated = rebuilt.proposals
-            state.conflicts = rebuilt.conflicts
 
 
 def evidence_map(blocks: list[EvidenceBlock]) -> Mapping[str, dict[str, Any]]:

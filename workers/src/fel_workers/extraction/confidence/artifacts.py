@@ -134,6 +134,9 @@ def _parse_family_artifact(family: str, value: Any) -> FamilyCalibratorArtifact:
             predict(typed, "0")
         except CalibrationError as exc:
             raise ConfidenceArtifactError(f"isotonic_{exc.code}") from exc
+        # A field can have fewer labeled proposals than the family, never more.
+        if typed["n"] > sample_count:
+            raise ConfidenceArtifactError("inconsistent_sample_count")
         breakpoints[field] = typed
     return FamilyCalibratorArtifact(
         output_family=family,

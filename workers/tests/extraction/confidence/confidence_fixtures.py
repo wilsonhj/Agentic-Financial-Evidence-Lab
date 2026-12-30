@@ -32,7 +32,7 @@ def family_artifact(
         "dataset_hash": sha256_hex(f"dataset-{family}"),
         "algorithm": "isotonic-v1",
         "breakpoints": {field: fitted for field in LOGICAL_FIELDS},
-        "sample_count": 100,
+        "sample_count": fitted["n"],
         "metrics": {"evaluation": {"status": "synthetic-fixture"}},
     }
     artifact["artifact_hash"] = artifact_content_hash(artifact)

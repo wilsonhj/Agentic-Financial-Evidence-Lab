@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from workers.tests.extraction.test_confidence_and_priority import (  # type: ign
 )
 
 from app.extraction import models
+from fel_ontology import load_saas_metrics
 from fel_providers.mocks import MockStructuredLLMProvider
 from fel_workers.extraction.checkpoint import MemoryCheckpointStore
 from fel_workers.extraction.events import MemoryEventStore
@@ -119,13 +121,44 @@ def test_worker_replay_is_deterministic_for_confidence_and_stays_in_review() -> 
     assert first.status == second.status == "waiting_review"
 
 
-def test_crash_resume_after_validate_rebuilds_identical_confidences() -> None:
+def test_validate_checkpoint_distinguishes_absent_and_explicit_null_calibration() -> None:
+    payload = sample_payload(modes=["kpi"])
+    unscored = handle_extraction_run(None, MockStructuredLLMProvider(), copy.deepcopy(payload))
+    payload["input_manifest"]["confidence_calibration"] = None
+    invalid = handle_extraction_run(None, MockStructuredLLMProvider(), payload)
+    assert unscored.validated[0].record_confidence is None
+    assert invalid.validated[0].record_confidence == Decimal("0.000")
+    assert unscored.stages["validate"].input_hash != invalid.stages["validate"].input_hash
+
+
+def test_validate_checkpoint_binds_effective_ontology_not_only_its_declared_version() -> None:
+    payload = sample_payload(modes=["kpi"])
+    payload["input_manifest"]["confidence_calibration"] = pinset("kpi")
+    request = request_from_payload(payload)
+    ontology = load_saas_metrics()
+    hashes = []
+    for current in (ontology, replace(ontology, metrics=()), copy.deepcopy(ontology)):
+        state = run_extraction_workflow(
+            WorkflowState(request=request, evidence=_evidence_from_payload(payload)),
+            WorkflowDeps(structured_llm=MockStructuredLLMProvider(), ontology=current),
+        )
+        hashes.append(state.stages["validate"].input_hash)
+    assert hashes[0] != hashes[1]
+    assert hashes[0] == hashes[2]
+
+
+@pytest.mark.parametrize("custom_ontology", [False, True])
+def test_crash_resume_after_validate_rebuilds_identical_confidences(custom_ontology: bool) -> None:
     payload = sample_payload(modes=["kpi"])
     payload["input_manifest"]["confidence_calibration"] = pinset("kpi")
     request = request_from_payload(payload)
     evidence = _evidence_from_payload(payload)
 
-    clean = handle_extraction_run(None, MockStructuredLLMProvider(), copy.deepcopy(payload))
+    ontology = replace(load_saas_metrics(), metrics=()) if custom_ontology else None
+    clean = run_extraction_workflow(
+        WorkflowState(request=request, evidence=list(evidence)),
+        WorkflowDeps(structured_llm=MockStructuredLLMProvider(), ontology=ontology),
+    )
 
     checkpoints = MemoryCheckpointStore()
     crashing = _CrashAfterValidate(checkpoints)
@@ -133,6 +166,7 @@ def test_crash_resume_after_validate_rebuilds_identical_confidences() -> None:
     persist = MemoryPersistStore()
     deps = WorkflowDeps(
         structured_llm=MockStructuredLLMProvider(),
+        ontology=ontology,
         checkpoint=crashing,  # type: ignore[arg-type]
         events=events,
         persist=persist,
@@ -146,6 +180,7 @@ def test_crash_resume_after_validate_rebuilds_identical_confidences() -> None:
         WorkflowState(request=request, evidence=list(evidence)),
         WorkflowDeps(
             structured_llm=MockStructuredLLMProvider(),
+            ontology=ontology,
             checkpoint=crashing,  # type: ignore[arg-type]
             events=events,
             persist=persist,
@@ -154,7 +189,9 @@ def test_crash_resume_after_validate_rebuilds_identical_confidences() -> None:
     )
     assert len(clean.validated) == len(resumed.validated) == 1
     before, after = clean.validated[0], resumed.validated[0]
+    assert before.record_confidence == Decimal("0.200" if custom_ontology else "0.800")
     assert before.record_confidence == after.record_confidence
+    assert before.validation_summary["blockers"] == after.validation_summary["blockers"]
     assert before.field_confidences == after.field_confidences
     assert before.validation_summary["confidence"] == after.validation_summary["confidence"]
     assert after.state == "needs_review"

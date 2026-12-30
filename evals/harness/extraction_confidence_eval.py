@@ -13,7 +13,7 @@ import argparse
 import json
 import os
 import tempfile
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,10 @@ from fel_providers.interfaces import StructuredLLMProvider
 from fel_providers.mocks import MockSecClient
 from fel_providers.openai_structured import OpenAIStructuredProvider
 from fel_workers.consumer import run_worker
+from fel_workers.extraction.confidence.artifacts import (
+    ConfidenceArtifactError,
+    parse_confidence_pinset,
+)
 from fel_workers.extraction.confidence.features import CHECK_CATALOG, SCORE_DEFINITION_VERSION
 from fel_workers.extraction.hashing import hash_json, sha256_hex
 from fel_workers.extraction.isotonic import fit
@@ -108,6 +112,17 @@ def _require(condition: bool, message: str) -> None:
         raise CaseValidationError(message)
 
 
+def _utc_timestamp(value: str, field: str) -> datetime:
+    # jsonschema's optional date-time checker is not in the locked runtime.
+    try:
+        timestamp = datetime.fromisoformat(value.upper())
+        if timestamp.utcoffset() is not None and value[10:11].upper() == "T":
+            return timestamp.astimezone(UTC)
+    except (ValueError, OverflowError):
+        pass
+    raise CaseValidationError(f"{field} must be a timestamp with an explicit time zone")
+
+
 def validate_case_manifest(case: dict[str, Any]) -> dict[str, Any]:
     validator = Draft202012Validator(schema(), format_checker=FormatChecker())
     errors = sorted(validator.iter_errors(case), key=lambda error: list(error.path))
@@ -143,11 +158,18 @@ def validate_case_manifest(case: dict[str, Any]) -> dict[str, Any]:
     )
     cost = Decimal(case["budget"]["max_cost_usd"])
     _require(Decimal("0") < cost <= Decimal("2"), "budget.max_cost_usd is outside 0..2")
-    _validate_split_order(case["split"])
+    as_of = _utc_timestamp(case["as_of"], "as_of")
+    published = _utc_timestamp(case["source"]["published_at"], "source.published_at")
+    _require(published <= as_of, "source.published_at is after as_of")
+    _validate_split_order(case["split"], as_of.date())
+    try:
+        parse_confidence_pinset(case["calibration"]["pinset"])
+    except ConfidenceArtifactError as exc:
+        raise CaseValidationError(f"invalid calibration pinset: {exc.code}") from exc
     return case
 
 
-def _validate_split_order(split: dict[str, Any]) -> None:
+def _validate_split_order(split: dict[str, Any], cutoff: date) -> None:
     train_end = date.fromisoformat(split["train_end_date"])
     calibration_start = date.fromisoformat(split["calibration_start_date"])
     calibration_end = date.fromisoformat(split["calibration_end_date"])
@@ -155,6 +177,12 @@ def _validate_split_order(split: dict[str, Any]) -> None:
     _require(train_end < calibration_start, "split train/calibration periods overlap")
     _require(calibration_start <= calibration_end, "split calibration period is inverted")
     _require(calibration_end < evaluation_start, "split calibration/evaluation periods overlap")
+    in_split = {
+        "train": cutoff <= train_end,
+        "calibration": calibration_start <= cutoff <= calibration_end,
+        "evaluation": evaluation_start <= cutoff,
+    }
+    _require(in_split[split["name"]], "as_of is outside the declared time split")
 
 
 def validate_case_series(cases: list[dict[str, Any]]) -> None:
@@ -166,8 +194,15 @@ def validate_case_series(cases: list[dict[str, Any]]) -> None:
         "calibration": set(),
         "evaluation": set(),
     }
+    sources_by_split: dict[str, set[str]] = {name: set() for name in issuers_by_split}
     for case in validated:
-        issuers_by_split[case["split"]["name"]].add(case["issuer"]["issuer_id"])
+        split = case["split"]
+        _require(
+            split == {**validated[0]["split"], "name": split["name"]},
+            "inconsistent time partition across cases",
+        )
+        issuers_by_split[split["name"]].add(case["issuer"]["issuer_id"])
+        sources_by_split[split["name"]].add(case["source"]["source_hash"])
     for left, right in (
         ("train", "calibration"),
         ("train", "evaluation"),
@@ -175,6 +210,10 @@ def validate_case_series(cases: list[dict[str, Any]]) -> None:
     ):
         overlap = issuers_by_split[left] & issuers_by_split[right]
         _require(not overlap, f"issuer overlap between {left} and {right}: {sorted(overlap)}")
+        _require(
+            sources_by_split[left].isdisjoint(sources_by_split[right]),
+            f"source overlap between {left} and {right}",
+        )
 
 
 def _synthetic_fitted_isotonic() -> dict[str, object]:
@@ -453,10 +492,11 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
                 }
             ],
         }
+        queue_name = "confidence-eval-" + run["run_id"]
         job_id = enqueue(
             conn,
             kind="extraction_run",
-            queue="extraction",
+            queue=queue_name,
             payload=payload,
             idempotency_key="confidence-eval|" + run["run_id"],
             org_id=ids["org"],
@@ -470,7 +510,8 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
                 conn,
                 LocalDirStorageProvider(Path(storage_dir)),
                 MockSecClient(),
-                queue_name="extraction",
+                queue_name=queue_name,
+                reap_interval_iterations=0,
                 max_iterations=1,
                 structured_llm=provider,
             )
@@ -539,9 +580,9 @@ def main() -> None:
         return
     if args.case is None or args.out is None:
         parser.error("run requires --case and --out")
-    database_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("FEL_DATABASE_URL")
+    database_url = os.environ.get("TEST_DATABASE_URL")
     if not database_url:
-        parser.error("TEST_DATABASE_URL or FEL_DATABASE_URL is required")
+        parser.error("TEST_DATABASE_URL is required for a disposable evaluation database")
     result = run_case(database_url, json.loads(args.case.read_text()))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True, default=str) + "\n")
