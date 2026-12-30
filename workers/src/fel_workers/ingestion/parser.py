@@ -577,6 +577,7 @@ _HELD_HEIGHT = re.compile(
     r"auto|initial|unset|revert(?:-layer)?|(?:-webkit-)?(?:min|max|fit)-content"
 )
 _OWN_HEIGHT = re.compile(r"(?:min-)?(?:height|block-size)|-webkit-(?:min-)?logical-height")
+_UP_AND_DOWN = ("top", "bottom")
 # The longer names come first.
 _EDGE_SIDES = {
     **{"block-start": ("top",), "block-end": ("bottom",), "block": ("top", "bottom")},
@@ -584,6 +585,15 @@ _EDGE_SIDES = {
 }
 _NO_SHRINK = r"[+]?(?:0+(?:\.0+)?|\.0+)"
 _STIFF = re.compile(rf"none|[+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+) {_NO_SHRINK} (?:auto|content)")
+# What a browser surely takes as a flex shorthand, if it knows the unit.
+_SURE_FLEX = re.compile(
+    r"none|auto|initial|[0-9.]+(?: [0-9.]+)?(?: (?:[0-9.]+(?:[a-z]+|%)|0|auto|content))?"
+)
+_KNOWN_ROW = re.compile(r"[0-9.]+(?:[a-z]+|%)|auto|min-content|max-content")
+# A browser sets these apart by a line, if no style tells it how far.
+_SET_APART = frozenset(("blockquote", "dl", "ol", "p", "pre", "ul", *_HEADING_LEVELS))
+# No line ends inside such text.
+_ONE_WORD = re.compile("[A-Za-z0-9\\xa0\\u00c0-\\u024f\\u202f\\u2060]*")
 _HEIGHTS = re.compile(r"(?!line-).*(?:height|block-size|-rows)|grid(?:-template)?")
 _ABSOLUTE_UNITS = {
     **{"px": 1, "pt": 96 / 72, "pc": 16, "in": 96},
@@ -776,6 +786,7 @@ _PLAIN_TRACKS = re.compile(
 )
 # The last one tells where its color ends: before the padding, if it is the content.
 _BOXES = re.compile(r"(?<![\w-])(border|padding|content)-box(?![\w-])")
+_COLOR_WORD = re.compile("[a-z]+|#[0-9a-f]+")
 _PLAIN_PAPER = re.compile(
     rf"none|initial|#(?:[0-9a-f]{{3,4}}|[0-9a-f]{{6}}|[0-9a-f]{{8}})|{'|'.join(_NAMED_COLORS)}"
 )
@@ -1007,6 +1018,13 @@ class _Style:
     wraps: bool = False  # It lays out its items in lines that grow with them.
     stiff: bool = False  # As an item in a column, it is as high as what it holds,
     basis: float = math.inf  # or it may start from this height.
+    fixed: bool = False  # It is as high as the first of these heights, whatever it holds.
+    shares: tuple[bool, bool] = (False, False)
+    """Whether its padding above and below is a share of the width around it."""
+    margins: tuple[float | None, float | None] = (None, None)
+    """How far it is from what is above and below it, if a style tells."""
+    rows: tuple[tuple[float | None, ...], float | None, int] | None = None
+    """How high its rows are, and those that it adds, and how many columns it has; if known."""
     line_height: str = ""  # The winning line-height, including a font shorthand.
     line_size: str = ""  # Its font size for resolving a line height.
     sets: frozenset[str] = frozenset()  # The variables that it may set.
@@ -1104,10 +1122,11 @@ class _OpenElement:
     limited_at: int = -1  # A box that restrains the height within a clip.
     available: float = math.inf  # The height available in that box, if known.
     definite: float | None = None  # The height of the box around its text, if that is told.
-    began: int = 0  # Number of lines above this box.
-    row_end: int = 0  # Furthest line reached by any cell of this row.
-    used: float = 0.0  # How high the lines in it that are higher than usual are,
-    used_at: int = 0  # up to this turn.
+    began: float = 0.0  # Where what it holds starts, in pixels.
+    tall: bool = False  # A line in it is so much higher than usual that others may not fit.
+    row: tuple[bool, float | None] = (False, None)  # Whether its row is known, and its height.
+    items: int | None = 0  # How many elements it has laid out so far, if in order.
+    most: float = 0.0  # Where the longest cell of this table row ends.
     raised: float = 0.0  # Nested inline lifts accumulate on the same line.
     line: float = 0.0  # About how high its lines are, or 0 if that is usual or not known.
     spacing: float = 0.0  # The same in font sizes, if it asks for that.
@@ -1451,6 +1470,21 @@ def _row_limits(rows: str) -> str:
     return re.sub(r"\brepeat\( *[1-9][0-9]* *, *([^(),]+)\)", r"\1", rows)
 
 
+def _row_list(rows: str) -> list[float | None] | None:
+    """How high each of these rows is, or None if it grows; or no list if that is not sure."""
+    rows = re.sub(
+        r"\brepeat\( *([1-9][0-9]?) *, *((?:[^()]|\([^()]*\))+)\)",
+        lambda times: " ".join([times[2].strip()] * int(times[1])),
+        rows,
+    )
+    sizes = _row_limits(rows).split()
+    if sizes == ["none"]:
+        return []
+    if not sizes or not all(map(_KNOWN_ROW.fullmatch, sizes)):
+        return None
+    return [_offset(size, False) or None for size in sizes]
+
+
 def _lowest_row(tracks: Mapping[str, Sequence[str]]) -> float | None:
     """The least of the heights that the rows of a grid may have, but for those that grow."""
     rows = _row_limits(" ".join((*tracks.get("template-rows", ()), *tracks.get("auto-rows", ()))))
@@ -1527,12 +1561,12 @@ def _font_parts(font: str) -> tuple[str, str]:
     return (words[look] if look < len(words) else ""), " ".join(words[look + 1 :])
 
 
-def _line_font(value: str, parent: float) -> float:
+def _line_font(value: str, parent: float, root: float) -> float:
     """Estimate pixels for the line, not the upper bound used for wrapping."""
     if not value or value in _INHERITS:
         return parent
     if size := _SIZE.fullmatch(value):
-        scale = {"": 1, "rem": 16, "em": parent, "%": parent / 100}
+        scale = {"": 1, "rem": root, "em": parent, "%": parent / 100}
         unit = scale.get(size[2], _ABSOLUTE_UNITS.get(size[2]))
         return float(size[1]) * unit if unit is not None else parent
     # Estimate unknown sizes from the parent, not the upper bound on letter width.
@@ -1644,6 +1678,22 @@ def _flex(value: str) -> tuple[float, str]:
     return numbers[0] if numbers else 1, basis
 
 
+def _least_basis(bases: Sequence[tuple[str, bool, bool]]) -> float:
+    """The least size that a box in a column may start from, by the declarations that may count."""
+    least = math.inf
+    any_important = any(mark for _, mark, _ in bases)
+    # An important one that surely counts leaves out all that are not.
+    settled = any(mark and surely for _, mark, surely in bases)
+    for value, mark, surely in reversed(bases):
+        # Those that a browser may ignore leave it to the ones before them.
+        if mark or not settled:
+            if value[0] != "-":
+                least = min(least, 20 if "(" in value else _offset(value, True) or math.inf)
+            if surely and (mark or not any_important):
+                break
+    return least
+
+
 def _offset(value: str, unitless: bool) -> float:
     """About how many pixels it is, on a page that is a thousand wide."""
     size = _SIZE.fullmatch(value)
@@ -1739,14 +1789,18 @@ def _clip_edges(
         rest = rest[logical.count("-") + 1 :]
     elif rest and rest[0] in _SIDES:
         sides = (rest.pop(0),)
+    spaces = kind in ("padding", "margin") and not rest
     if value in ("initial", "unset", "revert", "revert-layer"):
-        value = "0" if kind == "padding" else "medium" if rest == ["width"] else "none"
-    parts = _COLOR_FUNCTION.sub("currentcolor", value).split()
-    if kind == "padding" and not rest and ("(" in value or value == "inherit"):
+        value = "0" if spaces else "medium" if rest == ["width"] else "none"
+    of_width = kind == "border" and rest == ["width"]
+    if (spaces or of_width) and ("(" in value or value == "inherit"):
         for side in sides:  # It may move the text to the edge, or leave no room behind it.
-            far = 1e6 if side in ("top", "left") else 0
-            edges[f"padding-{side}"].take(far, important, True)
+            far = 0 if kind == "padding" and side in ("bottom", "right") else 1e6
+            edges[f"{'width' if of_width else kind}-{side}"].take(far, important, True)
         return
+    parts = _COLOR_FUNCTION.sub("currentcolor", value).split()
+    if kind == "margin":
+        parts = ["0" if part == "auto" or part[0] == "-" else part for part in parts]
     styles = {"solid", "dotted", "dashed", "double", "groove", "ridge", "inset", "outset"}
     widths = {"thin": 1.0, "medium": 3.0, "thick": 5.0}
 
@@ -1756,28 +1810,30 @@ def _clip_edges(
             return False
         if not size[2]:
             return unitless or not float(size[1])
-        return size[2] in _PIXELS and (kind == "padding" or size[2] != "%")
+        return size[2] in _PIXELS and (spaces or size[2] != "%")
 
+    sure = True
     if kind == "border" and not rest:
         # An invalid shorthand cannot clear an earlier valid border.
         sizes = [p for p in parts if p in widths or length(p)]
         lines = [p for p in parts if p in styles or p in ("none", "hidden")]
-        colors = [
-            p
-            for p in parts
-            if p in ("transparent", "currentcolor")
-            or _PLAIN_PAPER.fullmatch(p)
-            and p not in ("none", "initial")
-        ]
-        if max(map(len, (sizes, lines, colors))) > 1 or len(sizes + lines + colors) != len(parts):
+        colors = [p for p in parts if p not in sizes and p not in lines]
+        if max(map(len, (sizes, lines, colors))) > 1 or not all(map(_COLOR_WORD.fullmatch, colors)):
             return
+        # Not every word is a color.
+        sure = all(
+            color in ("transparent", "currentcolor")
+            or (_PLAIN_PAPER.fullmatch(color) and color not in ("none", "initial"))
+            for color in colors
+        )
         width = sizes[0] if sizes else "medium"
         for side in sides:
-            edges["style-" + side].take(float(not styles.isdisjoint(parts)), important, True)
+            painted = float(not styles.isdisjoint(parts))
+            edges["style-" + side].take(painted, important, sure)
         parts, rest = [width], ["width"]
     if kind == "border" and rest in (["width"], ["style"]):
         kind = rest[0]
-    elif kind != "padding" or rest:
+    elif not spaces:
         return
     if not 1 <= len(parts) <= len(sides):
         return
@@ -1795,7 +1851,8 @@ def _clip_edges(
             amount = widths[part]
         else:
             amount = _offset(part, unitless)
-        edges[kind + "-" + side].take(amount, important, True)
+        edges[kind + "-" + side].take(amount, important, sure)
+        edges[f"{kind}-{side}-share"].take(float(part.endswith("%")), important, sure)
 
 
 def _alignments(name: str, value: str) -> dict[str, tuple[bool, bool, bool]]:
@@ -2097,6 +2154,8 @@ def _style(
     border_box = _Move()
     floor = _Move()
     stiff, based = (False, False), False
+    bases: list[tuple[str, bool, bool]] = []  # With whether each is important, and surely valid.
+    rows_won: dict[str, tuple[bool, str]] = {}
     edges: defaultdict[str, _Move] = defaultdict(_Move)
     ties = _Move()  # More than nothing if its height may be that of the box around it.
     stretched: defaultdict[str, _Move] = defaultdict(_Move)  # The same as an item.
@@ -2177,7 +2236,7 @@ def _style(
             known = name in ("box-sizing", "-webkit-box-sizing")
             if known or may_be:  # Only some browsers know another name.
                 border_box.take(float(may_be), bool(mark), known)
-        if name.startswith(("padding", "border")):
+        if name.startswith(("padding", "border", "margin")):
             _clip_edges(edges, name, value, bool(mark), unitless)
         if _OWN_HEIGHT.fullmatch(name):
             length = _SIZE.fullmatch(value)
@@ -2449,8 +2508,9 @@ def _style(
         if name in ("flex", "-webkit-flex"):
             grow, basis = _flex(value)
             based = based or basis not in ("auto", "content")
-            # The least of them all, whichever counts.
-            style.basis = min(style.basis, 20 if "(" in basis else _offset(basis, True) or math.inf)
+            start = _SIZE.fullmatch(basis)
+            surely = _SURE_FLEX.fullmatch(value) and (not start or start[2] in _PIXELS)
+            bases.append((basis, bool(mark), bool(surely)))
             if mark or not stiff[0]:
                 stiff = (
                     bool(mark),
@@ -2461,9 +2521,11 @@ def _style(
         elif name in ("flex-basis", "-webkit-flex-basis"):
             starts_tiny = starts_tiny or _is_tiny(value)
             based = based or value not in ("auto", "content", "initial", "unset")
-            if not value.startswith("-"):
-                far = 20 if "(" in value else _offset(value, True) or math.inf
-                style.basis = min(style.basis, far)
+            start = _SIZE.fullmatch(value)
+            surely = value in ("auto", "content", "initial", "unset") or (
+                start and start[2] in _PIXELS and value[0] != "-"
+            )
+            bases.append((value, bool(mark), bool(surely)))
         elif name in ("flex-shrink", "-webkit-flex-shrink"):
             if mark or not stiff[0]:
                 stiff = bool(mark), re.fullmatch(_NO_SHRINK, value) is not None
@@ -2484,6 +2546,8 @@ def _style(
             tracks.setdefault("template-areas", []).append(value)  # It may set them too.
         elif name.startswith(("grid-auto-", "grid-template-")):
             tracks.setdefault(name[5:], []).append(value)
+            if mark or not rows_won.get(name[5:], (False, ""))[0]:
+                rows_won[name[5:]] = bool(mark), value
         if name in _BOX and not name.startswith("grid-auto-"):  # For those, see below.
             pixels = unitless and name != "line-height"
             sizes = _row_limits(value) if name == "grid-template-rows" else value
@@ -2559,11 +2623,16 @@ def _style(
     if not grown:
         limits_high = (_high(heights_won.get(of, "none")) for of in ("", "max-"))
         style.highs = tuple(high for high in limits_high if high is not None)
+        style.fixed = _high(heights_won.get("", "none")) is not None
         style.floor = floor.total() or 0
-        above, below = (edges[f"padding-{side}"].total() or 0 for side in ("top", "bottom"))
-        style.edges = above, below, inset("top", "bottom")
+        above, below = (bool(edges[f"padding-{side}-share"].total()) for side in _UP_AND_DOWN)
+        style.shares = above, below
+        style.margins = edges["margin-top"].total(), edges["margin-bottom"].total()
+        top, bottom = (edges[f"padding-{side}"].total() or 0 for side in _UP_AND_DOWN)
+        style.edges = top, bottom, inset("top", "bottom")
         style.border_box = bool(border_box.total())
         style.stiff = stiff[1] and not based
+        style.basis = _least_basis(bases)
     if clips and style.border_box:
         left_edge = (edges["padding-left"].total() or 0) + inset("left", "right")
         if left_edge:
@@ -2683,6 +2752,15 @@ def _style(
         down = "align-content" in ends or "align-items" in items
         style.axis = "sized grid" if tracks else "grid"
         style.row = _lowest_row(tracks)
+        known = tracks.keys() <= {"template-rows", "auto-rows", "template-columns"}
+        if known and all(_row_list(sizes) is not None for sizes in sum(tracks.values(), [])):
+            set_rows, added, side_by_side = (
+                _row_list(rows_won.get(way, (False, "none"))[1]) or []
+                for way in ("template-rows", "auto-rows", "template-columns")
+            )
+            if len(added) < 2:
+                more = added[0] if added else None
+                style.rows = tuple(set_rows), more, max(len(side_by_side), 1)
     elif "-box" in display:
         style.axis = "box"
         across = down = not ends.isdisjoint(("box-pack", "box-align"))
@@ -2819,11 +2897,13 @@ class _FilingHTMLParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._parts: list[str] = []
         self._pos = 0
-        self._lines_ended = 0  # How many with text ended before here.
+        # How far down the text is, in pixels, from the start of the box that limits it.
+        self._down = 0.0
+        self._line_high = 0.0  # How high the line is that has text here, or 0 without one.
         self._line_used = 0.0  # Estimated width used on this line inside a clip.
         self._breakable = False  # A single word may span several inline elements.
         self._clip_gap = False  # A collapsed space between inline elements.
-        self._turns = 0  # How often a line may have ended before here, also without text.
+        self._margin = 0.0  # That of the box above. Those that meet are one.
         self.sections: list[_MutableSection] = [
             _MutableSection(
                 heading=ROOT_HEADING,
@@ -2972,45 +3052,8 @@ class _FilingHTMLParser(HTMLParser):
         self._append(normalized)
 
     def _newline(self) -> None:
-        # A canonical newline after hidden text or a trailing <br> does
-        # not by itself consume another visible line.
-        if self._line_used:
-            self._finish_line()
-        else:
-            self._turns += 1  # Even a line holding only an image may move what follows.
         if self._parts and not self._parts[-1].endswith("\n"):
             self._append("\n")
-
-    def _finish_line(self) -> None:
-        self._turns += 1
-        self._line_used = 0
-        self._lines_ended += 1
-
-    def _measure_lines(self, raw: str, around: _OpenElement) -> None:
-        """Include hard breaks and estimate wraps, without changing the source text."""
-        keeps = around.white_space in ("pre", "pre-wrap", "pre-line", "break-spaces")
-        lines = re.split(r"\r\n?|\n", raw) if keeps else (raw,)
-        for i, part in enumerate(lines):
-            if i:
-                self._finish_line()
-            data = " ".join(part.split())
-            if not data:
-                self._clip_gap = True
-                continue
-            if not self._line_used:
-                self._breakable = False
-            gap = self._line_used > 0 and (self._clip_gap or part[0].isspace())
-            self._clip_gap = part[-1].isspace()
-            self._breakable |= gap or not data.isalnum() or any(around.splits.values())
-            self._line_used += (len(data) + gap) * _LETTER * min(around.font_pixels / 16, 100)
-            if (
-                self._breakable
-                and around.white_space not in ("nowrap", "pre")
-                and self._line_used > around.line_width >= 1
-            ):
-                wraps = math.ceil(self._line_used / around.line_width) - 1
-                self._lines_ended += wraps
-                self._line_used -= wraps * around.line_width
 
     @property
     def canonical_text(self) -> str:
@@ -3224,9 +3267,18 @@ class _FilingHTMLParser(HTMLParser):
                     unitless=not self._doctype,
                 )
             if clipped and not (void_style.unboxed if void_style else "hidden" in attrs):
-                self._check_line(self._open[here])
+                holder = self._open[here]
+                if tag != "br" or holder.strut >= 2 * holder.available:
+                    self._check_line(holder)
                 if tag == "br":
-                    self._finish_line()
+                    self._down += self._line_high or holder.strut
+                    self._line_high = self._line_used = self._margin = 0
+                elif tag == "img":
+                    told = (attrs.get("height") or "").strip().removesuffix("px")
+                    high = float(told) if told.isascii() and told.isdigit() else 1e6
+                    if void_style and void_style.fixed and not void_style.highs[0][1]:
+                        high = void_style.highs[0][0]
+                    self._line_high = max(self._line_high, high)
             if positioned and void_style is not None:
                 self._push(tag, void_style, frozenset(attrs.items()))
                 self._close_from(len(self._open) - 1)
@@ -3385,7 +3437,10 @@ class _FilingHTMLParser(HTMLParser):
         # Those that ended with a block are opened again around this one.
         marker = self._unclosed[-1][0]
         waiting = itertools.takewhile(lambda held: held[0] == marker, reversed(self._unclosed))
-        return any(name in element.style.sets for _, element in waiting)
+        # A link takes the place of one that waits.
+        return any(
+            name in element.style.sets for _, element in waiting if not tag == element.tag == "a"
+        )
 
     def _count_variables(self, style: _Style, step: int) -> None:
         # A formatting tag can open again in every block. Keep large sets by
@@ -3406,7 +3461,8 @@ class _FilingHTMLParser(HTMLParser):
         style = element.style
         outer = outside.lays_at if outside and style.contents else -1
         element.lays_at = index if style.lays else outer
-        element.clip_at = index if style.cuts and style.box else outside.clip_at if outside else -1
+        placed = style.box or (outside is not None and outside.lays_at >= 0 and not style.contents)
+        element.clip_at = index if style.cuts and placed else outside.clip_at if outside else -1
 
     def _inherit_text_style(
         self, element: _OpenElement, outside: _OpenElement | None, in_box: bool
@@ -3520,28 +3576,32 @@ class _FilingHTMLParser(HTMLParser):
             in_column = host.style.axis.startswith("column")
             grows = style.stiff if in_column else host.style.wraps
             high = host.definite if host.style.row is None and not grows else host.style.row
+            if element.row[0] and host.style.row is not None:
+                high = element.row[1]
             if in_column and style.basis < (high or math.inf):
                 highs = [style.basis]
             elif high is not None:
                 highs, holds_edges = [high], True
         if not highs and style.row is not None:
-            highs = [style.row]
+            rows = [high for high in style.rows[0] if high is not None] if style.rows else []
+            whole = style.rows is not None and len(rows) == len(style.rows[0]) > 0
+            highs = [sum(rows) if whole else style.row]
         element.definite = None
         if not highs:
             return
-        above, below, borders = style.edges
+        above, below, borders = self._edges_of(style, outside)
         content = max(min(highs), style.floor)
         if holds_edges:
             content = max(content - above - below - borders, 0)
         if told:
             element.definite = content
-        # A non-clipping child can overflow its own height. It only limits
-        # the nearest clip when that clip grows with its contents.
-        if (
-            element.clip_at >= 0
-            and (style.cuts or self._open[element.clip_at].limited_at != element.clip_at)
-            and content + below <= element.available
-        ):
+        # A box that does not clip is a limit only where the one that does shrinks around it.
+        clip = element.clip_at
+        limits = clip == index or (element.limited_at < clip and self._open[clip].definite is None)
+        room = element.available
+        if element.limited_at >= 0 and self._open[element.limited_at].tall:
+            room -= self._down - self._open[element.limited_at].began
+        if limits and content + below <= room:
             element.limited_at, element.available = index, content + below
         # Its text starts at the edge that clips it.
         element.boxed |= style.cuts and style.border_box and content + below < 3
@@ -3551,10 +3611,13 @@ class _FilingHTMLParser(HTMLParser):
         element = self._open[index]
         style = element.style
         host = outside if outside is not None else _OpenElement("", 0, _Style())
-        font = element.font_pixels = _line_font(style.line_size, host.font_pixels)
+        page = self._open_at["html"]
+        root = self._open[page[0]].font_pixels if page and page[0] < index else 16
+        font = element.font_pixels = _line_font(style.line_size, host.font_pixels, root)
         element.line, element.spacing = host.line, host.spacing
         if size := _SIZE.fullmatch(style.line_height):
-            factor = {"em": font, "%": font / 100}.get(size[2], _PIXELS.get(size[2], math.inf))
+            units = {"em": font, "%": font / 100, "rem": root}
+            factor = units.get(size[2], _PIXELS.get(size[2], math.inf))
             element.line = float(size[1]) * factor
             element.spacing = float(size[1]) if size[2] == "" else 0
         elif "(" in style.line_height:
@@ -3565,18 +3628,128 @@ class _FilingHTMLParser(HTMLParser):
             element.line = element.spacing * font
         if math.isnan(element.line):  # None of an unknown unit.
             element.line = 0
+        # Without a height of their own, lines are a little higher than their letters.
+        strut = min(element.line or 1.2 * font, 1e6)
         starts = style.starts_line or (element.tag in _BLOCKS and not style.inline)
-        line = element.line or font * 1.15  # Normal scales with the current font, not its parent's.
-        if outside is None or lays_at >= 0 or (style.box and starts):
-            element.block_at, element.strut = index, line
+        starts = (style.box and starts) or element.limited_at == index
+        if outside is None or lays_at >= 0 or starts:
+            element.block_at, element.strut = index, strut
         else:  # A line is as high as the block around it asks for, or higher.
-            element.block_at, element.strut = host.block_at, max(line, host.strut)
+            element.block_at, element.strut = host.block_at, max(strut, host.strut)
+
+    def _edges_of(self, style: _Style, outside: _OpenElement | None) -> tuple[float, float, float]:
+        """How high the padding is above and below what a box holds, and its borders."""
+        above, below, borders = style.edges
+        width = (outside.line_width if outside is not None else 800) / 1000
+        shares = style.shares
+        return above * (width if shares[0] else 1), below * (width if shares[1] else 1), borders
+
+    def _row_of(self, style: _Style, host: _OpenElement) -> tuple[bool, float | None]:
+        """Whether it is known in which row of a grid the next element is, and its height."""
+        if not style.starts_line or style.placed or style.cell or style.ordered:
+            host.items = None
+        if host.items is None or host.style.rows is None:
+            return False, None
+        rows, more, columns = host.style.rows
+        row = host.items // columns
+        host.items += 1
+        return True, rows[row] if row < len(rows) else more
+
+    def _end_line(self) -> None:
+        self._down += self._line_high
+        self._line_high = self._line_used = 0
+
+    def _part(self, far: float) -> None:
+        """Set two boxes apart by a margin."""
+        self._down += max(far - self._margin, 0)
+        self._margin = max(far, self._margin)
+
+    def _is_apart(self, element: _OpenElement) -> bool:
+        """Whether a box starts a line inside one that limits its height."""
+        if element.limited_at < 0 or element.unboxed:
+            return False
+        style = element.style
+        return style.starts_line or (element.tag in _BLOCKS and not style.inline)
+
+    def _enter_box(self, element: _OpenElement, outside: _OpenElement | None) -> None:
+        """Tell how far down an element starts what it holds."""
+        if outside is None or outside.limited_at < 0:
+            self._down = self._line_high = self._line_used = self._margin = 0
+        element.limited_at = outside.limited_at if outside is not None else -1
+        if self._is_apart(element):
+            self._end_line()
+            if outside is not None and outside.tag == "tr" and element.tag in _CELLS:
+                self._down, self._margin = outside.began, 0
+            above, _, borders = self._edges_of(element.style, outside)
+            top = element.style.margins[0]
+            if top is None:
+                top = 16 if element.tag in _SET_APART else 0
+            self._part(top)
+            if above + borders:
+                self._down, self._margin = self._down + above + borders / 2, 0
+        element.began = element.most = self._down
+
+    def _leave_box(self, element: _OpenElement) -> None:
+        """Tell how far down it goes on after an element that ends."""
+        if not self._is_apart(element):
+            return
+        self._end_line()
+        outside = self._open[self._around(len(self._open))] if self._open else None
+        style, high = element.style, self._down - element.began
+        if element.definite is not None and style.highs:
+            high = element.definite if style.fixed else min(high, element.definite)
+            self._margin = 0
+        self._down = element.began + max(high, style.floor)
+        if element.tag == "tr":
+            self._down = max(self._down, element.most) + 4  # With the space between two rows.
+        _, below, borders = self._edges_of(style, outside)
+        if below + borders:
+            self._down, self._margin = self._down + below + borders / 2, 0
+        bottom = style.margins[1]
+        self._part(bottom if bottom is not None else 16 if element.tag in _SET_APART else 0)
+        if outside is not None and outside.tag == "tr" and element.tag in _CELLS:
+            outside.most = self._down = max(outside.most, self._down)
+
+    def _fill_line(self, data: str, around: _OpenElement) -> None:
+        """Tell how far down it goes on after some text."""
+        text = bool(data.strip(" \t\r\n\f"))
+        if text and around.style.grid:
+            around.items = None  # It takes up a place of its own.
+        if around.limited_at < 0 or around.unboxed:
+            return
+        kept = around.white_space not in ("normal", "nowrap", "initial")
+        for number, part in enumerate(re.split("\r\n?|\n", data) if kept else (data,)):
+            if number:
+                self._down += self._line_high or around.strut
+                self._line_high = self._line_used = 0
+            words = " ".join(re.split("[ \t\r\n\f]+", part)).strip(" ")
+            if not words:
+                self._clip_gap |= bool(part)
+                continue
+            self._margin = 0
+            self._line_high = max(self._line_high, around.strut)
+            if not self._line_used:
+                self._breakable = False
+            gap = self._line_used > 0 and (self._clip_gap or part[0] in " \t\r\n\f")
+            self._clip_gap = part[-1] in " \t\r\n\f"
+            self._breakable |= gap or any(around.splits.values())
+            self._breakable |= _ONE_WORD.fullmatch(words) is None
+            letter = _LETTER * min(around.font_pixels / 16, 100)
+            self._line_used += (len(words) + gap) * letter
+            width = around.line_width or 200  # It is not known, and may be narrow.
+            wraps = self._breakable and around.white_space not in ("nowrap", "pre")
+            if wraps and self._line_used > width >= 1:
+                more = math.ceil(self._line_used / width) - 1
+                self._down += more * self._line_high
+                self._line_used -= more * width
 
     def _fits(self, element: _OpenElement, moved: float) -> bool:
         """Whether a line that is so much higher here surely fits the box that limits it."""
         box = self._open[element.limited_at]
-        above = self._lines_ended - box.began
-        return moved + (1 + above) * (element.strut or 20) <= element.available
+        # The letters stand in the middle of a higher line.
+        letters = min(1.2 * element.font_pixels, element.strut)
+        end = self._down - box.began + moved + (element.strut + letters) / 2
+        return end <= element.available
 
     def _check_line(self, element: _OpenElement, raised: float = 0) -> None:
         """Doubt the block here if a box around it may clip the line that it has now.
@@ -3586,20 +3759,15 @@ class _FilingHTMLParser(HTMLParser):
         """
         if element.limited_at < 0 or element.unboxed:
             return
-        box, line = self._open[element.limited_at], element.strut or 20
-        follows = box.used > 0 and self._turns > box.used_at
-        high = 0.0
-        if raised or element.strut >= 2 * element.available:
-            high = raised + line
+        box, line = self._open[element.limited_at], element.strut
+        if raised or line >= 2 * element.available:
+            box.tall = True
             hidden = not raised or not self._fits(element, raised)
+            self._line_high = max(self._line_high, raised + line)
         else:
-            hidden = follows and box.used + line > element.available
+            box.tall |= line >= max(40, element.available / 2)
+            hidden = box.tall and not self._fits(element, 0)
         self._open[element.block_at].boxed |= hidden
-        if hidden:
-            high = math.inf  # So is all that follows.
-        if high:
-            box.used = box.used + high if follows else max(box.used, high)
-            box.used_at = self._turns
 
     def _push(
         self,
@@ -3655,7 +3823,6 @@ class _FilingHTMLParser(HTMLParser):
             self._floats_at.append(index)
         self._open.append(_OpenElement(tag, self._pos, style, attrs, boxed, changed, unboxed))
         self._count_variables(style, 1)
-        self._open[-1].began = self._lines_ended
         self._open[-1].sought = style.seeks and lays_at >= 0
         if before is not None:
             self._open[-1].slot, self._open[-1].links = before.slot, before.links
@@ -3691,6 +3858,9 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
+        if lays_at >= 0 and self._open[lays_at].style.grid and not unboxed:
+            self._open[-1].row = self._row_of(style, self._open[lays_at])
+        self._enter_box(self._open[-1], outside)
         self._set_room(index, outside, lays_at)
         around_it = outside.height if outside is not None else None
         # A part of a line that moves may change places with another.
@@ -3714,8 +3884,8 @@ class _FilingHTMLParser(HTMLParser):
                 if shift < 0 and raised < 0:
                     if not self._fits(self._open[-1], -raised):
                         down -= raised
-                        box = self._open[outside.limited_at]
-                        box.used, box.used_at = math.inf, self._turns
+                        self._open[outside.limited_at].tall = True
+                        self._line_high = max(self._line_high, self._open[-1].strut - raised)
                     elif raised <= -14:
                         # The lowered figure fits but lengthens the line, so
                         # the next block may fall below the clip.
@@ -4032,16 +4202,7 @@ class _FilingHTMLParser(HTMLParser):
             if self._open[-1].tag not in _ENDS_PARAGRAPH:
                 self._line_ended |= self._breaks(len(self._open) - 1)
             element = self._open.pop()
-            if element.tag in _CELLS and self._open_at["tr"]:
-                # Cells lie beside each other. Start each at the same line,
-                # advancing by the tallest cell when the row ends.
-                row = self._open[self._open_at["tr"][-1]]
-                if self._line_used:
-                    self._finish_line()
-                row.row_end = max(row.row_end, self._lines_ended)
-                self._lines_ended = row.began
-            elif element.tag == "tr":
-                self._lines_ended = max(self._lines_ended, element.row_end)
+            self._leave_box(element)
             self._count_variables(element.style, -1)
             self._open_at[element.tag].pop()
             for indexes in (
@@ -4634,12 +4795,6 @@ class _FilingHTMLParser(HTMLParser):
             self._sheet.append(data)
         spaces = around.white_space if around else "normal"
         keeps = spaces not in ("normal", "nowrap", "initial")
-        # Transparent and visibility:hidden text still occupies space. Measure
-        # it independently of the visibility checks for overlap and citations.
-        if around and around.limited_at >= 0 and not around.unboxed:
-            if self._surely_starts_line and self._line_used and not data.isspace():
-                self._finish_line()
-            self._measure_lines(data, around)
         self._starts_line |= keeps and "\n" in data[: len(data) - len(data.lstrip())]
         if not data.isspace():
             text = data.strip(_ZERO_WIDTH + " \n\xa0")
@@ -4649,8 +4804,10 @@ class _FilingHTMLParser(HTMLParser):
                 self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
         elif around and around.thin and not self._inert_at and self._shows_text():
             self._line_gap = True
-        if around is not None and data.strip(" \t\r\n\f"):
-            self._check_line(around)
+        if around is not None:
+            self._fill_line(data, around)
+            if data.strip(" \t\r\n\f"):
+                self._check_line(around)
         start = self._pos
         self._append_data(data)
         if signs:

@@ -595,7 +595,7 @@ def test_vertical_alignment_in_a_grid_with_rows_of_their_own_height() -> None:
         *("grid-template-rows:20px", "grid-auto-rows:20px", "grid-template:20px/1fr"),
         "grid-template-rows:50px 20px",
     ):
-        assert _texts(_parse(page.format(rows, "line-height:100px"))) == [], rows
+        assert _texts(_parse(page.format(rows, "line-height:150px"))) == [], rows
         assert _texts(_parse(page.format(rows, "line-height:20px"))) == ["Text."], rows
     for rows in ("calc(20px)", "var(--h)", "repeat(2,15pt)"):  # It is not told how high they are.
         rows = f"grid-template-rows:{rows}"
@@ -2827,6 +2827,164 @@ def test_reopened_style_keeps_a_bounded_set_of_variables() -> None:
             "Visible",
             "After",
         ]
+
+
+def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
+    page = '<div style="height:{};overflow:hidden;{}">{}</div><div>Up</div>'
+    raised = 'Costs<span style="vertical-align:14px">1</span>'
+    cell = "<td><div>Cash</div></td>"
+    row = f"<tr>{cell * 3}</tr>"
+    for height, css, above, shows in (
+        # What has no box takes no room, and a <br> that ends a block adds no line.
+        ("60px", "", f"<div hidden>{'x ' * 50}</div>", True),
+        ("60px", "", '<div style="display:none"><div>a</div><div>b</div></div>', True),
+        ("60px", "", "<div>One.<br></div>", True),
+        ("60px", "", "<div>One.<br><br></div>", False),
+        # Lines count with the height that they have.
+        ("792pt", "line-height:12pt", "<div>One.</div>" * 55, True),
+        ("60px", "", "<div>1</div><div>2</div>", False),
+        ("90px", "", '<div style="line-height:60px">One.</div>', False),
+        ("100px", "", f'<div style="font-size:8px">{"small words here " * 10}</div>', True),
+        # Text fills lines as wide as the box, and ends them only where it may.
+        ("792pt", "", f"<div>{'Costs fell a bit more. ' * 48}</div>", True),
+        ("60px", "width:100px", "<div>Revenue&nbsp;recognition&nbsp;policies</div>", True),
+        ("60px", "width:100px", "<div>Revenue recognition policies</div>", False),
+        ("50px", "white-space:pre", "<div>One.\nTwo.</div>", False),
+        ("70px", "white-space:pre-line", "One.\n\n\n", False),
+        ("70px", "white-space:normal", "One.\n\n\n", True),
+        # Cells stand side by side.
+        ("792pt", "", f"<table>{row * 20}</table>", True),
+        ("120px", "", f"<table>{'<tr><td>A<br>B</td><td>5</td></tr>' * 3}</table>", False),
+        # Boxes are as high as they are told, and margins that meet are one.
+        ("60px", "", '<div style="height:10px">A<br>B<br>C</div>', True),
+        ("70px", "", '<div style="max-height:20px;overflow:hidden">A<br>B<br>C</div>', True),
+        ("70px", "", '<div style="min-height:60px">A</div>', False),
+        ("70px", "", '<div style="padding-bottom:30px">A</div>', False),
+        ("70px", "", '<div style="border-top:30px solid">A</div>', False),
+        ("140px", "", '<div style="margin:20px 0">A</div>' * 2, True),
+        ("120px", "", '<div style="margin:20px 0">A</div>' * 2, False),
+        ("90px", "", "<p>A</p><p>B</p>", False),
+        ("300px", "", '<img src="x" height="50">', True),
+        ("300px", "", '<img src="x">', False),
+    ):
+        texts = _texts(_parse(page.format(height, css, f"{above}<div>{raised}</div>")))
+        assert ("Costs 1" in texts) is shows, (above, texts)
+        assert texts[-1] == "Up", above
+    # Several raises, or lowered parts, add up in a line, and push down what follows.
+    for height, body, expected in (
+        ("40px", 'Costs <span style="vertical-align:-13px">' * 3 + "10", ["Costs Costs"]),
+        (
+            "40px",
+            '<div>Costs<span style="vertical-align:-19px">1</span></div><div>Late.</div>',
+            ["Costs 1"],
+        ),
+        (
+            "60px",
+            '<div style="line-height:60px">A</div><div style="height:40px">Late.</div>',
+            ["A"],
+        ),
+    ):
+        assert _texts(_parse(page.format(height, "", body))) == [*expected, "Up"], body
+
+
+def test_only_the_box_that_clips_limits_the_lines() -> None:
+    tall, clip = "line-height:60px", "overflow:hidden"
+    items = "".join(
+        f'<div style="{clip};{tall}">{text}</div>' for text in ("One.", "Two.", "Three.")
+    )
+    grid = f'<div style="display:grid;{{}}">{items}</div>'
+    for css, expected in (
+        ("grid-template-rows:20px 100px", ["Two.", "Three."]),
+        ("grid-template-rows:repeat(2,20px) 100px", ["Three."]),
+        ("grid-template-rows:100px;grid-auto-rows:20px", ["One."]),
+        ("grid-template:none / 1fr 1fr;grid-template-rows:20px 100px", []),
+        ("grid-template-columns:1fr 1fr;grid-template-rows:20px 100px", ["Three."]),
+        # The declaration that counts tells, and a browser ignores one that is not valid.
+        ("grid-template-rows:20px;grid-template-rows:100px 20px 20px", ["One."]),
+        ("grid-template-rows:20px 20px 20px!important;grid-template-rows:100px", []),
+        ("grid-template-rows:20px 20px 20px;grid-template-rows:9foo", []),
+    ):
+        assert _texts(_parse(grid.format(css))) == expected, css
+    for body, expected in (
+        # The text may leave a row or a box that does not clip.
+        (
+            f'<div style="display:grid;grid-template-rows:20px 200px;height:220px;{clip}">'
+            f'<div style="{tall}">Text.</div></div>',
+            ["Text."],
+        ),
+        (
+            f'<div style="height:792pt;{clip}"><div style="height:20px">'
+            f'<div style="{tall}">Text.</div></div></div>',
+            ["Text."],
+        ),
+        # One without a height of its own is as low as what it holds.
+        (
+            f'<div style="{clip}"><div style="height:20px"><div style="{tall}">A</div></div></div>',
+            [],
+        ),
+        (
+            '<div style="display:grid;grid-template-rows:20px">'
+            f'<span style="{clip};{tall}">A</span></div>',
+            [],
+        ),
+        # A box in a line clips only its own text.
+        (
+            f'<div>Costs fell. <span style="display:inline-block;height:20px;{clip};{tall}">'
+            "Draft</span> Sales rose.</div>",
+            ["Costs fell.", "Sales rose."],
+        ),
+    ):
+        assert _texts(_parse(body)) == expected, body
+    column = (
+        '<div style="display:flex;height:99px;flex-direction:column">'
+        '<div style="{}">Text.</div></div>'
+    )
+    for css, shows in (
+        ("flex:0 0 20px;flex-basis:90px", True),
+        ("flex:0 0 90px;flex-basis:20px", False),
+        ("flex:0 0 20px;flex-basis:90foo", False),
+        ("flex-basis:20px!important;flex:0 0 90px", False),
+    ):
+        texts = _texts(_parse(column.format(f"{clip};{tall};{css}")))
+        assert texts == (["Text."] if shows else []), css
+
+
+def test_sizes_that_hang_on_something_around_a_clipped_line() -> None:
+    clip = "overflow:hidden"
+    # A share of the width, and a size that hangs on that of the page.
+    page = (
+        '<div style="width:{}"><div style="height:20px;overflow:hidden;padding-bottom:20%">'
+        "{}</div></div>"
+    )
+    tall = '<div style="line-height:60px">Text.</div>'
+    assert _texts(_parse(page.format("50px", tall))) == []
+    assert _texts(_parse(page.format("600px", tall))) == ["Text."]
+    page = '<html style="font-size:{}"><body><div style="height:40px;overflow:hidden">{}</div>'
+    for css in ("font-size:1rem;line-height:3", "line-height:3rem"):
+        text = f'<div style="{css}">Text.</div>'
+        assert _texts(parse_filing(page.format("40px", text).encode())) == [], css
+        assert _texts(parse_filing(page.format("16px", text).encode())) == ["Text."], css
+    # Without a line height, large letters still need a high line.
+    for size, expected in (("99px", []), ("20px", ["Text."])):
+        text = f'<div style="height:20px;{clip};font-size:{size}">Text.</div>'
+        assert _texts(_parse(text)) == expected, size
+    # A color that is not known leaves the border as it may be.
+    border = f'<div style="height:20px;{clip};box-sizing:border-box;border:{{}}">Text.</div>'
+    for value, expected in (
+        ("10px solid CanvasText", []),
+        ("10px solid;border:1px solid nonsense", []),
+        ("1px solid ButtonBorder", ["Text."]),
+    ):
+        assert _texts(_parse(border.format(value))) == expected, value
+
+
+def test_a_link_takes_the_place_of_one_left_open() -> None:
+    page = (
+        "<div><{} style='--x:Wingdings'>First</div>"
+        "<div><a href='#' style='font-family:var(--x,Arial)'>Two</a></div>"
+    )
+    assert _texts(_parse(page.format("a href='#'"))) == ["First", "Two"]
+    assert _texts(_parse(page.format("b"))) == ["First"]
 
 
 def test_elements_with_equal_attributes_share_them() -> None:
