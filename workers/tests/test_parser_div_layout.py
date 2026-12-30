@@ -1150,6 +1150,8 @@ def test_text_that_may_lie_over_other_text_is_not_cited() -> None:
         *("height:0", "height:5px", "max-height:0", "height:20px;height:0", "height:calc(0px)"),
         *("block-size:0", "height:0;height:bogus", "height:0!important;height:20px"),
         *("line-height:0", "line-height:20%", "line-height:3px", "font:10pt/0 Arial"),
+        *("height:0;height:5foo", "height:0;height:none", "max-height:0;max-height:auto"),
+        *("line-height:0;line-height:auto", "line-height:0;line-height:-2"),
     ):
         box = f'<div>Up</div><div style="{low}">Draft figure.</div>'
         assert _texts(_parse(f"{box}<div>Final figure.</div>")) == ["Up"], low
@@ -1160,6 +1162,8 @@ def test_text_that_may_lie_over_other_text_is_not_cited() -> None:
         *("height:12pt", "height:0;height:20px", "height:0;min-height:20px", "min-height:0"),
         *("height:0;height:auto", "line-height:0;line-height:1", "line-height:0;font:10pt Arial"),
         *("height:50%", "line-height:100%", "height:0;height:auto!important;height:0"),
+        "max-height:0;max-height:none",
+        *("height:0;height:fit-content", "line-height:0;line-height:normal"),
     ):
         box = f'<div style="{high}">Figure.</div><div>Next.</div>'
         assert _texts(_parse(box)) == ["Figure.", "Next."], high
@@ -1182,6 +1186,8 @@ def test_text_that_may_lie_over_other_text_is_not_cited() -> None:
 
 
 def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
+    long = f"font:{'0/' * 40000}"  # This takes no longer than any other page of its size.
+    assert _texts(_parse(f"<div style='{long}'>Draft figure.</div><div>Up</div>")) == ["Up"]
     for font in (
         *("font-family:Wingdings", "font-family:'Wingdings 2',serif", "font:10pt Symbol"),
         *("font:bold 10pt/1.2 'Symbol'", "font-family:Webdings!important"),
@@ -1193,6 +1199,18 @@ def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
         inside = f'<div style="{font}"><span style="font-family:Arial">Results</span></div>'
         assert _texts(_parse(inside)) == ["Results"]
     assert _texts(_parse('<div><font face="Wingdings">\xd8</font></div>')) == []
+    for font in (  # The last one does not count.
+        "font-family:Wingdings!important;font-family:Arial",
+        *("font-family:Wingdings;font:bogus", "font-family:Wingdings;font-family:1"),
+        *("font:9pt Wingdings;font:9pt", "font:9pt Wingdings!important;font:9pt Arial"),
+    ):
+        assert _texts(_parse(f'<div style="{font}">Draft figure.</div>')) == [], font
+    for font in (
+        "font-family:Arial!important;font-family:Wingdings",
+        *("font-family:Arial;/*font-family:Wingdings*/", "font-family:Arial;font:1 Wingdings"),
+        *("font-family:Arial;font-family:Wingdings 2", "font-family:Wingdings;font:9pt Arial"),
+    ):
+        assert _texts(_parse(f'<div style="{font}">Results</div>')) == ["Results"], font
     for font in ("font-family:'Segoe UI Symbol'", "font:10pt Segoe UI Symbol", "font:9pt Arial"):
         assert _texts(_parse(f'<div style="{font}">Results</div>')) == ["Results"], font
     fallback = '<div style="font-family:Arial,Symbol">Results</div>'
@@ -3081,7 +3099,13 @@ def test_a_style_sheet_may_show_what_an_element_inherits() -> None:
 
 @pytest.mark.parametrize(
     "font",
-    ["10px Arial/1", "bold bold 10px Arial", "1001 10px Arial", "bold 700 10px Arial"],
+    [
+        *("10px Arial/1", "bold bold 10px Arial", "1001 10px Arial", "bold 700 10px Arial"),
+        *("italic italic 10px Arial", "italic oblique 10px Arial", "10deg 10px Arial"),
+        *("small-caps small-caps 10px Arial", "condensed condensed 10px Arial"),
+        *("condensed expanded 10px Arial", "normal normal normal normal normal 10px Arial"),
+        *("italic 10deg 10px Arial", "oblique 95deg 10px Arial"),
+    ],
 )
 def test_invalid_font_shorthand_cannot_restore_hidden_text(font: str) -> None:
     for tag in ("p", "div"):
@@ -3108,6 +3132,7 @@ def test_a_font_that_a_browser_may_ignore_hides_nothing() -> None:
         *("0/12pt 'Times New Roman', Times, serif", "bold 0/0 -apple-system,Arial"),
         *("0 Times New Roman", "0 Arial , sans-serif", "italic 0 ＭＳ明朝"),
         *("italic bold 0 / 1 Arial", "normal normal 0 Arial"),
+        *("italic small-caps bold condensed 0 Arial", "oblique 5deg bold 0 Arial"),
         *("0/-0 Arial", "0/-0.0px Arial", "0/calc(1) Arial", "0/calc(1.2em + 2px) Arial"),
         *("0/min(1em,2px) Arial", "0 inherit Foo", "0 Arial, Foo default"),
     ):
@@ -3138,6 +3163,10 @@ def test_a_style_may_show_what_browsers_hide_with_a_style() -> None:
     for tag in ("title", "script"):  # A variable may hide it all the same.
         inside = page.format(tag, "var(--x)")
         assert _texts(_parse(f'<div style="--x:none">{inside}</div>')) == ["Revenue", "this year."]
+        # Without a value in its place, an unset one leaves the element in the line.
+        for other in ("--y:none", "font-family:Arial,Times"):
+            inside = page.format(tag, f"var(--x);{other}")
+            assert _texts(_parse(inside)) == ["Revenue increased this year."], other
         unset = page.format(tag, "var(--x,none)")
         assert _texts(_parse(unset)) == ["Revenue", "this year."]
         # Nothing sets it here, so that the value in its place counts.
@@ -3230,10 +3259,61 @@ def test_a_dark_color_scheme_gives_no_new_passage() -> None:
     assert _texts(parse_filing(f"{light}{white}".encode())) == ["Draft", "Up"]
 
 
+def test_text_that_a_low_box_cannot_reach_is_cited() -> None:
+    page = "<div {}</div><div>One.</div><div>Two.</div><div>Three.</div>"
+    for box in ('style="height:0">Note.', 'style="line-height:0">Note.'):
+        assert _texts(_parse(page.format(box))) == ["Two.", "Three."], box
+        assert _texts(_parse(f'<div style="font:10pt Arial">{page.format(box)}</div>'))[-1:] == [
+            "Three."
+        ]
+        small = page.format(box).replace("<div>", '<div style="font-size:8px">')
+        assert _texts(_parse(small)) == ["Three."], box
+        tight = page.format(box).replace("<div>", '<div style="line-height:8px">')
+        assert _texts(_parse(tight)) == [], box
+        floating = page.format(box).replace("<div>", '<div style="float:left">', 1)
+        assert "Two." not in _texts(_parse(floating)), box
+        assert _texts(_parse(page.format(box) + page.format(box)))[-1:] == ["Three."]
+    for box in (
+        'style="height:0">Note that this text is on several lines on a phone.',
+        'style="height:0"><h1>Note.</h1>',
+        'style="height:0;font-size:60px">Note.',
+        'style="height:0;font-size:9px;font-size:60px">Note.',
+        'style="height:0"><font size="7">Note.</font>',
+        'style="height:0;line-height:9">Note.',
+        'style="height:0;padding-top:40px">Note.',
+        'style="height:0">Note.<br>More.<br>Last.',
+        'style="height:0"><div>Note.</div><div>More.</div>',
+    ):
+        assert "Two." not in _texts(_parse(page.format(box))), box
+    for around in ('<div style="width:20px">', "<h1>", '<div style="font-size:60px">'):
+        low = f'{around}<div style="height:0">Note.</div></{around[1:4].strip(" >")}>'
+        assert "Two." not in _texts(_parse(low + "<div>One.</div><div>Two.</div>")), around
+
+
+def test_one_line_is_not_over_itself() -> None:
+    line = '<div style="line-height:0">{}</div>'
+    assert _texts(_parse(line.format("Net <b>income</b> rose."))) == ["Net income rose."]
+    for text in (
+        "Net<br>income",
+        'Net <b style="display:block">income</b>',
+        '<b style="display:block">Net</b> income',
+        f"Net <b>{'income ' * 14}</b>",
+        f"Net {'<b>income</b> ' * 14}",
+    ):
+        assert _texts(_parse(line.format(text))) == [], text
+
+
+def test_a_height_that_a_browser_ignores_hides_nothing() -> None:
+    for low in ("height:-1px", "max-height:-1px", "line-height:-1", "height:-0.5em"):
+        texts = _texts(_parse(f'<div style="{low}">Revenue rose.</div><div>One.</div>'))
+        assert texts == ["Revenue rose.", "One."], low
+
+
 def test_a_long_value_is_doubtful_and_read_in_linear_time() -> None:
     long = "1." * 500_000  # Quadratic work on it would take hours.
-    for name in ("margin", "left", "zoom", "font-size", "color"):
-        assert _texts(_parse(f'<div style="{name}:{long}">Draft</div><div>Up</div>')) == ["Up"]
+    for name in ("margin", "left", "zoom", "font-size", "color", "font", "font-family"):
+        for value in (long, "1/" * 500_000):
+            assert _texts(_parse(f'<div style="{name}:{value}">Draft</div><div>Up</div>')) == ["Up"]
 
 
 def test_a_visible_row_group_shows_in_a_collapsed_table() -> None:

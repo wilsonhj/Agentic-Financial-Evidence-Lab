@@ -553,22 +553,31 @@ _ABSOLUTE_UNITS = {
 }
 _DOWNWARD = ("margin", "margin-bottom", "margin-block", "margin-block-end", "-webkit-margin-after")
 _START = re.compile(r"(?:-webkit-)?(?:margin|padding)-(?:inline|start)")
-_LOW = re.compile(r"(?:max-)?(?:height|block-size)|-webkit-(?:max-)?logical-height")
-_HEIGHT = re.compile(
-    rf"(?:{_NUMBER}[a-z%]*+|auto|none|normal|initial|(?:min|max|fit)-content|stretch"
-    r"|inherit|unset|revert(?:-layer)?)?"
+# Text with no other style and in no other tags is as high as its lines, or lower.
+_PLAIN_STYLES = frozenset(
+    "background-color color font font-family font-size font-style font-weight text-align"
+    " text-decoration".split()
 )
-_SETS_FONT = re.compile(r"(?<![\w-])(font(?:-family)?)\s*+:([^;]*+)", re.IGNORECASE)
+_INLINE_TAGS = frozenset("a abbr acronym b cite em font i small span strong sub sup u".split())
+_PLAIN_TAGS = _INLINE_TAGS | {"body", "div", "html", "p"}
+_LOW = re.compile(r"(?:-webkit-)?(max-)?(?:height|block-size|logical-height)")
+# The values that a browser takes for the height of a box or of a line.
+_A_HEIGHT = (
+    rf"(?:(?!-(?![0.]*+(?![0-9.]))){_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|r?lh)?"
+    r"|.*\(.*|initial|inherit|unset|revert(?:-layer)?|"
+)
+_INTRINSIC = r"(?:min|max|fit)-content|stretch|-webkit-fill-available)"
+_HEIGHT = {
+    "": re.compile(rf"{_A_HEIGHT}auto|{_INTRINSIC}"),
+    "max-": re.compile(rf"{_A_HEIGHT}none|{_INTRINSIC}"),
+    "line-height": re.compile(rf"{_A_HEIGHT}normal)"),
+}
 # Their letters look like signs. "Segoe UI Symbol" shows letters.
 _SYMBOL_FONT = (
     r"(?:(?:wingdings|webdings|marlett|zapf ?dingbats|itc zapf dingbats|monotype sorts)(?![a-z])"
     r"|symbol(?=[\s'\"]*+(?:,|!|$)))"
 )
 _SYMBOLS = re.compile(rf"[\s'\"]*+{_SYMBOL_FONT}", re.IGNORECASE)
-_SYMBOLS_AFTER_SIZE = re.compile(
-    rf"(?:['\"]|[0-9](?:[a-z]{{1,4}}|%)?(?:\s*+/\s*+[^\s'\"]++)?\s)\s*+['\"]?{_SYMBOL_FONT}",
-    re.IGNORECASE,
-)
 _TINY_SIZE = {"in": 0.01, "cm": 0.03, "mm": 0.3, "pc": 0.1}
 # Sums of lengths, with the spaces that a browser needs. Others are not checked here.
 _SUM = (
@@ -589,6 +598,10 @@ _FONT_LOOK = re.compile(
     r"normal|italic|oblique|small-caps|bold(?:er)?|lighter|0*[1-9][0-9.]*|-?[0-9.]+deg"
     r"|(?:(?:ultra|extra|semi)-)?(?:condensed|expanded)"
 )
+_FONT_KINDS = {
+    **{"normal": "", "italic": "style", "oblique": "style", "small-caps": "variant"},
+    **dict.fromkeys(("bold", "bolder", "lighter"), "weight"),
+}
 _NO_FAMILY = "(?:inherit|initial|unset|revert|revert-layer|default)(?= ?(?:,|$))"
 _FAMILY = rf"(?:\"\"|''|(?!{_NO_FAMILY})(?:--|-?[a-z_\x80-\U0010ffff])[a-z0-9_\x80-\U0010ffff-]*+"
 _FAMILY += r"(?: (?:--|-?[a-z_\x80-\U0010ffff])[a-z0-9_\x80-\U0010ffff-]*+)*+)"
@@ -599,7 +612,7 @@ _HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
 _VARIABLE = re.compile(rf"(?<![a-z-])(?:var|env|attr){_HELD}")
 _TAKES_VARIABLE = re.compile(r"(?<![a-z-])var\( ?(--[^ (),]*+)")
 _SETS_VARIABLE = re.compile(r"(?<![^\s;{}])(--[^\s:;(){},]*+)\s*+:")
-_FALLBACK = re.compile(r"var\( ?(--[^ (),]*+) ?, ?([a-z-]++) ?\)")
+_FALLBACK = re.compile(r"var\( ?(--[^ (),]*+) ?(?:, ?([a-z-]++) ?)?\)")
 _COLOR_FUNCTION = re.compile(
     rf"(?<![a-z-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark){_HELD}"
 )
@@ -932,6 +945,7 @@ class _Style:
     tied: bool = False  # or as low as the box around it.
     low: bool = False  # What follows may lie over its text.
     thin: bool | None = None  # The same for its lines, or None as around it.
+    rough: bool = field(default=False, compare=False)  # Its text may have any height.
     symbols: bool | None = None  # Its font shows signs in place of letters, or as around it.
     anchors: bool = False  # Those with a place of their own in it are placed from its sides.
     placed_right: bool = False  # Its place is measured from the right side only.
@@ -966,6 +980,9 @@ class _OpenElement:
     changed: bool = False
     unboxed: bool = False  # It, or an element around it, has no box.
     thin: bool = False  # The lines in it may lie over each other.
+    low: bool = False  # It, or a box around it, may be too low for its text.
+    rough: bool = False  # Its text may have any height.
+    beside: bool = False  # It may stand next to what comes before it.
     symbols: bool = False  # Its letters look like signs.
     squeezes: bool = False  # It is a grid with a track that may be too small for text.
     holds_edge: bool = False  # Something in it clips its text, or has a background.
@@ -1001,12 +1018,21 @@ def _is_nil(attrs: Mapping[str, str | None]) -> bool:
     return (attrs.get("nil") or "").strip().lower() in ("true", "1")
 
 
+def _name_or_string(quoted: str) -> str:
+    return " wingdings " if _SYMBOLS.match(quoted[1:-1]) else ' "" '
+
+
 def _plain_css(css: str) -> str:
-    """The CSS in lower case, without its comments, and with '' for each URL and "" for a string."""
+    """The CSS in lower case, without its comments, and with '' for each URL and "" for a string.
+
+    The name of any symbol font stays, as one of them.
+    """
     return _CSS_STRING_OR_COMMENT.sub(
         # A string makes a value invalid; a comment only separates words.
         lambda found: (
-            (' "" ' if found[2] else "\\") if found[1] else " " if found[0][0] == "/" else " '' "
+            (_name_or_string(found[0]) if found[2] else "\\")
+            if found[1]
+            else " " if found[0][0] == "/" else " '' "
         ),
         css,
     ).lower()
@@ -1172,17 +1198,23 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
     if name == "font":  # The font family comes last.
         words = value.split(" ")
         look = 0
-        weight = False
+        kinds: list[str] = []
         while look < len(words) and _FONT_LOOK.fullmatch(words[look]):
             word = words[look]
-            numeric = word[0].isdigit() and not word.endswith("deg")
-            if numeric and (not re.fullmatch(_NUMBER, word) or not 1 <= float(word) <= 1000):
-                return "", True
-            if numeric or word in ("bold", "bolder", "lighter"):
-                if weight:
+            if word.endswith("deg"):  # Of a slant, right behind it.
+                angle = re.fullmatch(_NUMBER, word[:-3]) and abs(float(word[:-3])) <= 90
+                if not angle or not look or words[look - 1] != "oblique":
                     return "", True
-                weight = True
+            else:
+                kinds.append(_FONT_KINDS.get(word, "weight" if word[0].isdigit() else "width"))
+                if word[0].isdigit() and not (
+                    re.fullmatch(_NUMBER, word) and 1 <= float(word) <= 1000
+                ):
+                    return "", True
             look += 1
+        named = [kind for kind in kinds if kind]
+        if len(kinds) > 4 or len(named) > len(set(named)):  # Each may stand there once.
+            return "", True
         if look > len(words) - 2 or re.match("[-+.]?[0-9]", words[look + 1]):
             return "", False
         # A line height must follow the size, never a family name or a weight.
@@ -1254,14 +1286,14 @@ def _is_tiny(size: str, *, pixels: bool = False) -> bool:
 
 
 def _low_sizes(name: str, value: str) -> list[tuple[str, str]]:
-    """The heights that a declaration sets, by what they are of. An empty one is inherited."""
-    if _LOW.fullmatch(name):
-        return [("max" if "max-" in name else "", value)]
+    """The heights that a declaration sets, by what they are of."""
+    if box := _LOW.fullmatch(name):
+        return [(box[1] or "", value)]
     if name == "font" and value not in _INHERITS:  # It sets the usual height, or its own.
         found = _LINE_HEIGHT.search(value)
         return [("line-height", found[0].strip(" /") if found else "normal")]
     if name in ("font", "line-height"):
-        return [("line-height", "" if value in _INHERITS else value)]
+        return [("line-height", value)]
     return []
 
 
@@ -1275,18 +1307,13 @@ def _is_low(size: str, *, line: bool) -> bool:
     return float(known[1]) * (_PIXELS.get(known[2], 16) if known[2] or not line else 16) < 8
 
 
-def _shows_symbols(tag: str, attrs: Mapping[str, str | None]) -> bool | None:
-    """Whether its font shows signs in place of letters, or None if it sets no font."""
-    found = [("font-family", attrs.get("face") or "")] if tag == "font" and "face" in attrs else []
-    shows: bool | None = None
-    for name, value in found + _SETS_FONT.findall(attrs.get("style") or ""):
-        if value.strip().lower() in _INHERITS:
-            shows = None
-        elif name.lower() == "font":
-            shows = _SYMBOLS_AFTER_SIZE.search(value.split(",")[0]) is not None
-        else:
-            shows = _SYMBOLS.match(value) is not None
-    return shows
+def _family(font: str) -> str:
+    """The families in a valid font shorthand."""
+    words = _LINE_HEIGHT.sub("", font, count=1).split(" ")
+    look = 0
+    while look < len(words) and _FONT_LOOK.fullmatch(words[look]):
+        look += 1
+    return " ".join(words[look + 1 :])
 
 
 def _holds_script(script: str) -> bool:
@@ -1727,6 +1754,11 @@ def _style(
     clipped = (False, False)  # Whether that is important, and paint may be in the letters only.
     hangs = False  # Whether a line may start an inch or more to the left.
     cleared = (False, False)  # Whether that is important, and it surely has no color of its own.
+    # The same, and whether its font shows signs in place of letters, if it sets one.
+    face = (attrs.get("face") or "")[:_MAX_VALUE] if tag == "font" else ""
+    faces: tuple[bool, bool | None] = (False, _SYMBOLS.match(face) is not None if face else None)
+    # Nothing in its style may make its text higher than a line.
+    usual = tag != "font" or "size" not in attrs
     lows: dict[str, tuple[bool, bool | None]] = {}  # The same, and it may be too low for a line.
     places: dict[str, set[str]] = {}  # In a grid.
     tracks: dict[str, list[str]] = {}  # All that are set for one, by the rest of the name.
@@ -1785,9 +1817,10 @@ def _style(
                 hangs, may_hide = may_hide, _MAY_HIDE[name].fullmatch(both[-1]) is not None
             style.doubtful |= may_hide
         if name == "display" and (instead := _FALLBACK.fullmatch(value)):
-            # Nothing sets the variable, so that the value in its place counts.
-            if variables.isdisjoint(("?", instead[1])) and _VALID[name].fullmatch(instead[2]):
-                value = instead[2]
+            # Nothing sets the variable, so that the value in its place counts, if any.
+            other = "unset" if instead[2] is None else instead[2]
+            if variables.isdisjoint(("?", instead[1])) and _VALID[name].fullmatch(other):
+                value = other
         if _BESIDE.fullmatch(name):
             for side, far in _aside(name, value, unitless).items():
                 beside[side].take(far, bool(mark), "(" not in value)
@@ -1961,20 +1994,31 @@ def _style(
                     wins[part] = (bool(mark), setting)
             continue
         ignored = name == "font" and not _font_size(name, value, unitless)[0]
-        for of, height in () if ignored else _low_sizes(name, value):
+        if name in ("font", "font-family") and not ignored and (mark or not faces[0]):
+            family = _family(value) if name == "font" else value
+            if value in _INHERITS:
+                faces = (bool(mark), None)
+            elif name == "font" or value == "initial" or _FAMILIES.fullmatch(value):
+                faces = (bool(mark), _SYMBOLS.match(family) is not None)
+        heights = [] if ignored else _low_sizes(name, value)
+        usual = usual and (name in _PLAIN_STYLES or name == "line-height" or bool(heights))
+        for of, height in heights:
+            line = of == "line-height"
             plain_number = re.fullmatch(_NUMBER, height) and float(height) != 0
-            if (plain_number and of != "line-height" and not unitless) or not (
-                "(" in height or _HEIGHT.fullmatch(height)
-            ):
+            if (plain_number and not line and not unitless) or not _HEIGHT[of].fullmatch(height):
                 continue  # A browser ignores it.
             if mark or not lows.get(of, (False, None))[0]:
-                too_low = _is_low(height, line=of == "line-height") if height else None
+                too_low: bool | None = _is_low(height, line=line)
+                if line and height in _INHERITS:
+                    too_low = None
+                usual = usual and (too_low is not False or height in ("normal", "auto", "none"))
                 lows[of] = (bool(mark), too_low)
         if name in ("font", "font-size"):
             size, doubtful = _font_size(name, value, unitless)
             if size in ("own", "relative"):
                 factor = _font_factor(value, own=size == "own")
                 fonts[size] = min(fonts.get(size, math.inf), factor)
+                usual = usual and factor < 1  # A larger one, or one not known, counts as 1.
             value = size
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
@@ -2098,7 +2142,8 @@ def _style(
     style.tied = bool(ties.total())
     style.thin = lows.pop("line-height", (False, None))[1]
     style.low = not grown and least < 8 and any(may_be for _, may_be in lows.values())
-    style.symbols = _shows_symbols(tag, attrs)
+    style.symbols = faces[1]
+    style.rough = not usual or odd or bool(left_open) or style.doubtful
     if style.height is None and (tag in _CELLS or flat):
         style.height = 1000  # It is as high as its row, or takes its height from its width.
     # A formatting element may open again in every block, so its style stays small.
@@ -2127,8 +2172,7 @@ def _style(
     display = won.get("display", "")
     by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
     if tag in _SHOWABLE_TAGS and display not in ("", "by attribute", "revert", "revert-layer"):
-        # A variable that may be set, or the value in its place, may hide it again.
-        style.unseen = display == "?" and (bool(variables) or "," in css)
+        style.unseen = display == "?"  # Something that may be set may hide it again.
         style.doubtful = True
     # Browsers hide what such a box holds, unless it is part of a line.
     until_found = until = (attrs.get("hidden") or "").lower() == "until-found"
@@ -2413,7 +2457,12 @@ class _FilingHTMLParser(HTMLParser):
         self._root_hidden_by: dict[str, str] = {}  # By tag.
         self._text_at = -1  # Where the last text is that may show.
         self._low_from: int | None = None  # Where a box or a line starts that is too low for it.
-        self._overlaps_from = math.inf  # The same, if more text follows.
+        self._low_lines: float = 0  # How many lines that text may have,
+        self._lines_over: float = 0  # and how many of the usual height have followed.
+        self._lies_under = False  # Whether other text may lie over it.
+        self._low_is_rough = False  # Whether it may be of any height.
+        self._starts_line = True
+        self._line_length = 0
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -2504,14 +2553,40 @@ class _FilingHTMLParser(HTMLParser):
         self._run_has_letter = False
 
     def _note_overlap(self, data: str) -> None:
-        """Doubt the text from a box or a line that is too low for it, if more text follows."""
-        if self._low_from is not None:
-            self._overlaps_from = min(self._overlaps_from, self._low_from)
+        """Doubt the text of a box or a line that is too low for it, with what may lie over it.
+
+        That ends once as many lines of the usual height follow as it may have itself.
+        """
+        around = self._open[-1] if self._open else None
+        low = around is not None and (around.low or around.thin)
+        starts, self._starts_line = self._starts_line, False
         self._text_at = self._pos
-        if self._open and self._open[-1].thin:
-            self._low_from = self._pos if self._low_from is None else self._low_from
-            if len(data) > 80:  # It may fill more than one line.
-                self._overlaps_from = min(self._overlaps_from, self._pos)
+        if self._low_from is not None and (starts or not low):
+            solid = starts and not (low or self._table_stack or self._floats_at)
+            solid = solid and not (around and around.beside)
+            if solid and self._lines_over >= self._low_lines:
+                self._doubtful_ranges.append((self._low_from, self._pos))
+                self._low_from = None
+            else:
+                self._lies_under = True
+                if solid:
+                    left, font = self._changed[-1][1:3] if self._changed else (1.0, 1.0)
+                    # A line of its own height that is not too low has at least 0.4 of the usual.
+                    share = 0.4 if around and around.rough else 1
+                    self._lines_over += min(left * font, 1) * share
+        if around and around.thin and not around.low:
+            self._line_length = len(data) + (0 if starts else self._line_length)
+            if starts or self._low_from is None:
+                self._note_low(self._pos, 1)
+            if self._line_length > 80:  # It may fill more than one line.
+                self._lies_under = True
+
+    def _note_low(self, start: int, lines: int) -> None:
+        """Note text that is higher than its box or line. What follows may lie over it."""
+        if self._low_from is None:
+            self._low_from, self._low_lines, self._lies_under = start, 0, False
+        self._low_from, self._lines_over = min(self._low_from, start), 0
+        self._low_lines += math.inf if self._low_is_rough or self._table_stack else lines
 
     def _open_element(self, tag: str, attrs: Mapping[str, str | None]) -> None:
         # A tag inside a <template> does not end an element outside it.
@@ -2816,6 +2891,13 @@ class _FilingHTMLParser(HTMLParser):
         thin = style.thin if style.box or not style.thin else None
         self._open[-1].thin = parent.thin if thin is None else thin
         self._open[-1].symbols = parent.symbols if style.symbols is None else style.symbols
+        self._open[-1].low = parent.low or (style.low and style.box)
+        self._open[-1].rough = parent.rough or style.rough or tag not in _PLAIN_TAGS
+        self._open[-1].beside = parent.beside or style.lays or style.floats or style.inline
+        if self._open[-1].low or self._open[-1].thin:
+            within = (parent.low or parent.thin) and (self._low_is_rough or tag not in _INLINE_TAGS)
+            self._low_is_rough = self._open[-1].rough or within
+        self._starts_line |= style.box
         # The background of the page is that of <html>, or else that of <body>.
         html = self._innermost("html") if tag == "body" else -1
         apart = html >= 0 and (self._open[html].style.papers or {None}) != {None}
@@ -3192,9 +3274,7 @@ class _FilingHTMLParser(HTMLParser):
     def _record_hidden(self, element: _OpenElement) -> None:
         style = element.style
         if style.low and style.box and self._text_at >= element.start and not self._inert_at:
-            self._low_from = min(
-                element.start, element.start if self._low_from is None else self._low_from
-            )
+            self._note_low(element.start, 1 + (self._pos - element.start) // 20)
         if element.covers:
             start, end = self._covers or (0, self._pos)
             self._covers = max(start, element.start), min(end, self._pos)
@@ -3331,8 +3411,8 @@ class _FilingHTMLParser(HTMLParser):
             text = self.canonical_text
             start, end = self._covers
             self._root.doubtful |= bool(text[:start].strip() or text[end:].strip())
-        if self._overlaps_from < self._pos:
-            self._doubtful_ranges.append((int(self._overlaps_from), self._pos))
+        if self._low_from is not None and self._lies_under:
+            self._doubtful_ranges.append((self._low_from, self._pos))
         if self._root.doubtful:
             self._doubtful_ranges = [(0, self._pos)]
         for sheet in self._sheets:
@@ -3466,6 +3546,10 @@ class _FilingHTMLParser(HTMLParser):
                 self._newline()
             return
         before = self._pos
+        if tag not in _INLINE_TAGS:
+            self._starts_line = True
+            if self._open and (self._open[-1].low or (self._open[-1].thin and tag != "br")):
+                self._low_is_rough = True
         if tag in _BLOCK_TAGS:
             self._newline()
         self._block_ended = False
@@ -3616,6 +3700,7 @@ class _FilingHTMLParser(HTMLParser):
         self._block_ended = self._line_ended = False
         self._close_element(tag)
         breaks = breaks or self._line_ended
+        self._starts_line |= breaks or tag not in _INLINE_TAGS
         if breaks or (tag in _ENDS_PARAGRAPH and (self._block_ended or not inline)):
             self._end_run(self._pos)
         if tag == "template":  # It ends the table and the heading left open in it.
