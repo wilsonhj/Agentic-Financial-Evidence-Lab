@@ -558,6 +558,11 @@ _PLAIN_STYLES = frozenset(
     "background-color color font font-family font-size font-style font-weight text-align"
     " text-decoration".split()
 )
+# So it is between margins that leave it enough room.
+_SPACED = re.compile(r"(margin|padding)(-top|-bottom|-left|-right)?")
+_SPACE = re.compile(rf"auto|0|({_NUMBER})(p[txc]|in|cm|mm|q|r?em)")
+_FONT_UNIT = re.compile(r"\(|(?<=[0-9.])[a-z%]+")
+_FONT_UNITS = frozenset("px pt pc in cm mm q em %".split())
 _INLINE_TAGS = frozenset("a abbr acronym b cite em font i small span strong sub sup u".split())
 _PLAIN_TAGS = _INLINE_TAGS | {"body", "div", "html", "p"}
 _LOW = re.compile(r"(?:-webkit-)?(max-)?(?:height|block-size|logical-height)")
@@ -946,6 +951,9 @@ class _Style:
     low: bool = False  # What follows may lie over its text.
     thin: bool | None = None  # The same for its lines, or None as around it.
     rough: bool = field(default=False, compare=False)  # Its text may have any height.
+    padded: bool = field(default=False, compare=False)  # Its text may start lower in it.
+    inset: float = field(default=0.0, compare=False)
+    """How many pixels narrower than the box around it it is, at most."""
     symbols: bool | None = None  # Its font shows signs in place of letters, or as around it.
     anchors: bool = False  # Those with a place of their own in it are placed from its sides.
     placed_right: bool = False  # Its place is measured from the right side only.
@@ -982,6 +990,7 @@ class _OpenElement:
     thin: bool = False  # The lines in it may lie over each other.
     low: bool = False  # It, or a box around it, may be too low for its text.
     rough: bool = False  # Its text may have any height.
+    inset: float = 0.0  # How many pixels narrower than the page it is, at most.
     beside: bool = False  # It may stand next to what comes before it.
     symbols: bool = False  # Its letters look like signs.
     squeezes: bool = False  # It is a grid with a track that may be too small for text.
@@ -1295,6 +1304,13 @@ def _low_sizes(name: str, value: str) -> list[tuple[str, str]]:
     if name in ("font", "line-height"):
         return [("line-height", value)]
     return []
+
+
+def _space(value: str) -> float | None:
+    """The widest of these margins in pixels, or None if one is negative or not known."""
+    sides = [_SPACE.fullmatch(side) for side in value.split(" ")]
+    widths = [float(side[1] or 0) * _PIXELS[side[2] or ""] if side else -1 for side in sides]
+    return max(widths) if min(widths) >= 0 else None
 
 
 def _is_low(size: str, *, line: bool) -> bool:
@@ -2001,7 +2017,13 @@ def _style(
             elif name == "font" or value == "initial" or _FAMILIES.fullmatch(value):
                 faces = (bool(mark), _SYMBOLS.match(family) is not None)
         heights = [] if ignored else _low_sizes(name, value)
-        usual = usual and (name in _PLAIN_STYLES or name == "line-height" or bool(heights))
+        if margin := _SPACED.fullmatch(name):
+            widest = _space(value)
+            usual = usual and widest is not None
+            style.padded |= margin[1] == "padding"
+            style.inset += 0 if margin[2] in ("-top", "-bottom") else 2 * (widest or 0)
+        elif name not in _PLAIN_STYLES and name != "line-height" and not heights:
+            usual = False
         for of, height in heights:
             line = of == "line-height"
             plain_number = re.fullmatch(_NUMBER, height) and float(height) != 0
@@ -2018,7 +2040,8 @@ def _style(
             if size in ("own", "relative"):
                 factor = _font_factor(value, own=size == "own")
                 fonts[size] = min(fonts.get(size, math.inf), factor)
-                usual = usual and factor < 1  # A larger one, or one not known, counts as 1.
+                # A larger one counts as 1, and one that is not known as the least it may be.
+                usual = usual and factor < 1 and _FONT_UNITS.issuperset(_FONT_UNIT.findall(value))
             value = size
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
@@ -2461,7 +2484,8 @@ class _FilingHTMLParser(HTMLParser):
         self._lines_over: float = 0  # and how many of the usual height have followed.
         self._lies_under = False  # Whether other text may lie over it.
         self._low_is_rough = False  # Whether it may be of any height.
-        self._starts_line = True
+        self._starts_line = True  # Whether the next text may start a line,
+        self._surely_starts_line = False  # and whether it does.
         self._line_length = 0
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
@@ -2560,9 +2584,10 @@ class _FilingHTMLParser(HTMLParser):
         around = self._open[-1] if self._open else None
         low = around is not None and (around.low or around.thin)
         starts, self._starts_line = self._starts_line, False
+        surely, self._surely_starts_line = self._surely_starts_line, False
         self._text_at = self._pos
         if self._low_from is not None and (starts or not low):
-            solid = starts and not (low or self._table_stack or self._floats_at)
+            solid = surely and not (low or self._table_stack or self._floats_at)
             solid = solid and not (around and around.beside)
             if solid and self._lines_over >= self._low_lines:
                 self._doubtful_ranges.append((self._low_from, self._pos))
@@ -2892,12 +2917,22 @@ class _FilingHTMLParser(HTMLParser):
         self._open[-1].thin = parent.thin if thin is None else thin
         self._open[-1].symbols = parent.symbols if style.symbols is None else style.symbols
         self._open[-1].low = parent.low or (style.low and style.box)
-        self._open[-1].rough = parent.rough or style.rough or tag not in _PLAIN_TAGS
+        host = parent if around >= 0 else _OpenElement(tag, 0, _Style())
+        self._open[-1].inset = host.inset + style.inset
+        self._open[-1].rough = (
+            host.rough
+            or style.rough
+            or tag not in _PLAIN_TAGS
+            or self._open[-1].inset > 200  # Its text may take more lines than usual.
+        )
         self._open[-1].beside = parent.beside or style.lays or style.floats or style.inline
         if self._open[-1].low or self._open[-1].thin:
-            within = (parent.low or parent.thin) and (self._low_is_rough or tag not in _INLINE_TAGS)
-            self._low_is_rough = self._open[-1].rough or within
+            within = (host.low or host.thin) and (self._low_is_rough or tag not in _INLINE_TAGS)
+            self._low_is_rough = self._open[-1].rough or style.padded or within
         self._starts_line |= style.box
+        self._surely_starts_line |= style.alone and not (
+            self._open[-1].beside or self._open[-1].unshown
+        )
         # The background of the page is that of <html>, or else that of <body>.
         html = self._innermost("html") if tag == "body" else -1
         apart = html >= 0 and (self._open[html].style.papers or {None}) != {None}
@@ -3548,6 +3583,7 @@ class _FilingHTMLParser(HTMLParser):
         before = self._pos
         if tag not in _INLINE_TAGS:
             self._starts_line = True
+            self._surely_starts_line |= tag == "br" and not {"style", "hidden"} & attr_map.keys()
             if self._open and (self._open[-1].low or (self._open[-1].thin and tag != "br")):
                 self._low_is_rough = True
         if tag in _BLOCK_TAGS:

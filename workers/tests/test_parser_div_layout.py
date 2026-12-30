@@ -3278,6 +3278,10 @@ def test_text_that_a_low_box_cannot_reach_is_cited() -> None:
         'style="height:0"><h1>Note.</h1>',
         'style="height:0;font-size:60px">Note.',
         'style="height:0;font-size:9px;font-size:60px">Note.',
+        *(
+            f'style="height:0;font-size:{size}">Note.'
+            for size in ("calc(0.9em + 5em)", "max(0.9em,6em)", "1.9ic", "1.5vw", "0.9rem", "large")
+        ),
         'style="height:0"><font size="7">Note.</font>',
         'style="height:0;line-height:9">Note.',
         'style="height:0;padding-top:40px">Note.',
@@ -3288,6 +3292,38 @@ def test_text_that_a_low_box_cannot_reach_is_cited() -> None:
     for around in ('<div style="width:20px">', "<h1>", '<div style="font-size:60px">'):
         low = f'{around}<div style="height:0">Note.</div></{around[1:4].strip(" >")}>'
         assert "Two." not in _texts(_parse(low + "<div>One.</div><div>Two.</div>")), around
+
+
+def test_text_that_a_low_box_cannot_reach_is_cited_in_any_page() -> None:
+    lines = "<div>One.</div><div>Two.</div><div>Three.</div><div>Four.</div>"
+    for low in ("height:0", "line-height:0"):
+        page = f'<div style="{low}">Note.</div>{lines}'
+        for whole in (page, f"<!DOCTYPE html>{page}", f"<html><body>{page}</body></html>"):
+            spans = parse_filing(whole.encode()).spans
+            assert [span.text for span in spans] == ["Two.", "Three.", "Four."], whole
+        for style in ("margin:20px", "margin:0 auto", "padding:0 0.5in", "margin-top:300pt"):
+            assert _texts(_parse(f'<div style="{style}">{page}</div>'))[-1:] == ["Four."], style
+        # In a narrow column it may take any number of lines.
+        for style in ("margin:0 101px", "padding-left:20%", "margin-left:inherit", "margin:9vw"):
+            assert _texts(_parse(f'<div style="{style}">{page}</div>')) == [], style
+        nested = '<div style="padding:0 30px">' * 4 + page + "</div>" * 4
+        assert _texts(_parse(nested)) == []
+        padded = page.replace(low, f"{low};padding-top:60px")
+        assert _texts(_parse(padded)) == []
+
+
+def test_only_new_lines_end_the_reach_of_a_low_box() -> None:
+    low = '<div style="height:0">Note.</div>'
+    for line in (
+        *("One <s>two</s> three", "One <ins>two</ins> three", "One <code>two</code> three"),
+        *("One<wbr>two<wbr>three", "One <span>two</span> three", "One <img> two <img> three"),
+        *("One <div hidden>x</div> two", 'One<br style="display:none">two', "One <x-a>two</x-a>"),
+        'One <div style="display:inline">two</div> <div style="display:inline">three</div>',
+        'One <div style="display:inline-block">two</div>',
+    ):
+        assert _texts(_parse(f"{low}<div>{line}</div>")) == [], line
+        assert _texts(_parse(f"{low}<div>{line}</div><div>Next.</div>")) == ["Next."], line
+    assert _texts(_parse(f"{low}<div>One.<br>Two.</div><div>Next.</div>"))[-1] == "Next."
 
 
 def test_one_line_is_not_over_itself() -> None:
