@@ -530,6 +530,7 @@ _CLIPPED = (
         '<span style="position:fixed">x</span>',
         "<br>",
         '<img src="x" width="1" height="1">',
+        "<wbr>",
     ],
 )
 def test_what_stands_between_two_cells_ends_their_row(between: str) -> None:
@@ -538,6 +539,13 @@ def test_what_stands_between_two_cells_ends_their_row(between: str) -> None:
     assert "Costs 1" not in _texts(
         _parse(_CLIPPED.format(60, f'<div style="display:table-cell">{cells}</div>'))
     )
+
+
+def test_what_has_no_box_ends_no_row_of_cells() -> None:
+    for tag in ("br", 'img src="x" width="9" height="9"', 'input type="image"'):
+        for hiding in ('style="display:none"', "hidden", 'style="display:contents"'):
+            cells = ('<div style="display:table-cell">A</div>' + f"<{tag} {hiding}>") * 3
+            assert "Costs 1" in _texts(_parse(_CLIPPED.format(60, cells))), (tag, hiding)
 
 
 def test_what_a_grid_row_of_told_height_holds_does_not_make_it_higher() -> None:
@@ -592,7 +600,7 @@ def test_a_column_tells_how_wide_its_cells_are() -> None:
         ('<colgroup><col width="50">', one, 90, False),
         ('<col width="20%">', one, 90, False),
         ('<col><col width="50">', two, 90, False),
-        ('<col width="50"><col width="390">', two, 90, True),
+        ('<col width="50"><col width="330">', two, 110, True),
         ('<col span="2" width="50">', two, 90, False),
         ('<col width="50" span="2">', f"<td colspan=2>{_LONG}</td>", 90, False),
         ('<col width="0">', one, 90, False),
@@ -601,6 +609,30 @@ def test_a_column_tells_how_wide_its_cells_are() -> None:
         # A cell of an earlier row, or one that does not show, moves it.
         ('<col><col width="50">', f"<td rowspan=2>x</td><td>y</td><tr>{one}", 100, False),
         ('<col width="50"><col width="390">', f"<td hidden>x</td>{one}", 90, False),
+        # It is over at the end of its group.
+        (
+            '<col width="50"><col width="330">',
+            f"<td rowspan=3>x</td></tbody><tbody><tr>{one}",
+            90,
+            False,
+        ),
+        (
+            '<col width="330"><col width="50">',
+            f"<td rowspan=0>x</td><td>y</td></tbody><tbody><tr>{one}",
+            130,
+            True,
+        ),
+        # A slash at the end of a tag does nothing.
+        ('<col width="10"><col width="50"><col width="300">', f"<td/>{one}", 100, False),
+        ('<col width="50"><col width="330">', f"<td/>{one}", 110, True),
+        ('<colgroup width="50"/><colgroup width="330"/>', two, 110, True),
+        ('<col width="330"><col width="50">', f"<td rowspan=2>x</td><tr/>{one}", 110, False),
+        # The columns become narrower if there is no room for them.
+        ('<col width="300">' * 6, one + "<td>x</td>" * 5, 100, False),
+        ('<col width="100">' * 4, one + "<td>x</td>" * 3, 230, True),
+        # The cell goes on over a column that tells nothing.
+        ('<col width="50">', f"<td>x</td><td>y</td><tr><td colspan=2>{_LONG}</td>", 110, True),
+        ('<col width="50">', f"<td colspan=2>{_LONG}</td>", 110, False),
         # These tell nothing.
         ("<col>", one, 90, True),
         ('<col width="50" style="width:auto">', one, 90, True),
@@ -694,6 +726,7 @@ def test_a_cell_that_spans_rows_ends_with_the_last_of_them() -> None:
         ("3", "", 80, False),
         ("3", "", 120, True),
         ("3", f"</tbody><tbody>{more}", 145, False),
+        ("2", f"<tbody>{more}", 145, False),
         # One that does not show is no row.
         ("2", f"<tr hidden><td>h</td>{more}", 120, False),
         ("3", f"<tr hidden><td>h</td>{more}", 120, True),

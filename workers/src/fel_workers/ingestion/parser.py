@@ -1188,6 +1188,7 @@ class _Columns:
     """Up to which row an earlier cell takes up a column."""
     row: int = -1  # The row that is looked at,
     taken: int = 0  # and how many columns its cells have taken up.
+    most: int = 0  # In how many columns a cell has started so far.
 
     def following(self, row: int) -> int:
         """The column of the next cell in a row."""
@@ -3795,7 +3796,8 @@ class _FilingHTMLParser(HTMLParser):
                 set_around=functools.partial(self._is_set_around, tag),
                 unitless=not self._doctype,
             )
-            if self._open[table].limited_at >= 0 and not style.gone:
+            opens = not self._slashed  # Or else it opens again.
+            if self._open[table].limited_at >= 0 and not style.gone and opens:
                 self._note_columns(self._open[table], tag, attrs, style, group > table)
             # A column paints if its table shows, whatever its own visibility or opacity.
             paints = not (self._inert_at or style.gone or in_gone)
@@ -3824,8 +3826,6 @@ class _FilingHTMLParser(HTMLParser):
             clipped = (
                 line_part and self._open[here].limited_at >= 0 and not self._open[here].unboxed
             )
-            if clipped:
-                self._laid_by(self._open[here]).run = None
             # Direct flex and grid items are boxes, including unstyled images.
             layout_image = (
                 clipped
@@ -3845,8 +3845,15 @@ class _FilingHTMLParser(HTMLParser):
                     set_around=functools.partial(self._is_set_around, tag),
                     unitless=not self._doctype,
                 )
-            if clipped and not (void_style.unboxed if void_style else "hidden" in attrs):
+            gone = "hidden" in attrs
+            if void_style is not None:
+                gone = void_style.unboxed or void_style.contents
+            if clipped and not gone:
                 holder = self._open[here]
+                host = self._laid_by(holder)
+                if tag == "wbr" and host.run is not None:
+                    self._line_high = max(self._line_high, holder.strut)
+                host.run = None
                 if void_style is not None:
                     page = self._open_at["html"]
                     page_font = self._open[page[0]].font_pixels if page else 16
@@ -4002,8 +4009,9 @@ class _FilingHTMLParser(HTMLParser):
             if tag == "form" and template < 0:
                 self._form = len(self._open)
             self._push(tag, style, frozenset(attrs.items()))
-            if tag in _CELLS and self._open[-1].limited_at >= 0 and not self._open[-1].unboxed:
-                self._take_columns(attrs)
+            if tag in _CELLS and self._open[-1].limited_at >= 0:
+                if not (self._open[-1].unboxed or self._open[-1].before):
+                    self._take_columns(attrs)
             if tag == "table" and self._open[-1].limited_at >= 0 and not self._open[-1].unboxed:
                 self._open[-1].cell_padding = _pixels_of(attrs, "cellpadding")
                 # About as much as usual counts with each row.
@@ -4567,9 +4575,11 @@ class _FilingHTMLParser(HTMLParser):
         told = [
             _line_width(width, around, table.letter) if width else 0 for width in columns.widths
         ]
-        own = told[first : first + _columns_of(attrs, "colspan")]
-        if own and all(own):
-            return f"width:{sum(own):.2f}px;"
+        after = first + _columns_of(attrs, "colspan")
+        own = told[first:after]
+        if own and all(own) and min(after, columns.most) <= len(told):
+            # They become narrower if there is no room for all of them.
+            return f"width:{sum(own) * min(around / sum(told), 1):.2f}px;"
         # It takes no more than what the others leave.
         rest = sum(told) - sum(own)
         return f"width:{max(around - rest, 1):.2f}px;" if rest else ""
@@ -4580,6 +4590,7 @@ class _FilingHTMLParser(HTMLParser):
         if (columns := table.columns) is None:
             return
         first = columns.following(table.rows)
+        columns.most = max(columns.most, first + 1)
         columns.taken = first + _columns_of(attrs, "colspan")
         if (spans := _rows_of(attrs.items())) > 1:
             for column in range(first, min(columns.taken, _MAX_COLUMNS)):
@@ -4695,6 +4706,8 @@ class _FilingHTMLParser(HTMLParser):
         if self._is_apart(element):
             element.word, self._word = self._word, 0
             self._end_line()
+            if element.tag in _ROW_GROUPS and (at := self._innermost("table")) >= 0:
+                self._end_group(self._open[at])  # The rows before it may have no tag for theirs.
             cleared = 0 if element.float_at else self._floats.below(element.style.clears)
             alone = element.style.flow_root or element.outer_line or element.row_end is not None
             if alone or element.tag in ("table", *_CELLS):
@@ -4728,6 +4741,13 @@ class _FilingHTMLParser(HTMLParser):
             if style.table_part in ("table", "inline-table") and element.tag != "table":
                 self._down += 0 if style.cells_join else style.cells_apart
         element.began = element.most = element.row_top = self._down
+
+    def _end_group(self, table: _OpenElement) -> None:
+        """No cell goes on below the group of rows that it is in."""
+        if table.spans:
+            self._down, table.spans = max(self._down, *table.spans.values()), None
+        if table.columns:
+            table.columns.held.clear()
 
     def _is_cell(self, element: _OpenElement, outside: _OpenElement) -> bool:
         """Whether it stands beside the other cells of a row."""
@@ -4767,8 +4787,7 @@ class _FilingHTMLParser(HTMLParser):
             self._down = max(self._down, element.most)
         elif element.tag in ("table", *_ROW_GROUPS):
             # No cell goes on below the group that it is in.
-            if table.spans:
-                self._down, table.spans = max(self._down, *table.spans.values()), None
+            self._end_group(table)
         elif style.table_part in ("table", "inline-table") and element.run is None:
             # What is no cell of it stands in one all the same.
             self._down += 0 if style.cells_join else style.cells_apart
@@ -4800,7 +4819,7 @@ class _FilingHTMLParser(HTMLParser):
         far = max(told or 0, least)
         if element.tag in ("img", "embed", "input"):
             self._margin = 0  # Its top and bottom margins cannot collapse through it.
-        if element.tag == "tr":
+        if element.tag == "tr" and element.before is None:
             if table.spans:
                 self._down = max(self._down, table.spans.pop(table.rows, 0))
             table.rows += 1
