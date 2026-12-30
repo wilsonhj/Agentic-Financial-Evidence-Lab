@@ -3455,6 +3455,53 @@ def test_a_long_word_can_overflow_a_thin_line_without_wrapping() -> None:
     assert _texts(_parse(split.replace("width:", "overflow-wrap:normal;width:"))) == []
 
 
+def test_a_style_that_keeps_spaces_may_still_wrap_a_low_line() -> None:
+    page = '<div style="line-height:0;width:80px;{}">Revenue declined last quarter.</div>'
+    lines = page.replace("Revenue declined", "Rev.\nNet").replace("80px", "400px")
+    for style in ("preserve", "preserve-breaks", "break-spaces", "preserve!important", "foo"):
+        kept = f"white-space-collapse:{style}"
+        assert _texts(_parse(page.format(kept))) == [], style
+        assert _texts(_parse(lines.format(f"white-space:normal;{kept}"))) == [], style
+        assert _texts(_parse(lines.format(f"white-space:nowrap;{kept}"))) == [], style
+    long = f'<div style="line-height:0;white-space-collapse:preserve">{"Costs fell. " * 20}</div>'
+    assert _texts(_parse(long)) == []
+
+
+def test_only_the_size_that_counts_tells_whether_a_low_line_wraps() -> None:
+    text = "Revenue declined last quarter."
+    page = '<div style="line-height:0;width:400px;font-size:{}">' + text + "</div>"
+    for size in (
+        *("inherit", "initial", "unset", "60px;font-size:10px", "10px!important;font-size:60px"),
+        *("10px;font-size:60foo", "60px;font:9pt Arial", "60px;font-size:inherit"),
+    ):
+        assert _texts(_parse(page.format(size))) == [text], size
+    for size in ("10px;font-size:60px", "60px!important;font-size:10px", "60px;font-size:var(--x)"):
+        assert _texts(_parse(page.format(size))) == [], size
+    low = '<div style="height:0;font-size:{}">Note.</div><div>One.</div><div>Two.</div>'
+    assert _texts(_parse(low.format("60px;font-size:16px"))) == ["Two."]
+    assert _texts(_parse(low.format("16px;font-size:60px"))) == []
+
+
+def test_other_blocks_start_a_line_after_a_low_box() -> None:
+    low = '<div style="height:0">Note.</div>'
+    for tag in "address article blockquote dd dt li section center figure header main ul".split():
+        blocks = f"<{tag}>One.</{tag}><{tag}>Two.</{tag}>"
+        assert _texts(_parse(low + blocks + "<p>Up.</p>")) == ["Two.", "Up."], tag
+        inline = blocks.replace(f"<{tag}>", f'<{tag} style="display:inline">')
+        assert _texts(_parse(f"{low}<div>{inline}</div>")) == [], tag
+        floating = blocks.replace(f"<{tag}>", f'<{tag} style="float:left">')
+        assert _texts(_parse(low + floating)) == [], tag
+    items = "<ul><li>One.</li><li>Two.</li><li>Three.</li></ul><div>Next.</div>"
+    assert _texts(_parse(low + items)) == ["Two.", "Three.", "Next."]
+
+
+def test_all_from_another_function_hides_no_less() -> None:
+    page = '<div style="visibility:hidden"><p style="all:{}">Draft</p></div>'
+    for value in ("env(safe-area-inset-top)", "var(--x, var(--y))", "attr(a)"):
+        on_main = "Draft" if value.startswith("var") else None
+        assert on_main or _texts(_parse(page.format(value))) == [], value
+
+
 def test_one_line_is_not_over_itself() -> None:
     line = '<div style="line-height:0">{}</div>'
     assert _texts(_parse(line.format("Net <b>income</b> rose."))) == ["Net income rose."]
@@ -3908,6 +3955,7 @@ def test_text_that_blends_into_a_translucent_background_gives_no_new_passage() -
         ("border:1px solid;border-image:linear-gradient(red 0%, blue 100%) 30", False),
         ("border:1px solid;border-image:url(a/b/c99.png) 30/9px/5px", False),
         ("backdrop-filter:none", False),
+        *(("outline:1px solid var(--c, var(--d))", False), ("outline:1px solid attr(a)", False)),
         *(("margin-bottom:calc(9em - 40px)", True), ("margin-bottom:calc(9px * cos(9))", True)),
         *(("margin-bottom:calc(2 * 4px)", False), ("margin:0 0 max(((((1px)))), 2px)", True)),
     ],

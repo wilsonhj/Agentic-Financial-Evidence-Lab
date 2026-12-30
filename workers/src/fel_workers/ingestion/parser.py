@@ -574,7 +574,18 @@ _BREAK_STYLE = re.compile(
 )
 _FONT_UNITS = frozenset("px pt pc in cm mm q em %".split())
 _INLINE_TAGS = frozenset("a abbr acronym b cite em font i small span strong sub sup u".split())
-_PLAIN_TAGS = _INLINE_TAGS | {"body", "div", "html", "p", "ix:nonnumeric", "ix:nonfraction"}
+_PLAIN_TAGS = (
+    _INLINE_TAGS
+    | {"body", "div", "html", "p", "ix:nonnumeric", "ix:nonfraction"}
+    | frozenset(
+        "address article aside blockquote center dd dir dl dt figcaption figure footer form header"
+        " hgroup li main menu nav ol section summary ul".split()
+    )
+)
+# These leave some room beside what they hold.
+_INSET_TAGS = frozenset("blockquote dd dir dl figure menu ol ul".split())
+# These are blocks unless a style tells otherwise. The parts of a table are not told apart here.
+_LINE_TAGS = _ENDS_PARAGRAPH - {"caption", "details", "dialog", "search", "table", "tr"}
 _LOW = re.compile(r"(?:-webkit-)?(max-)?(?:height|block-size|logical-height)")
 _LINE_WIDTH = re.compile(r"(min-|max-)?(?:width|inline-size)|-webkit-(min-|max-)?logical-width")
 # The values that a browser takes for the height of a box or of a line.
@@ -628,7 +639,7 @@ _HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
 _VARIABLE = re.compile(rf"(?<![a-z-])(?:var|env|attr){_HELD}")
 _TAKES_VARIABLE = re.compile(r"(?<![a-z-])var\( ?(--[^ (),]*+)")
 _SETS_VARIABLE = re.compile(r"(?<![^\s;{}])(--[^\s:;(){},]*+)\s*+:")
-_VARIABLE = re.compile(r"var\( ?(--[^ (),]*+) ?(?:,([^()]*+))?\)")
+_ONE_VARIABLE = re.compile(r"var\( ?(--[^ (),]*+) ?(?:,([^()]*+))?\)")
 _FALLBACK = re.compile(r"var\( ?(--[^ (),]*+) ?(?:, ?([a-z-]++) ?)?\)")
 _COLOR_FUNCTION = re.compile(
     rf"(?<![a-z-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark){_HELD}"
@@ -1356,7 +1367,8 @@ def _line_width(value: str, around: float, letter: float) -> float:
 
 def _font_scale(value: str, *, own: bool) -> float:
     """How large a font size may be: next to that around it, or else to the usual one."""
-    if value in ("medium", "small", "x-small", "xx-small", "smaller"):
+    named = "medium small x-small xx-small smaller".split()
+    if value in _FONT_NAMES or value in (*_INHERITS, *named):
         return 1
     units = set(_FONT_UNIT.findall(_LINE_HEIGHT.sub("", value)))
     if not units or not units <= _FONT_UNITS:
@@ -1831,6 +1843,8 @@ def _style(
     usual = tag != "font" or "size" not in attrs
     lows: dict[str, tuple[bool, bool | None]] = {}  # The same, and it may be too low for a line.
     widths: dict[str, tuple[bool, str]] = {}  # The same for its widths, by what they limit.
+    scaled = False  # Whether an important size counts.
+    keeps_spaces = False
     keeps_lines = tag in ("listing", "plaintext", "pre", "textarea", "xmp")
     customs: dict[str, str] = {}  # The variables that it sets itself.
     places: dict[str, set[str]] = {}  # In a grid.
@@ -2069,7 +2083,7 @@ def _style(
             continue
         ignored = name == "font" and not _font_size(name, value, unitless)[0]
         if name in ("font", "font-family") and not ignored and (mark or not faces[0]):
-            if name == "font-family" and (stands := _VARIABLE.fullmatch(value)):
+            if name == "font-family" and (stands := _ONE_VARIABLE.fullmatch(value)):
                 if stands[1] in customs:
                     value = customs[stands[1]].lower()
                 elif variables.isdisjoint(("?", stands[1])):
@@ -2109,12 +2123,13 @@ def _style(
                 factor = _font_factor(value, own=size == "own")
                 fonts[size] = min(fonts.get(size, math.inf), factor)
                 scale = _font_scale(value, own=size == "own")
-                style.scale = (
-                    max(style.scale[0], scale if size == "own" else 0),
-                    max(style.scale[1], scale if size == "relative" else 0),
-                )
-                # A larger one counts as 1, and one that is not known as the least it may be.
-                usual = usual and factor < 1 and _FONT_UNITS.issuperset(_FONT_UNIT.findall(value))
+                if mark or not scaled:
+                    scaled = bool(mark)
+                    earlier = style.scale if doubtful else (0.0, 0.0)  # It may count after all.
+                    style.scale = (
+                        max(earlier[0], scale if size == "own" else 0),
+                        max(earlier[1], scale if size == "relative" else 0),
+                    )
             value = size
             name, style.doubtful = "font-size", style.doubtful or doubtful
         elif name in _VALID and "(" in value:
@@ -2150,8 +2165,7 @@ def _style(
             allowed = _HEIGHT["max-" if limit == "max-" else ""]
             if allowed.fullmatch(value) and (mark or not widths.get(limit, (False, ""))[0]):
                 widths[limit] = (bool(mark), value)
-        if name == "white-space-collapse" and value != "collapse":
-            keeps_lines = True
+        keeps_spaces |= name == "white-space-collapse" and value != "collapse"
         if name in _BOX and name != "line-height":
             length = _SIZE.fullmatch(value)
             told = length is not None and length[2] in ("px", "pt", "pc", "in", "cm", "mm", "q")
@@ -2246,7 +2260,7 @@ def _style(
     style.thin = lows.pop("line-height", (False, None))[1]
     style.low = not grown and least < 8 and any(may_be for _, may_be in lows.values())
     style.symbols = faces[1]
-    style.rough = not usual or odd or bool(left_open) or style.doubtful
+    style.rough = not usual or max(style.scale) > 1 or odd or bool(left_open) or style.doubtful
     if style.height is None and (tag in _CELLS or flat):
         style.height = 1000  # It is as high as its row, or takes its height from its width.
     # A formatting element may open again in every block, so its style stays small.
@@ -2267,7 +2281,7 @@ def _style(
         style.overflow_wrap = won["overflow-wrap"]
     if style.white_space in _INHERITS:
         style.white_space = ""
-    elif style.white_space == "?" or " " in style.white_space:
+    if keeps_spaces or style.white_space == "?" or " " in style.white_space:
         style.white_space = "pre-wrap"  # It may keep the lines, and wrap them.
     space = won.get("letter-spacing", "inherit")
     if space == "?" or any(map(_MAY_HIDE["letter-spacing"].fullmatch, _in_two_units(space))):
@@ -2376,7 +2390,7 @@ def _style(
     style.unboxed = dropped or unseen or (by_attribute and not until)
     style.alone = display in ("", "block") and tag in _BLOCKS and tag not in ("applet", "object")
     style.starts_line = not apart and (
-        display in ("block", "flow-root", "list-item") or (display == "" and tag in ("div", "p"))
+        display in ("block", "flow-root", "list-item") or (display == "" and tag in _LINE_TAGS)
     )
     # The line goes on beside an image with a place of its own.
     aside = apart and tag in _VOID_TAGS
@@ -3030,7 +3044,7 @@ class _FilingHTMLParser(HTMLParser):
         self._open[-1].symbols = parent.symbols if style.symbols is None else style.symbols
         self._open[-1].low = parent.low or (style.low and style.box)
         host = parent if around >= 0 else _OpenElement(tag, 0, _Style())
-        self._open[-1].inset = host.inset + style.inset
+        self._open[-1].inset = host.inset + style.inset + 80 * (tag in _INSET_TAGS)
         self._open[-1].rough = (
             host.rough
             or style.rough
