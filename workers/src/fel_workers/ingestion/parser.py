@@ -988,6 +988,8 @@ class _Style:
     aloft: tuple[float, float] = (0.0, 0.0)
     """How many pixels it moves up, and down, from its line."""
     baseline_shift: float = 0.0  # A vertical alignment, independent of positioned offsets.
+    height_limit: float | None = None  # The effective height or maximum height, if constrained.
+    line_height: str = ""  # The winning line-height, including a font shorthand.
     hops: tuple[float, float] = (0.0, 0.0)
     """The same by a transform, which moves only a box."""
     by_height: bool = False  # Its offsets are shares of the height of the box around it.
@@ -1078,6 +1080,9 @@ class _OpenElement:
     )
     lays_at: int = -1  # The flex or grid box that lays out the elements in it.
     clip_at: int = -1  # The nearest box that clips the lines inside it.
+    limited_at: int = -1  # A box that restrains the height within a clip.
+    available: float = math.inf  # The height available in that box, if known.
+    raised: float = 0.0  # Nested inline lifts accumulate on the same line.
     narrow: bool = False  # The box around its text may be too narrow for that,
     narrows: bool = False  # or that around what has a place of its own in it.
     short: bool = False  # The same for its height.
@@ -1904,6 +1909,7 @@ def _style(
     # Nothing in its style may make its text higher than a line.
     usual = tag != "font" or "size" not in attrs
     lows: dict[str, tuple[bool, bool | None]] = {}  # The same, and it may be too low for a line.
+    heights_won: dict[str, str] = {}
     widths: dict[str, tuple[bool, str]] = {}  # The same for its widths, by what they limit.
     scaled = False  # Whether an important size counts.
     keeps_spaces = False
@@ -2183,6 +2189,7 @@ def _style(
                     too_low = None
                 usual = usual and (too_low is not False or height in ("normal", "auto", "none"))
                 lows[of] = (bool(mark), too_low)
+                heights_won[of] = height
         if name in ("font", "font-size"):
             size, doubtful = _font_size(name, value, unitless)
             if size in ("own", "relative"):
@@ -2342,6 +2349,15 @@ def _style(
     style.narrow, style.short = narrow and not grown, short and not grown
     style.wide = grown or (own_sizes.get("width", False) and not narrow)
     style.height = None if tall.total() is None else max(tall.total() or 0, least)
+    if not grown:
+        style.height_limit = style.height
+        maximum = heights_won.get("max-", "none")
+        if maximum != "none" and not _HELD_HEIGHT.fullmatch(maximum):
+            bound = _offset(maximum, unitless) if _SIZE.fullmatch(maximum) else 1000.0
+            style.height_limit = max(
+                least, min(bound, style.height if style.height is not None else bound)
+            )
+    style.line_height = heights_won.get("line-height", "")
     style.tied = bool(ties.total())
     style.thin = lows.pop("line-height", (False, None))[1]
     style.low = not grown and least < 8 and any(may_be for _, may_be in lows.values())
@@ -3123,8 +3139,9 @@ class _FilingHTMLParser(HTMLParser):
             style.box and style.starts_line and not (element.beside or element.unshown)
         )
 
-    def _set_room(self, element: _OpenElement, outside: _OpenElement | None, lays_at: int) -> None:
+    def _set_room(self, index: int, outside: _OpenElement | None, lays_at: int) -> None:
         """Tell how much room the boxes around its text have, also after an early end."""
+        element = self._open[index]
         style = element.style
         in_box = style.box or lays_at >= 0
         # An item may be as low as the box that lays it out.
@@ -3147,6 +3164,24 @@ class _FilingHTMLParser(HTMLParser):
         if lays_at >= 0 and style.height is None:
             element.height = 1000  # The box around it may stretch it.
         element.boxed |= (style.lifts and element.short) or self._goes_out(style, outside, lays_at)
+        element.boxed |= lays_at >= 0 and style.ordered
+        # A clip without a height constraint grows with its contents. A stretched
+        # item can be constrained by the flex or grid box even with auto height.
+        element.limited_at = outside.limited_at if outside else -1
+        element.available = outside.available if outside else math.inf
+        if element.clip_at >= 0 and in_box:
+            limit = style.height_limit
+            if limit is None and tied and lays_at >= 0:
+                limit = self._open[lays_at].style.height_limit
+            if limit is not None and limit <= element.available:
+                element.limited_at, element.available = index, limit
+            # A tall line centres the glyphs below the visible part of a short box.
+            if element.limited_at >= 0 and (size := _SIZE.fullmatch(style.line_height)):
+                unit = size[2]
+                font = element.letter * 16
+                factor = {"": font, "em": font, "%": font / 100}.get(unit, _PIXELS.get(unit, 0))
+                line = float(size[1]) * factor
+                element.boxed |= line > 0 and line >= 2 * element.available
 
     def _push(
         self,
@@ -3236,7 +3271,7 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
-        self._set_room(self._open[-1], outside, lays_at)
+        self._set_room(index, outside, lays_at)
         around_it = outside.height if outside is not None else None
         # A part of a line that moves may change places with another.
         beside = style.beside_as_box if lays_at >= 0 else style.beside
@@ -3248,9 +3283,11 @@ class _FilingHTMLParser(HTMLParser):
         if (tag not in _BLOCKS or style.inline) and not self._breaks(index):
             # A raised span can push its neighbours below the clip. A lowered span
             # can itself be clipped. Without a clip the line can grow to fit both.
-            if outside and outside.clip_at >= 0 and lays_at < 0 and not unboxed:
-                if style.baseline_shift >= 14:
-                    self._open[outside.clip_at].boxed = True
+            if outside and outside.limited_at >= 0 and lays_at < 0 and not unboxed:
+                raised = style.baseline_shift + (0 if in_box else outside.raised)
+                self._open[-1].raised = raised
+                if raised >= 14:
+                    self._open[outside.limited_at].boxed = True
                 down += max(-style.baseline_shift, 0)
             # Small moves add up.
             self._open[-1].aside = beside + (outside.aside if outside is not None else 0)
@@ -3265,9 +3302,7 @@ class _FilingHTMLParser(HTMLParser):
         # In a line, one with a place of its own may stand before what comes first.
         self._open[-1].boxed |= in_grid and style.placed and not parent.style.spreads
         # How a box that copies the one around it orders what it holds is not looked into.
-        self._open[-1].boxed |= (lays_at >= 0 and style.ordered) or (
-            style.copies and (parent.style.lays or parent.style.contents)
-        )
+        self._open[-1].boxed |= style.copies and (parent.style.lays or parent.style.contents)
         if style.cell and in_grid and tag != self._reopened:
             grid = self._open[lays_at]
             grid.cells = grid.cells or set()
@@ -3550,7 +3585,7 @@ class _FilingHTMLParser(HTMLParser):
                 lays_at = outside.lays_at if outside and not element.style.contents else -1
                 self._layout_hosts(i, outside)
                 self._inherit_text_style(element, outside, element.style.box or lays_at >= 0)
-                self._set_room(element, outside, lays_at)
+                self._set_room(i, outside, lays_at)
                 outside = element
             self._low_is_rough |= rough  # What the box held before still counts.
         self._track_visibility()

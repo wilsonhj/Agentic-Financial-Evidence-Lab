@@ -397,6 +397,67 @@ def test_vertical_alignment_can_clip_an_inline_figure() -> None:
         assert _texts(strict) == ["Costs were 10"], number
 
 
+def test_nested_raises_only_clip_when_the_line_cannot_grow() -> None:
+    mark = '<span style="vertical-align:13px"><span style="vertical-align:13px">10</span></span>'
+    box = '<div style="overflow:hidden;{}">Costs were ' + mark + "</div><div>Up</div>"
+    for limit in ("height:20px", "max-height:20px", "block-size:20px"):
+        assert _texts(_parse(box.format(limit))) == ["Up"], limit
+    for limit in ("", "height:auto", "height:20px;height:auto", "max-height:20px;max-height:none"):
+        assert _texts(_parse(box.format(limit))) == ["Costs were 10", "Up"], limit
+    page = (
+        '<div style="overflow:hidden"><div>Revenue grew.</div>'
+        '<div style="{}">Costs fell.<span style="vertical-align:26px">1</span></div></div>'
+    )
+    assert _texts(_parse(page.format(""))) == ["Revenue grew.", "Costs fell. 1"]
+    assert _texts(_parse(page.format("height:20px"))) == ["Revenue grew."]
+
+
+@pytest.mark.parametrize("layout", ["flex", "grid"])
+def test_vertical_alignment_in_a_stretched_clipping_item(layout: str) -> None:
+    page = (
+        f'<div style="display:{layout};{{}}"><div style="overflow:hidden">'
+        'Costs were <span style="vertical-align:99px">10</span></div></div><div>Up</div>'
+    )
+    assert _texts(_parse(page.format("height:20px"))) == ["Up"]
+    assert _texts(_parse(page.format(""))) == ["Costs were 10", "Up"]
+    assert _texts(_parse(page.format("height:20px;align-items:start"))) == ["Costs were 10", "Up"]
+
+
+def test_tall_line_can_hide_text_in_a_short_clipping_box() -> None:
+    page = '<div style="overflow:hidden;{}">Draft figure.</div>'
+    for css in (
+        "height:20px;line-height:100px",
+        "max-height:20px;font:16px/100px serif",
+        "block-size:20px;line-height:75pt",
+        "height:20px;line-height:5",
+        "height:20px;line-height:100px!important;line-height:20px",
+    ):
+        assert _texts(_parse(page.format(css))) == [], css
+    for css in (
+        "height:20px;line-height:20px",
+        "height:20px;line-height:100px;line-height:20px",
+        "height:auto;line-height:100px",
+        "height:20px;min-height:120px;line-height:100px",
+        "height:20px;line-height:100px;font:16px serif",
+        "height:24px;font-size:8px;line-height:4",
+        "height:24px;font-size:8px;line-height:400%",
+    ):
+        assert _texts(_parse(page.format(css))) == ["Draft figure."], css
+    child = (
+        '<div style="height:20px;overflow:hidden"><div style="line-height:100px">Draft</div></div>'
+    )
+    assert _texts(_parse(child + "<div>Up</div>")) == ["Up"]
+
+
+def test_early_formatting_end_rechecks_the_order_of_the_surviving_item() -> None:
+    page = (
+        '<div style="display:inline-flex"><b><div style="display:inline;order:{}">'
+        "</b>10 net</div><i>20 tax</i></div>"
+    )
+    assert _texts(_parse(page.format(1))) == ["20 tax"]
+    assert _texts(_parse(page.format(0))) == ["10 net\n20 tax"]
+
+
 def test_early_formatting_end_restores_flex_items_through_display_contents() -> None:
     page = (
         '<div style="{}"><b style="{}"><div style="display:contents"></b>'
