@@ -13,6 +13,7 @@ from fel_workers.extraction.normalize.numeric import (
     StatedAmount,
     format_decimal,
     parse_numeric,
+    shift_decimal,
     stated_magnitudes,
 )
 from fel_workers.extraction.normalize.period import normalize_period
@@ -230,7 +231,9 @@ def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: in
     stated = stated_magnitudes(raw_value)
     if not stated:
         return []
-    amounts = {key: mantissa.copy_abs().scaleb(scale) for key, mantissa in mantissas.items()}
+    amounts = {
+        key: shift_decimal(mantissa.copy_abs(), scale) for key, mantissa in mantissas.items()
+    }
     candidates = {key: stated for key in mantissas}
     sized = [item for item in stated if item.sized]
     if list(mantissas) == ["low", "high"] and len(sized) == 2 and sized[0].opens_range:
@@ -248,7 +251,11 @@ def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: in
 
 def _supported(amount: Decimal, stated: list[StatedAmount]) -> bool:
     return not amount or any(
-        item.amount / 10 < amount < item.amount * 10 if item.sized else amount == item.amount
+        (
+            shift_decimal(item.amount, -1) < amount < shift_decimal(item.amount, 1)
+            if item.sized
+            else amount == item.amount
+        )
         for item in stated
     )
 

@@ -88,7 +88,9 @@ _CURRENCY_MARKER_RE = re.compile(
 # run preserves every match and every gap classification while bounding the
 # backtracking.
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
-_PERCENT_LABEL_RE = re.compile(r"\s*(?:percent(?:age)?|pct)\b", re.IGNORECASE)
+_PERCENT_LABEL_RE = re.compile(
+    r"[\s-]*(?:percent(?:age)?|pct|bps?|basis[\s-]+points?)\b", re.IGNORECASE
+)
 
 # U+2212 MINUS SIGN is always a minus, even glued to a label: it is not used to
 # hyphenate words. ASCII '-' and '+' are signs only when they are not part of a
@@ -301,6 +303,14 @@ class StatedAmount(NamedTuple):
     opens_range: bool  # whether a range runs from it to the next number
 
 
+def shift_decimal(value: Decimal, places: int) -> Decimal:
+    """Scale by a power of ten without rounding to the ambient precision."""
+    sign, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):
+        raise ValueError("nonfinite magnitude")
+    return Decimal((sign, digits, exponent + places))
+
+
 def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
     """Unsigned full amounts in ``raw_value``, in text order.
 
@@ -311,7 +321,8 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
     """
     # Keep percentages distinct from bare amounts: the 100% in "$100 million,
     # up 100%" cannot substantiate a declared value of 100 dollars.
-    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value.replace("%", " percent "))
+    text = raw_value.replace("%", " percent ").replace("％", " percent ")
+    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, text)
     cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned)
     matches = list(_NUM_RE.finditer(cleaned))
     if not any(match.group("suffix") for match in matches):
@@ -340,11 +351,11 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
             bound = Decimal(following.group("body").replace(",", ""))
             # '$900,000 to $1.2 million': the first figure is already in full.
             # Zero says nothing about that: '($20) to $0 million' shares the word.
-            if bound and Decimal(match.group("body").replace(",", "")) >= 1000 * bound:
+            if bound and Decimal(match.group("body").replace(",", "")) >= shift_decimal(bound, 3):
                 scale = 0
         start = match.start("body")
         if suffix or not cleaned[start - 1 : start].isalpha():
-            amount = Decimal(match.group("body").replace(",", "")).scaleb(scale)
+            amount = shift_decimal(Decimal(match.group("body").replace(",", "")), scale)
             magnitudes.append(StatedAmount(amount, bool(scale), opens_range))
         following = match
     return magnitudes[::-1]
@@ -359,4 +370,4 @@ def format_decimal(value: Decimal) -> str:
     return text or "0"
 
 
-__all__ = ["format_decimal", "parse_numeric", "stated_magnitudes"]
+__all__ = ["format_decimal", "parse_numeric", "shift_decimal", "stated_magnitudes"]

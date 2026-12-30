@@ -238,6 +238,6 @@ def test_range_and_component_pins_change_actual_stage_hashes(monkeypatch, pin, s
 
     before = {s: inputs(s) for s in stages}
     # A resume must not reuse a checkpoint from the previous numeric policy.
-    previous = "normalize/v2" if pin == "NORMALIZER_VERSION" else "future-policy"
+    previous = "normalize/v3" if pin == "NORMALIZER_VERSION" else "future-policy"
     monkeypatch.setattr(workflow, pin, previous)
     assert all(inputs(s) != before[s] for s in stages)

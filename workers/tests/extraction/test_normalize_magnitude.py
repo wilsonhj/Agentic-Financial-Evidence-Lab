@@ -10,7 +10,7 @@ one. The contract convention under test is mantissa + exponent, which is what
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 import pytest
@@ -337,6 +337,10 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("$100 million in FY2026", "100", 9),
         ("$100 million, up 100%", "100", 0),
         ("$100 million, up 100 percent", "100", 0),
+        ("$100 million, up 100 bps", "100", 0),
+        ("$100 million, up 100 basis points", "100", 0),
+        ("$100 million, up 100％", "100", 0),
+        ("$100 million, a 100-percent increase", "100", 0),
         ("$100 million, up 100 %", "100", 0),
         ("100% of $100 million", "100", 0),
         ("$500 million in FY2026", "500", 0),
@@ -421,6 +425,16 @@ def test_range_bounds_are_checked_against_raw_value(
 
     found = [b for b in out.get(NORMALIZER_BLOCKERS_KEY, []) if b.startswith("scale ")]
     assert [b.split()[3].rstrip(":") for b in found] == blocked
+
+
+@pytest.mark.parametrize("precision", [5, 28])
+def test_scale_comparison_is_exact_just_inside_tenfold_boundary(precision: int) -> None:
+    with localcontext() as context:
+        context.prec = precision
+        out = normalize_payload(
+            _kpi(raw_value="$1.000000000000000000000000000001 million", value="10", scale=6)
+        )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
 
 
 def test_long_whitespace_runs_neither_stall_nor_change_parsing() -> None:
