@@ -483,6 +483,110 @@ def test_preserved_breaks_consume_vertical_space(spaces: str) -> None:
     assert _texts(_parse(page.format("normal", "\n"))) == ["Revenue grew. Costs were 10", "Up"]
 
 
+def test_horizontal_rule_ends_the_line_and_takes_space_inside_a_clip() -> None:
+    page = (
+        '<div style="height:50px;overflow:hidden">Revenue grew.{}Costs were '
+        '<span style="vertical-align:26px">10</span></div><div>Up</div>'
+    )
+    assert "Costs were 10" not in _texts(_parse(page.format("<hr>")))
+    box = (
+        '<div style="height:60px;overflow:hidden">{}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert "Costs 1" not in _texts(_parse(box.format("<hr>" * 3)))
+    for rule in (
+        "<hr>",
+        "<hr hidden>" * 3,
+        '<hr style="display:none">' * 3,
+        '<hr style="border:0;margin:0">' * 3,
+    ):
+        assert _texts(_parse(box.format(rule))) == ["Costs 1", "Up"]
+
+
+@pytest.mark.parametrize(
+    "layout",
+    ["flex", "grid;grid-template-columns:1fr 1fr 1fr", "grid;grid-template-columns:repeat(3,1fr)"],
+)
+def test_parallel_columns_consume_one_row_per_group(layout: str) -> None:
+    page = (
+        f'<div style="height:792pt;overflow:hidden"><div style="display:{layout}">{{}}</div>'
+        '<div>Costs fell.<span style="vertical-align:-2px">2</span></div><div>Later.</div></div>'
+    )
+    column = "<div>" + "<div>Sales</div>" * 20 + "</div>"
+    assert _texts(_parse(page.format(column * 3)))[-2:] == ["Costs fell. 2", "Later."]
+    assert "Later." not in _texts(
+        _parse(page.format(column.replace("Sales", "A<br>B<br>C") + column * 2))
+    )
+    if layout.startswith("grid"):
+        assert "Later." not in _texts(_parse(page.format(column * 7)))
+    else:
+        vertical = page.replace("display:flex", "display:flex;flex-direction:column")
+        assert "Later." not in _texts(_parse(vertical.format(column * 3)))
+
+
+@pytest.mark.parametrize(
+    ("css", "visible"),
+    [
+        ("display:inline-block", True),
+        ("display:inline-flex", True),
+        ("display:inline-grid", True),
+        ("display:inline-table", True),
+        ("display:inline-block;width:40px;height:20px", True),
+        ("display:inline-block;width:75%", False),
+        ("display:inline-block;height:40px", False),
+        ("float:left;width:20%", True),
+        ("float:left;width:80%", False),
+        ("position:absolute;top:0;height:100px", True),
+        ("position:fixed;top:0", True),
+        ("position:sticky;top:0", False),
+    ],
+)
+def test_boxes_beside_a_line_do_not_stack_unless_they_wrap(css: str, visible: bool) -> None:
+    boxes = f'<div style="{css}">X</div>' * 3
+    page = (
+        '<div style="width:400px;height:60px;overflow:hidden">'
+        f'<div style="display:flow-root">{boxes}</div>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    texts = _texts(_parse(page))
+    assert ("Costs 1" in texts) is visible
+    assert texts[-1] == "Up"
+
+
+def test_parallel_columns_keep_track_heights_and_cleared_floats() -> None:
+    page = (
+        '<div style="width:400px;height:80px;overflow:hidden"><div style="{}">{}</div>'
+        '<div>Costs fell.<span style="vertical-align:26px">1</span></div></div><div>Up</div>'
+    )
+    grid = "display:grid;grid-template-columns:repeat(3,1fr);"
+    for css, items in (
+        (grid + "grid-template-rows:60px", "<div>A</div>" * 3),
+        (grid + "row-gap:25px", "<div>A</div>" * 4),
+        ("display:flow-root", '<div style="float:left;width:20%;clear:both">A</div>' * 3),
+    ):
+        assert "Costs fell. 1" not in _texts(_parse(page.format(css, items)))
+
+
+@pytest.mark.parametrize(
+    ("css", "gap", "visible"),
+    [
+        ("", "", True),
+        ("", " ", False),
+        ("padding:0 10px", "", False),
+        ("margin:0 10px", "", False),
+        ("border:2px solid", "", False),
+        ("padding:0 10px;box-sizing:border-box", "", True),
+    ],
+)
+def test_inline_level_wrap_counts_gaps_and_outer_width(css: str, gap: str, visible: bool) -> None:
+    item = f'<div style="display:inline-block;height:40px;width:50%;{css}">X</div>'
+    page = (
+        f'<div style="width:400px;height:76px;overflow:hidden">{item}{gap}{item}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert ("Costs 1" in _texts(_parse(page))) is visible
+
+
 def test_visible_lines_before_a_raised_figure_can_exhaust_the_clip() -> None:
     page = (
         '<div style="height:50px;overflow:hidden">Revenue grew.{}Costs were '
