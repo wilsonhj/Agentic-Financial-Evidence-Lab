@@ -993,6 +993,7 @@ class _Style:
     cells_apart: float = field(default=0.0, compare=False)  # The same where it is, in pixels,
     cells_join: bool = field(default=False, compare=False)
     rows_high: float | None = None  # How high all rows of a grid are, or else the least.
+    columns_wide: float = 0.0  # How wide its columns are together that tell.
     stretches: bool = False  # It gets wider for a long word.
     rigid: bool = False  # Its cells do not.
     gaps: tuple[tuple[float, int], ...] = ((0.0, 0), (0.0, 0))
@@ -1241,6 +1242,14 @@ class _OpenElement:
     most: float = 0.0  # Where the longest cell of this table row ends.
     stacked: bool = False  # It has laid out one below the other so far.
     extra: float = 0.0  # How much of the gaps in it does not make it higher.
+    area: float = 0.0  # How much all text that wraps took up before it,
+    word: float = 0.0  # and how wide the longest word was in the box around it.
+    words: float = 0.0  # How wide the longest words of the boxes side by side in it are.
+    spanning: float = 0.0  # What the text takes up of the cells in it that span more rows,
+    last: float = -1  # and the last of these rows.
+    rows: int = 0  # How many rows of this table have ended,
+    spans: dict[float, float] | None = None
+    """and how far down the cells go that span up to one of the next."""
     cell_padding: float = 0.0  # What this table asks for around the text in its cells.
     cell_gap: float = 0.0  # How much further than usual the rows of this table are apart.
     before: tuple[_Line, _Sides, _OpenElement, int | None, bool, float] | None = None
@@ -1661,6 +1670,7 @@ def _asked_for(tag: str, attrs: Mapping[str, str | None], padding: float) -> str
         return f"font-size:{_FONT_SIZES[min(max(number, 1), 7) - 1]}px;"
     side = (attrs.get("align") or "").lower()
     floats = f"float:{side};" if side in ("left", "right") else ""
+    stands = f"vertical-align:{_STANDS[side]};" if side in _STANDS else floats
     if tag == "table":
         border = _pixels_of(attrs, "border")
         css = f"border:{border}px solid transparent;" if border > 1 else ""
@@ -1673,7 +1683,7 @@ def _asked_for(tag: str, attrs: Mapping[str, str | None], padding: float) -> str
     if tag in ("img", "embed", "object", "input"):
         if tag == "input" and (attrs.get("type") or "").lower() != "image":
             return ""
-        css = floats
+        css = stands
         apart = _told_width(attrs, "vspace") or "0", _told_width(attrs, "hspace") or "0"
         if apart != ("0", "0"):
             css += f"margin:{apart[0]} {apart[1]};"
@@ -1702,10 +1712,22 @@ def _asked_for(tag: str, attrs: Mapping[str, str | None], padding: float) -> str
         # The width of a canvas may tell its height.
         high = unknown if tag == "canvas" and "width" in own else high or usual_high
         css = f"display:inline-block;width:{wide or usual_wide};height:{high};"
-        css += floats if tag == "iframe" else ""
+        css += stands if tag == "iframe" else ""
     return css
 
 
+def _rows_of(attrs: Iterable[tuple[str, str | None]]) -> float:
+    """How many rows a cell spans."""
+    told = re.match(r"[ \t\n\f\r]*\+?([0-9]+)", dict(attrs).get("rowspan") or "1")
+    rows = int(told[1][:9]) if told else 1
+    return rows or math.inf  # Or else it goes on to the end of its group.
+
+
+# Where a picture stands in its line, by its attribute.
+_STANDS = {
+    **{"top": "top", "texttop": "text-top", "absbottom": "bottom"},
+    **dict.fromkeys(("middle", "center", "absmiddle", "abscenter"), "middle"),
+}
 _FONT_SIZES = (10, 13, 16, 18, 24, 32, 48)
 _FIELD = {"rows": 2, "cols": 20}
 
@@ -3206,6 +3228,7 @@ def _style(
             if len(added) < 2:
                 more = added[0] if added else None
                 style.rows = tuple(set_rows), more, max(len(side_by_side), 1)
+                style.columns_wide = sum(width or 0 for width in side_by_side)
         told_rows = [high or 0 for high in style.rows[0]] if style.rows else []
         style.rows_high = sum(told_rows) if min(told_rows, default=0) > 0 else style.row
     elif "-box" in display:
@@ -3373,6 +3396,9 @@ class _FilingHTMLParser(HTMLParser):
         self._margin = 0.0  # That of the box above. Those that meet are one.
         self._line_start, self._sunk = 0, False  # As in _Line.
         self._broken: float = -1
+        # How many square pixels all text so far takes up that wraps, and the width of the
+        # longest word in the box that is open.
+        self._area = self._word = 0.0
         self._slashed = False  # Whether the next element opens twice.
         self._opened_twice: _OpenElement | None = None
         self._floats = _Sides()
@@ -4530,7 +4556,9 @@ class _FilingHTMLParser(HTMLParser):
                     )
                 element.row_end = max(self._down, outside.row_top + (element.row[1] or 0))
                 self._down, self._margin = outside.row_top, 0
+        element.area = self._area
         if self._is_apart(element):
+            element.word, self._word = self._word, 0
             self._end_line()
             cleared = 0 if element.float_at else self._floats.below(element.style.clears)
             alone = element.style.flow_root or element.outer_line or element.row_end is not None
@@ -4566,7 +4594,26 @@ class _FilingHTMLParser(HTMLParser):
         if outside is not None:
             outside = self._laid_by(outside)
         self._down -= element.extra
-        style, high = element.style, self._down - element.began
+        style = element.style
+        word = max(self._word, element.words)
+        room = max(element.line_width or 200, word, style.columns_wide)
+        at = self._innermost("table")
+        table = self._open[at] if element.tag != "table" and at >= 0 else element
+        if element.tag == "tr" or style.grid or style.axis.startswith("row"):
+            # The boxes in it share its width, so that their text takes more lines than alone.
+            shared = self._area - element.area
+            if table.spans and element.last in table.spans:
+                # That goes for the cells that span more rows too, but they end later.
+                end = element.began + shared / room
+                table.spans[element.last] = max(table.spans[element.last], end)
+            shared -= element.spanning
+            element.most = max(element.most, element.began + shared / room)
+            self._down = max(self._down, element.most)
+        elif element.tag in ("table", *_ROW_GROUPS):
+            # No cell goes on below the group that it is in.
+            if table.spans:
+                self._down, table.spans = max(self._down, *table.spans.values()), None
+        high = self._down - element.began
         lines = self._down
         if outside is not None and not element.outer_line:
             wide = element.line_width if "" in style.widths else used
@@ -4574,6 +4621,7 @@ class _FilingHTMLParser(HTMLParser):
         if element.definite is not None and style.highs:
             high = element.definite if style.fixed else min(high, element.definite)
             self._margin = 0
+            self._area = element.area  # Its text does not make it higher.
         least = style.reach
         if style.reach_share and element.tag == "table" and outside is not None:
             # Rows and cells share out the height of their table.
@@ -4587,9 +4635,10 @@ class _FilingHTMLParser(HTMLParser):
         if element.tag in ("img", "embed", "input"):
             self._margin = 0  # Its top and bottom margins cannot collapse through it.
         if element.tag == "tr":
-            self._down = max(self._down, element.most) + 4  # With the space between two rows.
-            table = self._innermost("table")
-            self._down += self._open[table].cell_gap if table >= 0 else 0
+            if table.spans:
+                self._down = max(self._down, table.spans.pop(table.rows, 0))
+            table.rows += 1
+            self._down += 4 + table.cell_gap  # The space between two rows.
         _, below, borders = self._edges_of(style, outside)
         if below + borders:
             self._down, self._margin = self._down + below + borders / 2, 0
@@ -4641,7 +4690,27 @@ class _FilingHTMLParser(HTMLParser):
                 self._add_to_line(outside, high, style, end)
                 self._line_used += width + (gap if self._line_used else 0)
                 self._margin = 0
-        if outside is not None and outside.tag == "tr" and element.tag in _CELLS:
+        cell = outside is not None and outside.tag == "tr" and element.tag in _CELLS
+        self._word = max(self._word, element.word)
+        if outside is not None and (cell or outside.style.axis.startswith("row")):
+            fixed = outside.style.inline_box and "" in style.widths
+            outside.words += max(word, element.line_width) if fixed else word
+            self._word = element.word
+            # It takes no room from the others.
+            stays = not cell and (style.stays or element.line_width > outside.line_width)
+        else:
+            stays = False
+        spans = _rows_of(element.attrs) if cell else 1
+        if style.detached or stays:
+            self._area = element.area
+        if outside is not None and cell:
+            if spans > 1:
+                outside.spanning += self._area - element.area
+                outside.last = max(outside.last, table.rows + spans - 1)
+                last = table.rows + spans - 1
+                table.spans = table.spans or {}
+                table.spans[last] = max(table.spans.get(last, 0), self._down)
+                self._down = outside.most
             outside.most = self._down = max(outside.most, self._down)
 
     def _fill_line(self, data: str, around: _OpenElement) -> None:
@@ -4679,9 +4748,13 @@ class _FilingHTMLParser(HTMLParser):
                     width = left
             wraps = self._breakable and around.white_space not in ("nowrap", "pre")
             wraps &= not around.spreads
-            if wraps and around.stretches and not any(around.splits.values()):
+            if not any(around.splits.values()):
                 longest = max(map(len, _UNBROKEN.findall(words)), default=0)
-                width = max(width, longest * letter)
+                self._word = max(self._word, longest * letter)
+                if wraps and around.stretches:
+                    width = max(width, longest * letter)
+            if wraps:
+                self._area += (len(words) + gap) * letter * around.strut
             if not wraps and 0 <= self._broken and self._line_used > width >= 1:
                 around.widest = max(around.widest, self._broken)
                 self._down += self._line_high

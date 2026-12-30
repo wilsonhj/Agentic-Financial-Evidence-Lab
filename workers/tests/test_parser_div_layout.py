@@ -477,6 +477,95 @@ def test_row_height_is_the_largest_cell_not_the_sum() -> None:
     assert "Later." not in _texts(_parse(page.format(row.replace("Cash", "A<br>B<br>C") * 20)))
 
 
+def test_a_cell_that_spans_rows_ends_with_the_last_of_them() -> None:
+    page = (
+        '<div style="height:{}px;overflow:hidden"><table>{}</table>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    high = "<td rowspan={}>A<br>B<br>C<br>D</td><td>x</td>"
+    more = "<tr><td>y</td><tr><td>z</td>"
+    for span, rows, height, shows in (
+        ("3", more, 120, True),
+        ("0", more, 120, True),
+        ("99999999999", more, 120, True),
+        ("3", more, 80, False),
+        # The rows after it stand below it.
+        ("2", more, 120, False),
+        ("2", more, 145, True),
+        # It is not a number.
+        ("x", more, 145, False),
+        ("-3", more, 145, False),
+        ("1", more, 145, False),
+        # It ends with its table or its group.
+        ("3", "", 80, False),
+        ("3", "", 120, True),
+        ("3", f"</tbody><tbody>{more}", 145, False),
+        # One that does not show is no row.
+        ("2", f"<tr hidden><td>h</td>{more}", 120, False),
+        ("3", f"<tr hidden><td>h</td>{more}", 120, True),
+    ):
+        table = f"<tbody><tr>{high.format(span)}{rows}"
+        texts = _texts(_parse(page.format(height, table)))
+        assert ("Costs 1" in texts) is shows, (span, rows, height)
+    # Such cells share the width of the table too.
+    long = f"<tr>{f'<td rowspan=3>{_LONG}</td>' * 4}<td>x</td>{more}"
+    assert "Costs 1" not in _texts(
+        _parse(page.format(120, long).replace("<div", '<div style="width:400px"><div', 1))
+    )
+    assert "Costs 1" in _texts(
+        _parse(page.format(230, long).replace("<div", '<div style="width:400px"><div', 1))
+    )
+    # A table in it has rows of its own.
+    inner = f"<table><tr>{high.format(2)}<tr><td>y</td></table>"
+    table = f"<tr><td rowspan=2>{inner}</td><td>x</td><tr><td>z</td>"
+    assert "Costs 1" in _texts(_parse(page.format(120, table)))
+    assert "Costs 1" not in _texts(_parse(page.format(80, table)))
+
+
+def test_side_by_side_boxes_share_their_width() -> None:
+    page = (
+        '<div style="width:400px;height:{}px;overflow:hidden">{}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+
+    def row(*texts: str, cell: str = "td") -> str:
+        return "<table><tr>" + "".join(f"<{cell}>{text}</td>" for text in texts) + "</table>"
+
+    cut = f'<div style="height:20px;overflow:hidden">{_LONG}</div>'
+    apart = f'<div style="position:absolute">{_LONG}</div>'
+    for body, height, shows in (
+        (row(*[_LONG] * 4), 90, False),
+        (row(*[_LONG] * 4), 130, False),
+        (row(*[_LONG] * 4), 230, True),
+        (row(*[f"<b>{_LONG}</b>"] * 4), 130, False),
+        (row(*[_LONG] * 4, cell='td style="font-size:32px"'), 230, False),
+        (row(row(_LONG, _LONG), row(_LONG, _LONG)), 130, False),
+        # These take up less.
+        (row(*["1,234"] * 9), 60, True),
+        (row(*["Consolidated"] * 9), 60, True),
+        (row("Net sales", *["1,234"] * 4), 60, True),
+        (row(*[cut] * 4), 90, True),
+        (row(*[apart] * 4, "A"), 90, True),
+        (row(*[f"<div hidden>{_LONG}</div>"] * 4, "A"), 90, True),
+        *(
+            (f'<div style="{box}">' + f'<div style="{item}">{_LONG}</div>' * 4 + "</div>", *found)
+            for box, item, *found in (
+                ("display:flex", "", 90, False),
+                ("display:flex", "", 230, True),
+                ("display:flex", "flex:1", 130, False),
+                ("display:flex", "flex:none", 90, True),
+                ("display:flex", "flex:0 0 390px", 90, True),
+                ("display:inline-flex", "", 130, False),
+                ("display:grid;grid-template-columns:repeat(4,1fr)", "", 130, False),
+                ("display:grid;grid-template-columns:repeat(4,1fr)", "", 230, True),
+                ("display:grid;grid-template-columns:repeat(4,800px)", "", 90, True),
+                ("display:inline-flex", "width:800px", 90, True),
+            )
+        ),
+    ):
+        assert ("Costs 1" in _texts(_parse(page.format(height, body)))) is shows, (height, body)
+
+
 @pytest.mark.parametrize("spaces", ["pre", "pre-line", "pre-wrap", "break-spaces"])
 def test_preserved_breaks_consume_vertical_space(spaces: str) -> None:
     page = (
@@ -4066,6 +4155,29 @@ def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
     for high, height, shows in (
         ('<img src="x" height="99" style="vertical-align:top">', "40px", True),
         ('<img src="x" height="60" style="vertical-align:middle">', "60px", True),
+        # So does an attribute.
+        *(
+            (f'<{tag} height="{high}" align="{align}">{end}', f"{height}px", shows)
+            for tag, end in (
+                ('img src="x"', ""),
+                ('input type="image" src="x"', ""),
+                ('embed src="x"', ""),
+                ("iframe", "</iframe>"),
+                ('object data="x"', "</object>"),
+            )
+            for align, high, height, shows in (
+                ("top", 99, 40, True),
+                ("TextTop", 99, 40, True),
+                ("middle", 60, 60, True),
+                ("absmiddle", 60, 60, True),
+                ("center", 60, 60, True),
+                ("middle", 160, 40, False),
+                ("absbottom", 99, 40, False),
+                ("bottom", 99, 40, False),
+                ('top" style="vertical-align:bottom', 99, 40, False),
+            )
+        ),
+        ('<video height="99" align="top"></video>', "40px", False),
         ('<img src="x" height="160" style="vertical-align:middle">', "40px", False),
         # A box with text stands in the line with the last line of that.
         ('<span style="display:inline-block;height:99px">A</span>', "40px", True),
