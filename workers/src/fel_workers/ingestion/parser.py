@@ -2597,6 +2597,13 @@ class _FilingHTMLParser(HTMLParser):
                 attrs = {k: v for k, v in attrs.items() if k not in self._root_attrs[tag]}
                 self._root_attrs[tag].update(attrs)
             style = _style(tag, attrs, self._variables, unitless=not self._doctype)
+            # A display override may show these in HTML, but not inside an SVG drawing.
+            if (
+                drawn
+                and tag in ("title", "script", "style")
+                and self._innermost("svg") > self._innermost("math")
+            ):
+                style.unseen = True
             if tag == "body":
                 # Even in a line it colors the whole page, unless <html> has a color.
                 html = self._innermost("html")

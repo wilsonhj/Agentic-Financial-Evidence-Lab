@@ -3105,6 +3105,16 @@ def test_a_font_that_a_browser_may_ignore_hides_nothing() -> None:
         assert _texts(_parse(shown)) == ["Revenue increased."], font
 
 
+@pytest.mark.parametrize("tag", ["title", "script", "style"])
+def test_display_does_not_make_svg_metadata_citable(tag: str) -> None:
+    note = f'<svg><{tag} style="display:inline">Draft</{tag}></svg>'
+    text = f"Revenue {note} increased."
+    paragraph = _parse(f"<p>{text}</p>")
+    assert "Draft" in paragraph.text
+    assert _texts(paragraph) == ["Revenue", "increased."]
+    assert _texts(_parse(f"<table><tr><td>{text}</td></tr></table>")) == []
+
+
 def test_a_style_may_show_what_browsers_hide_with_a_style() -> None:
     page = '<p>Revenue <{0} style="display:{1}">increased</{0}> this year.</p>'
     for tag in ("title", "style", "script", "noframes", "rp"):
