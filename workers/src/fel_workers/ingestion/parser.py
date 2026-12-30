@@ -87,6 +87,8 @@ _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _BLOCK_TAGS = frozenset({"p", "div", "li", "tr", "table", "caption", *_HEADING_LEVELS})
 # Their text reaches the canonical rendering, but no reader sees it as prose.
 _UNSEEN_TAGS = frozenset("title style script template iframe noembed noframes".split())
+# Browsers hide these with a style only, so that another one may show them.
+_SHOWABLE_TAGS = frozenset("title style script noframes rp".split())
 # In these a browser reads every tag but the end tag as text.
 _TEXT_TAGS = tuple(
     "title iframe noembed noframes noscript plaintext script style textarea xmp".split()
@@ -554,6 +556,9 @@ _SUM = (
 _LENGTHS = re.compile(
     rf"calc\({_SUM}\)|(?:min|max)\({_SUM}(?:,{_SUM})*+\)|clamp\({_SUM},{_SUM},{_SUM}\)"
 )
+_LINE_HEIGHTS = re.compile(
+    rf" ?/ ?(?:normal|(?!-){_NUMBER}(?:%|{_OWN_UNIT}|{_RELATIVE_UNIT}|r?lh)?)"
+)
 _OWN_SIZES = re.compile(r"(?:xx?-)?small|medium|(?:x{1,3}-)?large")
 _FONT_NAMES = frozenset("caption icon menu message-box small-caption status-bar initial".split())
 # What may stand before the size in the font shorthand.
@@ -561,6 +566,10 @@ _FONT_LOOK = re.compile(
     r"normal|italic|oblique|small-caps|bold(?:er)?|lighter|0*[1-9][0-9.]*|-?[0-9.]+deg"
     r"|(?:(?:ultra|extra|semi)-)?(?:condensed|expanded)"
 )
+_NO_FAMILY = "(?:inherit|initial|unset|revert|revert-layer|default)(?![^ ,])"
+_FAMILY = rf"(?:\"\"|''|(?!{_NO_FAMILY})(?:--|-?[a-z_\x80-\U0010ffff])[a-z0-9_\x80-\U0010ffff-]*+"
+_FAMILY += r"(?: (?:--|-?[a-z_\x80-\U0010ffff])[a-z0-9_\x80-\U0010ffff-]*+)*+)"
+_FAMILIES = re.compile(rf"{_FAMILY}(?: ?, ?{_FAMILY})*+")
 # These put in a value from elsewhere.
 _UNTOLD = re.compile(r"(?<![a-z-])(?:var|env|attr)\(")
 _HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
@@ -1112,9 +1121,12 @@ def _alike(some: Iterable[_Rgb], others: Collection[_Rgb]) -> bool:
 def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
     """Whether a CSS size is zero, own or relative, or "" if a browser ignores it; and any doubt."""
     if name == "font":
-        value = _LINE_HEIGHT.sub("", value)
         if value in _FONT_NAMES or value in _INHERITS:
             return "relative" if value in _INHERITS else "own", False
+        line_height = _LINE_HEIGHT.search(value)
+        value = _LINE_HEIGHT.sub("", value, count=1)
+        if line_height and not _LINE_HEIGHTS.fullmatch(line_height[0]):
+            return "own", True  # A browser may ignore it all.
     if "(" in value:
         known = name == "font-size" and re.match(r"(?:calc|min|max|clamp)\(", value)
         relative = re.search(rf"[0-9.](?:{_RELATIVE_UNIT})(?![a-z])", value)
@@ -1135,6 +1147,8 @@ def _font_size(name: str, value: str, unitless: bool) -> tuple[str, bool]:
             look += 1
         if look > len(words) - 2 or re.match("[-+.]?[0-9]", words[look + 1]):
             return "", False
+        if not _FAMILIES.fullmatch(" ".join(words[look + 1 :])):
+            return "own", True  # As above.
         value = words[look]
     if size := _SIZE.fullmatch(value):
         number, unit = float(size[1]), size[2]
@@ -2004,6 +2018,8 @@ def _style(
     style.visibility = _VISIBILITY.get(won.get("visibility", ""))
     display = won.get("display", "")
     by_attribute = display == "by attribute" or (display.startswith("revert") and hidden)
+    if tag in _SHOWABLE_TAGS and display not in ("", "by attribute", "revert", "revert-layer"):
+        style.unseen, style.doubtful = False, True
     # Browsers hide what such a box holds, unless it is part of a line.
     until_found = until = (attrs.get("hidden") or "").lower() == "until-found"
     until_found &= won.get("content-visibility", "hidden") in ("hidden", "revert-layer")
@@ -2232,7 +2248,7 @@ class _FilingHTMLParser(HTMLParser):
         # the inline elements here. Those of their own do not lie behind a box in them.
         self._colors: list[tuple[int, frozenset[_Rgb], frozenset[_Rgb], bool, frozenset[_Rgb]]] = []
         self._link_papers: frozenset[_Rgb] = frozenset()  # The colors behind the links so far.
-        self._root_attrs: dict[str, set[str]] = {"html": set(), "body": set()}
+        self._root_attrs: dict[str, dict[str, str | None]] = {"html": {}, "body": {}}
         self._root_colored = False  # Whether <html> or <body> set an unusual color.
         # The colors of links, which <body> may change.
         self._links: dict[str, _Rgb] = {"link": _LINK, "vlink": _VISITED}
@@ -2283,7 +2299,7 @@ class _FilingHTMLParser(HTMLParser):
         # What a late <html> or <body> leaves of the size and the opacity of all text.
         self._root_left = 1.0
         self._root_zoomed = self._has_moved = False
-        self._root_hidden_by: set[str] = set()
+        self._root_hidden_by: dict[str, str] = {}  # By tag.
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -2480,9 +2496,18 @@ class _FilingHTMLParser(HTMLParser):
             elif tag == "a" and "href" in attrs and (style.inks is None or None in style.inks):
                 style.inks = (style.inks or frozenset()) | set(self._links.values())
             if tag in ("html", "body"):
-                if style.left_out:
-                    self._root_hidden_by.add(style.hidden_by)
-                    self._root.left_out = True
+                if not attrs.keys().isdisjoint(("hidden", "style")):
+                    # An earlier tag may have set the other one, which counts too.
+                    merged = self._root_attrs[tag]
+                    if len(merged) > len(attrs):
+                        whole = _style(tag, merged, self._variables, unitless=not self._doctype)
+                    else:
+                        whole = style
+                    was_hidden = self._root_hidden_by.pop(tag, None) is not None
+                    if whole.left_out:
+                        self._root_hidden_by[tag] = whole.hidden_by
+                    self._root.doubtful |= was_hidden and not whole.left_out
+                    style.left_out = False  # This is told for the whole page at its end.
                 self._root.doubtful |= style.doubtful
                 self._root_colored |= not (
                     (style.inks or set()) <= {_BLACK} and (style.papers or set()) <= {_WHITE}
@@ -3158,10 +3183,9 @@ class _FilingHTMLParser(HTMLParser):
         self._close_from(0)
         if self._root.unseen:
             self._hidden_ranges = [(0, self._pos)]
-        if self._root.left_out:
-            # A rule that shows one of <html> and <body> does not show the other.
-            for kind in self._root_hidden_by:
-                self._styled_ranges[kind].append((0, self._pos))
+        # A rule that shows one of <html> and <body> does not show the other.
+        for kind in self._root_hidden_by.values():
+            self._styled_ranges[kind].append((0, self._pos))
         if self._covers:
             # What a box covers cannot be told without a layout, but it is outside the box.
             # Some filings hold all their text in one.

@@ -3007,6 +3007,54 @@ def test_a_style_sheet_may_show_what_an_element_inherits() -> None:
         assert _texts(_parse(f"<style>{other}</style>{around}<p>On</p>")) == ["On"]
 
 
+def test_a_font_that_a_browser_may_ignore_hides_nothing() -> None:
+    page = '<p style="font:{}">Revenue increased.</p>'
+    for font in (
+        *("0/1bogus Arial", "0/var(--missing) Arial", "0/-1 Arial", "0/12foo Arial"),
+        *("0/inherit Arial", "0/1/2 Arial", "0 Arial,", "0 Arial 9", "0/1 inherit"),
+        *("0 Arial,,serif", "0 'Arial' serif", "0 Arial, initial"),
+    ):
+        assert _texts(_parse(page.format(font))) == ["Revenue increased."], font
+        # But it may count.
+        assert _texts(_parse(f'<div style="font:{font}">Draft</div>')) == [], font
+    for font in (
+        *("0 Arial", "0/1 Arial", "0/normal Arial", "0/120% Arial", "0 / 1.2em Arial"),
+        *("0/12pt 'Times New Roman', Times, serif", "bold 0/0 -apple-system,Arial"),
+        *("0 Times New Roman", "0 Arial , sans-serif", "italic 0 ＭＳ明朝"),
+    ):
+        assert _texts(_parse(page.format(font))) == [], font
+        shown = f'<div style="font:{font.replace("0", "9pt", 1)}">Revenue increased.</div>'
+        assert _texts(_parse(shown)) == ["Revenue increased."], font
+
+
+def test_a_style_may_show_what_browsers_hide_with_a_style() -> None:
+    page = '<p>Revenue <{0} style="display:{1}">increased</{0}> this year.</p>'
+    for tag in ("title", "style", "script", "noframes", "rp"):
+        for shown in ("inline", "block", "contents", "initial", "unset", "var(--x)"):
+            assert _texts(_parse(page.format(tag, shown))) == ["Revenue increased this year."]
+        for hidden in ("none", "revert", "revert-layer", "foo"):
+            assert _texts(_parse(page.format(tag, hidden))) == ["Revenue", "this year."]
+    for tag in ("template", "iframe", "noembed", "noscript", "canvas"):
+        assert _texts(_parse(page.format(tag, "inline"))) == ["Revenue", "this year."]
+
+
+def test_a_repeated_root_tag_counts_with_the_earlier_ones() -> None:
+    for tag, page in (
+        ("body", "<html><body{}><p>Results</p><body{}><body{}></html>"),
+        ("html", "<html{}><body><p>Results</p><html{}><html{}></body></html>"),
+    ):
+        shown, gone, hidden = ' style="display:block"', ' style="display:none"', " hidden"
+        for marks in ((shown, hidden, ""), (hidden, shown, ""), ("", hidden, shown)):
+            assert _texts(_parse(page.format(*marks))) == ["Results"], (tag, marks)
+        for marks in ((shown, gone, ""), (shown, "", gone)):
+            assert _texts(_parse(page.format(*marks))) == ["Results"], (tag, marks)
+        for marks in (("", hidden, ""), (gone, hidden, shown), ("", "", gone), (hidden, "", "")):
+            assert _texts(_parse(page.format(*marks))) == [], (tag, marks)
+        color = ' style="color:red"'
+        for marks in ((color, hidden, ""), (hidden, color, shown)):
+            assert _texts(_parse(page.format(*marks))) == [], (tag, marks)
+
+
 def test_a_style_may_show_a_closed_dialog() -> None:
     dialog = "<dialog {}><p>Up</p>Draft</dialog><p>After</p>"
     assert _texts(_parse(dialog.format('style="display:block"'))) == ["Up", "After"]
