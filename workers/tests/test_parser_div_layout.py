@@ -677,6 +677,11 @@ def test_a_table_of_fixed_layout_grows_with_its_columns() -> None:
     ):
         page = _CLIPPED.format(height, f'<table style="{style}">{columns}{row}</table>')
         assert ("Costs 1" in _texts(_parse(page))) is shows, (style, columns)
+    # Without a width of its own, it does not.
+    row = f"<tr><td>{'WWWW MMMM ' * 7}</td><td>x</td></tr>"
+    for width in ("initial", "unset", "revert"):
+        table = f'<table style="table-layout:fixed;width:{width}">{"<col width=300>" * 2}{row}'
+        assert "Costs 1" not in _texts(_parse(_CLIPPED.format(100, table + "</table>"))), width
 
 
 def test_a_cell_over_more_columns_keeps_what_they_are_told() -> None:
@@ -3813,6 +3818,38 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("60px", "", '<div style="height:10px">A<br>B<br>C</div>', True),
         ("70px", "", '<div style="max-height:20px;overflow:hidden">A<br>B<br>C</div>', True),
         ("70px", "", '<div style="min-height:60px">A</div>', False),
+        ("120px", "", '<div style="min-height:100%">A</div>', False),
+        ("120px", "", '<div style="min-height:100%;max-height:20px">A</div>', False),
+        ("120px", "", '<div style="min-height:80%;min-height:10px">A</div>', True),
+        ("120px", "", '<div style="min-height:20%">A</div>', True),
+        ("120px", "", '<div><div style="height:100%">A</div></div>', False),
+        # A shape tells the height of a box that does not.
+        ("120px", "", '<div style="width:200px;aspect-ratio:1"></div>', False),
+        ("120px", "", '<div style="width:200px;aspect-ratio:auto 2/1">A</div>', False),
+        ("120px", "", '<div style="width:200px;aspect-ratio:1;height:20px">A</div>', True),
+        ("120px", "", '<div style="width:200px;aspect-ratio:1;max-height:30px">A</div>', True),
+        ("120px", "", '<div style="width:200px;aspect-ratio:1;aspect-ratio:auto">A</div>', True),
+        ("60px", "", '<input style="width:100px;aspect-ratio:1">', False),
+        # More than one property tells whether text wraps.
+        ("60px", "width:400px", f'<div style="text-wrap:nowrap">{_LONG}</div>', True),
+        ("60px", "width:400px", f'<div style="text-wrap-mode:nowrap">{_LONG}</div>', True),
+        ("60px", "width:400px", f'<div style="text-wrap:balance">{_LONG}</div>', False),
+        ("60px", "width:400px;text-wrap:nowrap", f"<div>{_LONG}</div>", True),
+        (
+            *("60px", "width:400px"),
+            f'<div style="text-wrap:nowrap!important;white-space:normal">{_LONG}</div>',
+            True,
+        ),
+        (
+            *("40px", "width:400px"),
+            f'<div style="white-space:nowrap;text-wrap:wrap">{_LONG}</div>',
+            False,
+        ),
+        (
+            *("60px", "width:400px"),
+            f'<div style="text-wrap:nowrap;white-space:normal">{_LONG}</div>',
+            False,
+        ),
         ("70px", "", '<div style="padding-bottom:30px">A</div>', False),
         ("70px", "", '<div style="border-top:30px solid">A</div>', False),
         ("140px", "", '<div style="margin:20px 0">A</div>' * 2, True),

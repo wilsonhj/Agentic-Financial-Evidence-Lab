@@ -480,6 +480,9 @@ _VALID = {
     "white-space": re.compile(
         r"normal|nowrap|pre(?:-line|-wrap)?|break-spaces|initial|unset|inherit|\?|[a-z-]+ [a-z-]+"
     ),
+    "text-wrap-mode": re.compile(
+        r"wrap|nowrap|told|initial|inherit|unset|revert(?:-layer)?|\?"  # Or white-space tells.
+    ),
     "letter-spacing": re.compile(
         rf"normal|0|{_NUMBER}(?:{_OWN_UNIT}|{_RELATIVE_UNIT}|lh)"
         r"|initial|inherit|unset|revert(?:-layer)?|\?"
@@ -1110,6 +1113,7 @@ class _Style:
     scale: tuple[float, float] = field(default=(0, 0), compare=False)
     """How large its font may be, next to the usual one, and to that around it; or 0."""
     white_space: str = ""  # How it wraps and keeps spaces, if it tells.
+    wraps_by: str = "told"  # Whether it wraps, if not as that tells.
     splits: dict[str, bool] = field(default_factory=dict, compare=False)
     """Whether each of the properties that it sets lets a word go on in the next line."""
     starts_line: bool = False  # It is a block, which stands on lines of its own.
@@ -2462,6 +2466,20 @@ def _flex_flow(name: str, value: str) -> dict[str, str]:
     return dict.fromkeys(names, "initial") | parts
 
 
+_WRAP_STYLES = "auto|balance|stable|pretty"
+_WRAPS = re.compile(rf"((?:no)?wrap)(?: (?:{_WRAP_STYLES}))?|(?:{_WRAP_STYLES})(?: ((?:no)?wrap))?")
+
+
+def _wrapping(spaces: str, mode: str, around: str) -> str:
+    """How text wraps and keeps spaces, if another property may tell whether it wraps."""
+    if mode == "told":
+        return spaces
+    collapses = spaces in ("normal", "nowrap", "initial")
+    if mode == "nowrap" or (mode in _INHERITS and around in ("nowrap", "pre")):
+        return "nowrap" if collapses else "pre"
+    return "normal" if collapses else "pre-wrap" if spaces == "pre" else spaces
+
+
 def _unsettle(wins: dict[str, tuple[bool, str]], name: str, important: bool) -> None:
     """Note that a declaration which cannot be read may set this property to any value."""
     name = {"font": "font-size", "-webkit-opacity": "opacity"}.get(name, name)
@@ -2569,7 +2587,7 @@ def _style(
     aligns: defaultdict[str, _Move] = defaultdict(_Move)  # What is aligned to the end.
     tall, least = _Move(), 0.0
     border_box = _Move()
-    floor = _Move()
+    floor, floor_share = _Move(), _Move()
     least_is_computed = False
     row_gap, ratio = _Move(0), _Move(0)
     stiff, based = (False, False, False), False
@@ -2634,6 +2652,10 @@ def _style(
             other = "unset" if instead[2] is None else instead[2]
             if variables.isdisjoint(("?", instead[1])) and _VALID[name].fullmatch(other):
                 value = other
+        if name == "text-wrap":
+            name = "text-wrap-mode"
+            if wrap := _WRAPS.fullmatch(value):
+                value = wrap[1] or wrap[2] or "wrap"
         if prefixed and value not in _SPLITS[name] and _VALID[name].fullmatch(value):
             continue  # Only some browsers know such a name, so that it may not undo a split.
         if _BESIDE.fullmatch(name):
@@ -2673,6 +2695,8 @@ def _style(
             pixels_high = _offset(value, unitless) if told else 1000.0  # As for a share.
             if "min" in name:
                 floor.take(pixels_high if told else 0, bool(mark), True)
+                share = float(length[1]) / 100 if length and length[2] == "%" else 0
+                floor_share.take(share, bool(mark), True)
                 least_is_computed = least_is_computed or "(" in value
                 least = max(least, pixels_high if length or "(" in value else 0)
             elif length or "(" in value:
@@ -2921,6 +2945,10 @@ def _style(
             if changed in _VALID and _VALID[changed].fullmatch(new):
                 if mark or not wins.get(changed, (False, ""))[0]:
                     wins[changed] = (bool(mark), new)
+                    if name == "white-space" and (
+                        mark or not wins.get("text-wrap-mode", (False, ""))[0]
+                    ):
+                        wins["text-wrap-mode"] = (bool(mark), "told")
         if width := _LINE_WIDTH.fullmatch(name):
             limit = width[1] or width[2] or ""
             allowed = _HEIGHT["max-" if limit == "max-" else ""]
@@ -3036,6 +3064,9 @@ def _style(
             layouts.add(value)
         if name == "aspect-ratio":
             flat = flat or value != "auto"
+            image = (attrs.get("type") or "").lower() == "image"
+            if tag not in ("img", "embed") and not image:  # They may have their own shape.
+                value = value.removeprefix("auto ").removesuffix(" auto")
             if told_ratio := _RATIO.fullmatch(value):
                 across, down = (min(float(told_ratio[i] or 1), 1e6) for i in (1, 2))
                 ratio.take(across / down if down else 0, bool(mark), True)
@@ -3128,6 +3159,8 @@ def _style(
     style.rigid = not layouts <= {"auto", "initial", "unset"}
     style.fixes = layouts == {"fixed"}
     style.margin_units = units("margin")
+    if tag == "table" or not grown:
+        style.reach_share = floor_share.total() or 0
     if grown:  # It grows with what it holds, so that its height is the least that it has.
         style.margins = style.margins if tag == "table" else (0, 0)
         given = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)(%?)", attrs.get("height") or "")
@@ -3135,7 +3168,7 @@ def _style(
         told_high = _high(height or "none")
         if told_high is not None and "(" not in height:
             if told_high[1]:
-                style.reach_share = told_high[0]
+                style.reach_share = max(style.reach_share, told_high[0]) if tag == "table" else 0
             else:
                 style.reach = max(style.reach, told_high[0])
     if not grown:
@@ -3182,6 +3215,7 @@ def _style(
         told_wide = _told_width(attrs)
         if told_wide and float(told_wide.rstrip("%px")):
             style.widths[""] = told_wide
+    style.wraps_by = won.get("text-wrap-mode", "told")
     usual_space = "pre" if keeps_lines else "nowrap" if tag == "nobr" else ""
     style.white_space = won.get("white-space", usual_space)
     style.splits = {
@@ -4149,7 +4183,9 @@ class _FilingHTMLParser(HTMLParser):
             or tag not in _PLAIN_TAGS
             or element.inset > 200  # Its text may take more lines than usual.
         )
-        element.white_space = style.white_space or host.white_space
+        element.white_space = _wrapping(
+            style.white_space or host.white_space, style.wraps_by, host.white_space
+        )
         element.splits = {**host.splits, **style.splits} if style.splits else host.splits
         letter = max(style.scale[0], style.scale[1] * host.letter) or host.letter
         if tag in ("big", *_HEADING_LEVELS) or (element.sized and style.size is None):
@@ -4535,13 +4571,13 @@ class _FilingHTMLParser(HTMLParser):
             return high
         if style.own_height and not (field and style.own_height == "auto"):
             high = pixels(style.own_height)
-        if high >= 1e6 and style.own_height in ("", "auto"):
+        if (high >= 1e6 or field) and style.own_height in ("", "auto"):
             # Its width tells its height, if something tells its shape.
             flexed = self._laid_by(holder).style.axis.startswith(("column", "row"))
             flexed &= style.may_grow or any(basis != "auto" for basis in style.bases)
             across = self._most_width(attrs, style, flexed)
             if style.ratio and across:
-                high = min(across / style.ratio, 999_999)
+                high = min(max(across / style.ratio, 22 * field), 999_999)
         if style.most_height:
             high = min(high, pixels(style.most_height))
         high, edges = max(high, style.reach), sum(self._edges_of(style, holder))
@@ -4586,7 +4622,7 @@ class _FilingHTMLParser(HTMLParser):
             width = width or ("" if "" in style.widths else columns.usual)
         room = _MAX_COLUMNS - len(columns.widths)
         columns.widths += [width] * min(_columns_of(attrs, "span"), room)
-        if room and table.style.fixes and table.style.widths.get("", "auto") != "auto":
+        if room and table.style.fixes and _SIZE.fullmatch(table.style.widths.get("", "")):
             sizes = [_SIZE.fullmatch(wide or "0px") for wide in columns.widths]
             if all(size and size[2] in _ABSOLUTE_UNITS for size in sizes):
                 # Such a table gets as wide as its columns.
@@ -4859,12 +4895,28 @@ class _FilingHTMLParser(HTMLParser):
             self._margin = 0
             self._area = element.area  # Its text does not make it higher.
         least = style.reach
-        if style.reach_share and element.tag == "table" and outside is not None:
+        if style.ratio and not cell and element.tag not in (*_CELLS, "tr", *_ROW_GROUPS):
+            if not style.fixed or element.definite is None:  # Its shape tells how high it is.
+                edges = 0.0
+                if style.border_box:
+                    edges = sum(self._edges_of(style, outside))
+                by_shape = max(element.line_width / style.ratio - edges, 0)
+                if style.highs and element.definite is not None:
+                    by_shape = min(by_shape, element.definite)
+                least = max(least, min(by_shape, 1e6))
+        if outside is not None:
             # Rows and cells share out the height of their table.
-            around = outside.definite
+            share, around = style.reach_share, outside.definite
             if around is None:
-                around = 0 if self._doctype else self._open[outside.limited_at].available
-            least = max(least, min(style.reach_share * around, 1e6))
+                if style.fixed and style.highs[0][1]:
+                    share = max(share, style.highs[0][0])
+                known = self._doctype or outside.style.lays
+                around = 0 if known else self._open[outside.limited_at].available
+            if share:
+                far = min(share * around, 1e6)
+                if style.border_box:
+                    far -= sum(self._edges_of(style, outside))
+                least = max(least, far)
         self._down = element.began + max(high, least)
         told = element.definite if style.fixed and style.highs else 0
         far = max(told or 0, least)
