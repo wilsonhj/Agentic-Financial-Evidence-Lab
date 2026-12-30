@@ -351,6 +351,9 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("$3 million in Q3", "3", 0),
         ("$100-million revenue target", "100", 9),
         ("$100-million revenue target", "100", 0),
+        ("Fiscal 2026 – $5 million", "5", 9),
+        ("a $100 million percentage-of-completion contract", "100", 9),
+        ("$100 million BP investment", "100", 9),
     ],
 )
 def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:
@@ -379,6 +382,36 @@ def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, sc
 
 
 @pytest.mark.parametrize(
+    ("raw", "unit", "value"),
+    [
+        ("Ten customers with ARR above $100k", "count", "10"),
+        ("78% of $100 million", "ratio", "0.78"),
+        ("Margin expanded 150 basis points on $100 million of revenue", "bps", "150"),
+    ],
+)
+def test_nonmonetary_field_is_not_scaled_by_a_dollar_amount(
+    raw: str, unit: str, value: str
+) -> None:
+    out = normalize_payload(_kpi(raw_value=raw, unit=unit, value=value, scale=0, currency=None))
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+@pytest.mark.parametrize("scale", [0, 3, 6])
+def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int) -> None:
+    out = normalize_payload(
+        _kpi(
+            raw_value="100 thousand customers with ARR above $100 million",
+            unit="count",
+            value="100",
+            scale=scale,
+            currency=None,
+        )
+    )
+    blocked = any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+    assert blocked == (scale != 3)
+
+
+@pytest.mark.parametrize(
     ("raw", "low", "high", "scale", "blocked"),
     [
         ("$120 million to $125 million", "120", "125", 6, []),
@@ -393,6 +426,12 @@ def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, sc
         ("\u2212$80 million to $5 million", "-80", "50", 6, ["high"]),
         ("\u2013$80 million to $5 million", "-80", "50", 6, ["high"]),
         ("$5 million to $80 million", "50", "80", 6, ["low"]),
+        ("between $5 million and $80 million", "50", "80", 6, ["low"]),
+        ("$5 million–$80 million", "50", "80", 6, ["low"]),
+        ("$5 million-$80 million", "50", "80", 6, ["low"]),
+        ("$5 million to $80 million, compared with $60 million last year", "50", "80", 6, ["low"]),
+        ("up from $60 million, now $5 million to $80 million", "50", "80", 6, ["low"]),
+        ("$5 million to $80 million or $50 million to $90 million", "50", "90", 6, []),
         ("a loss of $80 million to a profit of $5 million", "-80", "50", 6, ["high"]),
         ("a loss of $1 million to $20 million", "-20", "-1", 6, []),
         ("$120- to $125-million", "120", "125", 6, []),

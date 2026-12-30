@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 from fel_ontology.units import canonical_unit
@@ -206,8 +207,9 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
         out["scale"] = common_scale
         # A magnitude word beside a percentage ("78% of $100 million") sizes
         # some other figure.
-        if canonical_unit(out["unit"]) not in {"percent", "percentage_points"}:
-            blockers = _magnitude_blockers(out["raw_value"], restated, common_scale)
+        unit = canonical_unit(out["unit"])
+        if unit not in {"percent", "percentage_points"}:
+            blockers = _magnitude_blockers(out["raw_value"], restated, common_scale, unit)
 
     # Re-normalizing a normalized payload is a no-op: the mantissa carries no
     # suffix of its own, so the declared scale round-trips unchanged.
@@ -216,7 +218,9 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
     _record_blockers(out, blockers)
 
 
-def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: int) -> list[str]:
+def _magnitude_blockers(
+    raw_value: str, mantissas: dict[str, Decimal], scale: int, unit: str
+) -> list[str]:
     """Report fields whose scaled amount is 10x or more away from what the text states.
 
     An order-of-magnitude test rather than equality, so bounds derived from the
@@ -228,16 +232,24 @@ def _magnitude_blockers(raw_value: str, mantissas: dict[str, Decimal], scale: in
     so that one end cannot vouch for the other. A swapped pair is accepted too
     ("a loss of $10 million to $20 million" is low -20, high -10).
     """
-    stated = stated_magnitudes(raw_value)
+    stated = stated_magnitudes(
+        raw_value,
+        exclude_currency=unit in {"count", "customers", "shares", "pure", "ratio", "bps"},
+    )
     if not stated:
         return []
     amounts = {
         key: shift_decimal(mantissa.copy_abs(), scale) for key, mantissa in mantissas.items()
     }
     candidates = {key: stated for key in mantissas}
-    sized = [item for item in stated if item.sized]
-    if list(mantissas) == ["low", "high"] and len(sized) == 2 and sized[0].opens_range:
-        low, high = sized
+    # One explicit pair takes precedence over separate comparison figures.
+    ranges = [
+        (left, right)
+        for left, right in pairwise(stated)
+        if left.opens_range and left.sized and right.sized
+    ]
+    if list(mantissas) == ["low", "high"] and len(ranges) == 1:
+        low, high = ranges[0]
         if _supported(amounts["low"], [high]) and _supported(amounts["high"], [low]):
             return []
         candidates = {"low": [low], "high": [high]}

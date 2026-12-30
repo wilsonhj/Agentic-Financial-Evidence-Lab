@@ -91,6 +91,7 @@ _WHITESPACE_RUN_RE = re.compile(r"\s+")
 _PERCENT_LABEL_RE = re.compile(
     r"[\s-]*(?:percent(?:age)?|pct|bps?|basis[\s-]+points?)\b", re.IGNORECASE
 )
+_FISCAL_YEAR_RE = re.compile(r"\b(?:fiscal(?:\s+year)?|fy)\s+\d{4}\b", re.IGNORECASE)
 
 # U+2212 MINUS SIGN is always a minus, even glued to a label: it is not used to
 # hyphenate words. ASCII '-' and '+' are signs only when they are not part of a
@@ -289,7 +290,7 @@ _AND_JOINER_RE = re.compile(rf"\s*\)?\s*and\s+{_BOUND_LEAD}", re.IGNORECASE)
 # '$80 million to a profit of $5 million'. A bare 'to' ('subject to') does not.
 _RESULT_WORDS = r"(?:(?:net|operating)\s+)?(?:loss|profit|income|gain)"
 _TO_BOUND_RE = re.compile(
-    rf"[-\u2010\u2011]?\s*\)?\s*(?:(?:{_SUFFIX_ALTERNATION})s?\b)?\s*\)?\s*(?:{_RESULT_WORDS}\s+)?"
+    rf"\s*(?:{_RESULT_WORDS}\s+)?"
     rf"to\s+{_HEDGE}(?:an?\s+)?(?:{_RESULT_WORDS}\s+(?:of\s+)?)?{_BOUND_LEAD}",
     re.IGNORECASE,
 )
@@ -311,7 +312,7 @@ def shift_decimal(value: Decimal, places: int) -> Decimal:
     return Decimal((sign, digits, exponent + places))
 
 
-def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
+def stated_magnitudes(raw_value: str, *, exclude_currency: bool = False) -> list[StatedAmount]:
     """Unsigned full amounts in ``raw_value``, in text order.
 
     Numbers glued to a letter ('FY2026', 'Q3') are period labels, not amounts.
@@ -322,23 +323,27 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
     # Keep percentages distinct from bare amounts: the 100% in "$100 million,
     # up 100%" cannot substantiate a declared value of 100 dollars.
     text = raw_value.replace("%", " percent ").replace("％", " percent ")
-    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, text)
+    # A fiscal year before a dash is a label, not a bound sharing a suffix.
+    text = _FISCAL_YEAR_RE.sub("fiscal", text)
+    # Retain currency prefixes for nonmonetary rows so "$100k" cannot
+    # substantiate (or contradict) a customer count in the same sentence.
+    cleaned = _CURRENCY_MARKER_RE.sub("$" if exclude_currency else _remove_currency_markers, text)
     cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned)
     matches = list(_NUM_RE.finditer(cleaned))
-    if not any(match.group("suffix") for match in matches):
-        return []
     between = "between" in cleaned.lower()
     magnitudes: list[StatedAmount] = []
     scale = 0
     following: re.Match[str] | None = None
     for match in reversed(matches):
-        if _PERCENT_LABEL_RE.match(cleaned, match.end()):
+        suffix = match.group("suffix")
+        if (exclude_currency and cleaned[match.start() - 1 : match.start()] == "$") or (
+            not suffix and _PERCENT_LABEL_RE.match(cleaned, match.end())
+        ):
             following = None
             continue
-        suffix = match.group("suffix")
         joined = opens_range = False
         if following is not None:
-            gap = cleaned[match.end("body") : following.start("body")]
+            gap = cleaned[match.end() : following.start("body")]
             joined = bool(
                 _RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap)
             )
@@ -358,7 +363,7 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
             amount = shift_decimal(Decimal(match.group("body").replace(",", "")), scale)
             magnitudes.append(StatedAmount(amount, bool(scale), opens_range))
         following = match
-    return magnitudes[::-1]
+    return magnitudes[::-1] if any(item.sized for item in magnitudes) else []
 
 
 def format_decimal(value: Decimal) -> str:
