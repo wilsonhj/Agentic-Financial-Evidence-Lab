@@ -1185,6 +1185,13 @@ def test_text_that_may_lie_over_other_text_is_not_cited() -> None:
     assert _texts(_parse(row))[-1] == "Up"
 
 
+def test_reopened_symbol_font_does_not_make_a_bullet_citable() -> None:
+    page = '<div><font face="Wingdings">\xd8</div><div>\xd8</div>'
+    assert _texts(_parse(page)) == []
+    assert _texts(_parse(page.replace("</div>", "</font></div>", 1))) == ["\xd8"]
+    assert _texts(_parse(page.replace("<div>\xd8", '<div><font face="Arial">\xd8'))) == ["\xd8"]
+
+
 def test_letters_that_a_font_shows_as_signs_are_no_text() -> None:
     long = f"font:{'0/' * 40000}"  # This takes no longer than any other page of its size.
     assert _texts(_parse(f"<div style='{long}'>Draft figure.</div><div>Up</div>")) == ["Up"]

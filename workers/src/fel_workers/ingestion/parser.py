@@ -4010,6 +4010,8 @@ class _FilingHTMLParser(HTMLParser):
             map(unicodedata.bidirectional, set(data))
         ):
             self._note_turn()
+        if not data.isspace():
+            self._reopen()  # Unclosed formatting determines whether letters are symbols.
         if self._table_stack and self._table_stack[-1].cell_parts is not None:
             cell_parts = self._table_stack[-1].cell_parts
             normalized = " ".join(data.split())
@@ -4031,7 +4033,6 @@ class _FilingHTMLParser(HTMLParser):
         keeps = spaces not in ("normal", "nowrap", "initial")
         self._starts_line |= keeps and "\n" in data[: len(data) - len(data.lstrip())]
         if not data.isspace():
-            self._reopen()
             text = data.strip(_ZERO_WIDTH + " \n\xa0")
             self._soft_break |= not text and not _SOFT_BREAKS.isdisjoint(data)
             if text and not self._inert_at and self._shows_text():
