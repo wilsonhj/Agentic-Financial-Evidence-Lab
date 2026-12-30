@@ -44,6 +44,24 @@ test("a direct deep link scrolls to the selected quote in a long section", async
   await expect(quote).toBeInViewport({ ratio: 1 });
 });
 
+test("a deep link shows the first line when the quote is taller than the viewport", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1040, height: 72 });
+  await page.goto(`/reader/${REVENUE_DOC_ID}?span=${REVENUE_SPAN_ID}`);
+
+  const quote = page.locator('.span-cite[data-pressed="true"] .span-text');
+  await expect(quote).toBeInViewport();
+  const { height, firstLineTop, noticeBottom } = await quote.evaluate((element) => ({
+    height: element.getBoundingClientRect().height,
+    firstLineTop: element.getClientRects()[0]!.top,
+    noticeBottom: document.querySelector(".demo-notice")!.getBoundingClientRect().bottom,
+  }));
+  expect(height).toBeGreaterThan(72);
+  expect(firstLineTop).toBeGreaterThanOrEqual(noticeBottom - 1);
+});
+
 test("the trace view is keyboard navigable: focus reaches a candidate and Enter activates it", async ({
   page,
 }) => {

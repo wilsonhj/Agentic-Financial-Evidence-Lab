@@ -191,7 +191,11 @@ export function EvidenceReader({
       .querySelector(`button.span-mark[data-span-ids~="${CSS.escape(deepLinkedSpanId)}"]`)
       ?.closest(".span-cite");
     if (citation) {
-      citation.scrollIntoView({ block: "center" });
+      // Center short quotes, but keep the first line of a long quote below the sticky notice.
+      const root = globalThis.document.documentElement;
+      const padding = parseFloat(getComputedStyle(root).scrollPaddingTop) || 0;
+      const fits = citation.getBoundingClientRect().height <= root.clientHeight - padding;
+      citation.scrollIntoView({ block: fits ? "center" : "start" });
     } else {
       section.scrollIntoView();
     }
