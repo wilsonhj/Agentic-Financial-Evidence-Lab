@@ -210,7 +210,7 @@ def test_stage_input_hashes_pin_policy_and_component_versions(monkeypatch) -> No
     }
     monkeypatch.setattr(workflow, "UNIT_POLICY_VERSION", "future-policy")
     assert all(hash_json(workflow._stage_input_payload(state, s)) != before[s] for s in before)
-    assert workflow._stage_input_payload(state, "normalize")["normalizer_version"] == "normalize/v2"
+    assert workflow._stage_input_payload(state, "normalize")["normalizer_version"] == "normalize/v4"
     assert workflow._stage_input_payload(state, "validate")["validator_version"] == "validate/v3"
 
 
@@ -237,5 +237,7 @@ def test_range_and_component_pins_change_actual_stage_hashes(monkeypatch, pin, s
         )
 
     before = {s: inputs(s) for s in stages}
-    monkeypatch.setattr(workflow, pin, "future-policy")
+    # A resume must not reuse a checkpoint from the previous numeric policy.
+    previous = "normalize/v2" if pin == "NORMALIZER_VERSION" else "future-policy"
+    monkeypatch.setattr(workflow, pin, previous)
     assert all(inputs(s) != before[s] for s in stages)

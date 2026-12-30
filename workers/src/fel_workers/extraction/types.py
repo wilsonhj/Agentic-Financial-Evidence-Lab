@@ -16,7 +16,7 @@ ProposalState = Literal["proposed", "needs_review", "accepted", "rejected", "sup
 ReviewPriority = Literal["normal", "high"]
 
 WORKFLOW_VERSION = "extraction-workflow/v3"
-NORMALIZER_VERSION = "normalize/v2"
+NORMALIZER_VERSION = "normalize/v4"
 VALIDATOR_VERSION = "validate/v3"
 RANGE_POLICY_VERSION = "guidance-range-order/v1"
 

@@ -88,6 +88,7 @@ _CURRENCY_MARKER_RE = re.compile(
 # run preserves every match and every gap classification while bounding the
 # backtracking.
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
+_PERCENT_LABEL_RE = re.compile(r"\s*(?:percent(?:age)?|pct)\b", re.IGNORECASE)
 
 # U+2212 MINUS SIGN is always a minus, even glued to a label: it is not used to
 # hyphenate words. ASCII '-' and '+' are signs only when they are not part of a
@@ -308,7 +309,9 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
     Empty when no number carries a magnitude word, because the text then says
     nothing about the exponent (it may sit in a table header, "in thousands").
     """
-    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value)
+    # Keep percentages distinct from bare amounts: the 100% in "$100 million,
+    # up 100%" cannot substantiate a declared value of 100 dollars.
+    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value.replace("%", " percent "))
     cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned)
     matches = list(_NUM_RE.finditer(cleaned))
     if not any(match.group("suffix") for match in matches):
@@ -318,6 +321,9 @@ def stated_magnitudes(raw_value: str) -> list[StatedAmount]:
     scale = 0
     following: re.Match[str] | None = None
     for match in reversed(matches):
+        if _PERCENT_LABEL_RE.match(cleaned, match.end()):
+            following = None
+            continue
         suffix = match.group("suffix")
         joined = opens_range = False
         if following is not None:
