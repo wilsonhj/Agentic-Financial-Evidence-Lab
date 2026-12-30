@@ -593,7 +593,18 @@ _SURE_FLEX = re.compile(
     r"none|auto|initial|[0-9.]+(?: [0-9.]+)?(?: (?:[0-9.]+(?:[a-z]+|%)|0|auto|content))?"
 )
 # A browser sets these apart by a line, if no style tells it how far.
-_SET_APART = frozenset(("blockquote", "dl", "ol", "p", "pre", "ul", *_HEADING_LEVELS))
+_SET_APART = frozenset(
+    ("blockquote", "dir", "dl", "figure", "listing", "menu", "ol", "p", "pre", "ul", "xmp")
+)
+# Browser defaults: font size relative to the parent, then block margins in em.
+_HEADING_METRICS = {
+    "h1": ("2em", 0.67),
+    "h2": ("1.5em", 0.83),
+    "h3": ("1.17em", 1.0),
+    "h4": ("1em", 1.33),
+    "h5": ("0.83em", 1.67),
+    "h6": ("0.67em", 2.33),
+}
 # No line ends inside such text.
 _ONE_WORD = re.compile("[A-Za-z0-9\\xa0\\u00c0-\\u024f\\u202f\\u2060]*")
 _HEIGHTS = re.compile(r"(?!line-).*(?:height|block-size|-rows)|grid(?:-template)?")
@@ -957,6 +968,7 @@ class _Style:
     stands: str = ""  # How it stands in its line, if by a word.
     extra_width: float = 0.0  # Horizontal margins and edges outside the specified width.
     row_gap: float = 0.0  # Space between consecutive rows of a grid.
+    column_gap: float = 0.0  # Space between items in a wrapping flex row.
     box: bool = False  # It is no part of a line, or a box of its own in one.
     breaks: bool = False  # It is a block, whatever its tag is.
     unboxed: bool = False  # Neither it nor what it holds has a box.
@@ -2226,6 +2238,7 @@ def _style(
     bases: list[tuple[str, bool, bool]] = []  # With whether each is important, and surely valid.
     rows_won: dict[str, tuple[bool, str]] = {}
     edges: defaultdict[str, _Move] = defaultdict(_Move)
+    column_gap = _Move()
     if tag == "hr":
         for side in _UP_AND_DOWN:
             edges["style-" + side] = _Move(1)
@@ -2638,6 +2651,9 @@ def _style(
             tiny = tiny or "(" in value or any(_offset(gap, False) > 50 for gap in gaps)
             if name in ("gap", "row-gap", "grid-gap", "grid-row-gap"):
                 style.row_gap = max(style.row_gap, _offset(gaps[0], unitless))
+            if name in ("gap", "column-gap", "grid-gap", "grid-column-gap"):
+                column_gap.take(_offset(gaps[-1], unitless), bool(mark), True)
+                style.column_gap = column_gap.total() or 0
         flat = flat or (name == "aspect-ratio" and value != "auto")
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
@@ -2939,7 +2955,7 @@ def _style(
     box = box or apart or tag in _VOID_TAGS or style.breaks
     style.box = box and not style.contents
     style.inline_box = in_line and style.box and not apart
-    if style.inline_box or style.floated or tag in ("img", "embed", "input"):
+    if style.inline_box or style.floated or "" in style.widths or tag in ("img", "embed", "input"):
         style.extra_width = sum(edges["margin-" + side].total() or 0 for side in ("left", "right"))
         if not style.border_box or "" not in style.widths:
             style.extra_width += inset("left", "right")
@@ -3649,6 +3665,15 @@ class _FilingHTMLParser(HTMLParser):
         if tag in ("big", *_HEADING_LEVELS) or element.sized:
             letter *= 3  # Its own size is not looked up.
         element.letter = letter = min(letter, 100)
+        # Set the font before _enter_box resolves the default top margin.
+        page = self._open_at["html"]
+        root = (
+            self._open[page[0]].font_pixels if page and self._open[page[0]] is not element else 16
+        )
+        size = style.line_size
+        if not size and style.size is None and tag in _HEADING_METRICS:
+            size = _HEADING_METRICS[tag][0]
+        element.font_pixels = _line_font(size, host.font_pixels, root)
         element.line_width = line_width = host.line_width
         if in_box:
             usual = _bounded_width(style, line_width, letter, max(line_width - style.inset, 0))
@@ -3760,7 +3785,7 @@ class _FilingHTMLParser(HTMLParser):
         host = outside if outside is not None else _OpenElement("", 0, _Style())
         page = self._open_at["html"]
         root = self._open[page[0]].font_pixels if page and page[0] < index else 16
-        font = element.font_pixels = _line_font(style.line_size, host.font_pixels, root)
+        font = element.font_pixels
         element.line, element.spacing = host.line, host.spacing
         if size := _SIZE.fullmatch(style.line_height):
             units = {"em": font, "%": font / 100, "rem": root}
@@ -3955,6 +3980,11 @@ class _FilingHTMLParser(HTMLParser):
             bottom *= width
         return top, bottom
 
+    def _default_margin(self, element: _OpenElement) -> float:
+        if element.tag in _HEADING_METRICS:
+            return element.font_pixels * _HEADING_METRICS[element.tag][1]
+        return element.font_pixels if element.tag in _SET_APART else 0
+
     def _part(self, far: float) -> None:
         """Set two boxes apart by a margin."""
         self._down += max(far - self._margin, 0)
@@ -4023,7 +4053,7 @@ class _FilingHTMLParser(HTMLParser):
             above, _, borders = self._edges_of(element.style, outside)
             top = self._margins_of(element.style, outside)[0]
             if top is None:
-                top = 16 if element.tag in _SET_APART else 0
+                top = self._default_margin(element)
             self._part(top)
             if above + borders:
                 self._down, self._margin = self._down + above + borders / 2, 0
@@ -4063,7 +4093,7 @@ class _FilingHTMLParser(HTMLParser):
         if below + borders:
             self._down, self._margin = self._down + below + borders / 2, 0
         bottom = self._margins_of(style, outside)[1]
-        self._part(bottom if bottom is not None else 16 if element.tag in _SET_APART else 0)
+        self._part(bottom if bottom is not None else self._default_margin(element))
         if element.row_end is not None:
             self._down = max(self._down, element.row_end)
             self._margin = 0
@@ -4078,6 +4108,8 @@ class _FilingHTMLParser(HTMLParser):
                 width = element.line_width if "" in style.widths else used
                 width += style.extra_width
                 gap = outside.font_pixels / 4 if self._clip_gap and style.inline_box else 0
+                if outside.style.wraps:
+                    gap = outside.style.column_gap
                 self._clip_gap = False
                 if (
                     self._line_used

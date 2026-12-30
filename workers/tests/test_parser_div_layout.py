@@ -844,6 +844,61 @@ def test_gap_between_images_can_wrap_the_second(gap: str, css: str, visible: boo
     assert ("Costs 1" in _texts(_parse(page))) is visible
 
 
+@pytest.mark.parametrize(
+    ("layout", "item", "visible"),
+    [
+        ("column-gap:20px", "", False),
+        ("gap:0 20px", "", False),
+        ("gap:20px", "", False),
+        ("gap:20px 0", "", True),
+        ("gap:20px;column-gap:0", "", True),
+        ("column-gap:20px!important;gap:0", "", False),
+        ("", "margin:0 10px", False),
+        ("", "padding:0 10px", False),
+        ("", "border:1px solid", False),
+        ("", "box-sizing:border-box;padding:0 10px", True),
+    ],
+)
+def test_flex_outer_width_includes_gaps_and_item_edges(
+    layout: str, item: str, visible: bool
+) -> None:
+    child = f'<div style="width:200px;height:50px;{item}">A</div>'
+    page = (
+        '<div style="width:400px;height:110px;overflow:hidden">'
+        f'<div style="display:flex;flex-wrap:wrap;{layout}">{child * 2}</div>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert ("Costs 1" in _texts(_parse(page))) is visible
+
+
+@pytest.mark.parametrize(
+    ("tag", "height", "css", "visible"),
+    [
+        ("h1", 90, "", False),
+        ("h1", 140, "", True),
+        ("h1", 90, "font-size:16px", True),
+        ("h1", 90, "font-size:inherit", True),
+        ("h1", 90, "margin:0", True),
+        ("h2", 85, "", False),
+        ("figure", 60, "", False),
+        ("figure", 60, "margin-block:0", True),
+        ("figure", 100, "", True),
+        ("dir", 60, "", False),
+        ("menu", 60, "", False),
+        ("listing", 60, "", False),
+        ("xmp", 60, "", False),
+    ],
+)
+def test_default_block_metrics_yield_to_explicit_styles(
+    tag: str, height: int, css: str, visible: bool
+) -> None:
+    page = (
+        f'<div style="height:{height}px;overflow:hidden"><{tag} style="{css}">Results</{tag}>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    assert ("Costs 1" in _texts(_parse(page))) is visible
+
+
 def test_visible_lines_before_a_raised_figure_can_exhaust_the_clip() -> None:
     page = (
         '<div style="height:50px;overflow:hidden">Revenue grew.{}Costs were '
