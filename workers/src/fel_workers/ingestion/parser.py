@@ -589,7 +589,6 @@ _STIFF = re.compile(rf"none|[+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+) {_NO_SHRINK} (?
 _SURE_FLEX = re.compile(
     r"none|auto|initial|[0-9.]+(?: [0-9.]+)?(?: (?:[0-9.]+(?:[a-z]+|%)|0|auto|content))?"
 )
-_KNOWN_ROW = re.compile(r"[0-9.]+(?:[a-z]+|%)|auto|min-content|max-content")
 # A browser sets these apart by a line, if no style tells it how far.
 _SET_APART = frozenset(("blockquote", "dl", "ol", "p", "pre", "ul", *_HEADING_LEVELS))
 # No line ends inside such text.
@@ -1480,7 +1479,12 @@ def _row_list(rows: str) -> list[float | None] | None:
     sizes = _row_limits(rows).split()
     if sizes == ["none"]:
         return []
-    if not sizes or not all(map(_KNOWN_ROW.fullmatch, sizes)):
+    for row in sizes:
+        size = _SIZE.fullmatch(row)
+        told = size and row[0] != "-" and (size[2] in _PIXELS or size[2] == "fr")
+        if not told and row not in ("auto", "min-content", "max-content"):
+            return None
+    if not sizes:
         return None
     return [_offset(size, False) or None for size in sizes]
 
@@ -2620,16 +2624,20 @@ def _style(
                 used += 3 if width_px is None else width_px
         return used
 
+    style.floor = floor.total() or 0
+    above, below = (bool(edges[f"padding-{side}-share"].total()) for side in _UP_AND_DOWN)
+    style.shares = above, below
+    style.margins = edges["margin-top"].total(), edges["margin-bottom"].total()
+    top, bottom = (edges[f"padding-{side}"].total() or 0 for side in _UP_AND_DOWN)
+    style.edges = top, bottom, inset("top", "bottom")
+    if grown:  # It grows with what it holds, so that its height is the least that it has.
+        told_height, share = _high(heights_won.get("", "none")) or (0, False)
+        style.floor = max(style.floor, told_height * (1000 if share else 1))
+        style.margins = style.margins if tag == "table" else (0, 0)
     if not grown:
         limits_high = (_high(heights_won.get(of, "none")) for of in ("", "max-"))
         style.highs = tuple(high for high in limits_high if high is not None)
         style.fixed = _high(heights_won.get("", "none")) is not None
-        style.floor = floor.total() or 0
-        above, below = (bool(edges[f"padding-{side}-share"].total()) for side in _UP_AND_DOWN)
-        style.shares = above, below
-        style.margins = edges["margin-top"].total(), edges["margin-bottom"].total()
-        top, bottom = (edges[f"padding-{side}"].total() or 0 for side in _UP_AND_DOWN)
-        style.edges = top, bottom, inset("top", "bottom")
         style.border_box = bool(border_box.total())
         style.stiff = stiff[1] and not based
         style.basis = _least_basis(bases)
@@ -2753,6 +2761,7 @@ def _style(
         style.axis = "sized grid" if tracks else "grid"
         style.row = _lowest_row(tracks)
         known = tracks.keys() <= {"template-rows", "auto-rows", "template-columns"}
+        known = known and "none" not in tracks.get("auto-rows", ())
         if known and all(_row_list(sizes) is not None for sizes in sum(tracks.values(), [])):
             set_rows, added, side_by_side = (
                 _row_list(rows_won.get(way, (False, "none"))[1]) or []
@@ -3276,8 +3285,16 @@ class _FilingHTMLParser(HTMLParser):
                 elif tag == "img":
                     told = (attrs.get("height") or "").strip().removesuffix("px")
                     high = float(told) if told.isascii() and told.isdigit() else 1e6
-                    if void_style and void_style.fixed and not void_style.highs[0][1]:
-                        high = void_style.highs[0][0]
+                    if void_style:
+                        css = _plain_css(attrs.get("style") or "")
+                        if "(" in css or "all" in css:
+                            high = 1e6
+                        elif void_style.fixed and not void_style.highs[0][1]:
+                            high = void_style.highs[0][0]
+                        elif "height" in css:
+                            high = 1e6  # That of the image itself, or a share.
+                        high = max(high, void_style.floor) + sum(void_style.edges)
+                        high += sum(far or 0 for far in void_style.margins)
                     self._line_high = max(self._line_high, high)
             if positioned and void_style is not None:
                 self._push(tag, void_style, frozenset(attrs.items()))

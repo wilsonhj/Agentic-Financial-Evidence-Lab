@@ -2866,6 +2866,19 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("90px", "", "<p>A</p><p>B</p>", False),
         ("300px", "", '<img src="x" height="50">', True),
         ("300px", "", '<img src="x">', False),
+        ("300px", "", '<img src="x" height="50" style="width:9px">', True),
+        ("300px", "", '<img src="x" height="50" style="height:80px">', True),
+        ("300px", "", '<img src="x" height="50" style="height:auto">', False),
+        ("300px", "", '<img src="x" height="50" style="height:calc(280px)">', False),
+        ("300px", "", '<img src="x" height="50" style="min-height:280px">', False),
+        ("300px", "", '<img src="x" height="50" style="margin-top:280px">', False),
+        ("300px", "", '<img src="x" height="50" style="padding:140px 0">', False),
+        # So are tables, rows and cells, which grow with what they hold.
+        ("100px", "", "<table><tr><td>A</td></tr></table>", True),
+        ("100px", "", '<table style="margin-bottom:60px"><tr><td>A</td></tr></table>', False),
+        ("100px", "", '<table style="height:80px"><tr><td>A</td></tr></table>', False),
+        ("100px", "", '<table><tr style="height:80px"><td>A</td></tr></table>', False),
+        ("100px", "", '<table><tr><td style="padding:30px 0">A</td></tr></table>', False),
     ):
         texts = _texts(_parse(page.format(height, css, f"{above}<div>{raised}</div>")))
         assert ("Costs 1" in texts) is shows, (above, texts)
@@ -2903,6 +2916,8 @@ def test_only_the_box_that_clips_limits_the_lines() -> None:
         ("grid-template-rows:20px;grid-template-rows:100px 20px 20px", ["One."]),
         ("grid-template-rows:20px 20px 20px!important;grid-template-rows:100px", []),
         ("grid-template-rows:20px 20px 20px;grid-template-rows:9foo", []),
+        ("grid-auto-rows:20px;grid-auto-rows:none", []),
+        ("grid-auto-rows:20px;grid-auto-rows:9foo", []),
     ):
         assert _texts(_parse(grid.format(css))) == expected, css
     for body, expected in (
