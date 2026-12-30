@@ -979,9 +979,13 @@ def evaluate_acceptance(
             "zero-evidence run: no source spans were persisted;"
             " span_hash_verification_rate is unavailable"
         )
-    elif totals.get("span_hash_verification_rate") != "1.000000":
+    elif (
+        int(totals["spans_verified"]) != int(totals["spans_total"])
+        or totals.get("span_hash_verification_rate") != "1.000000"
+    ):
         reasons.append(
-            "span_hash_verification_rate is"
+            f"{totals['spans_verified']} of {totals['spans_total']} spans verified;"
+            " span_hash_verification_rate is"
             f" {totals.get('span_hash_verification_rate')!r};"
             " acceptance requires 1.000000 (every persisted span must"
             " re-verify against the canonical text)"

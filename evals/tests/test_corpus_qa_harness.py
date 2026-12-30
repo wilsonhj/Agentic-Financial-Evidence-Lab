@@ -1379,6 +1379,7 @@ def test_committed_synthetic_report_is_schema_valid_and_labeled() -> None:
 def _acceptance_totals(**overrides: Any) -> dict[str, Any]:
     totals: dict[str, Any] = {
         "spans_total": 10,
+        "spans_verified": 10,
         "span_hash_verification_rate": "1.000000",
         "documents_parsed": 1,
         "facts_total": 5,
@@ -1404,6 +1405,14 @@ def test_partial_span_hash_rate_blocks_acceptance() -> None:
     assert perfect["accepted"] is True
     assert partial["accepted"] is False
     assert any("1.000000" in r for r in partial["reasons"])
+
+
+def test_one_unverified_span_blocks_acceptance_even_when_the_rate_rounds_to_one() -> None:
+    rows = [{"ticker": "X", "documents_parsed": 1}]
+    totals = _acceptance_totals(
+        spans_total=2_000_000, spans_verified=1_999_999, span_hash_verification_rate="1.000000"
+    )
+    assert evaluate_acceptance("live", rows, totals, [])["accepted"] is False
 
 
 def test_zero_fact_corpus_blocks_acceptance() -> None:
