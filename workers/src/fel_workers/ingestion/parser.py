@@ -983,6 +983,7 @@ class _Style:
     flow_root: bool = False  # It is as high as those in it.
     stands: str = ""  # How it stands in its line, if by a word.
     beyond: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)
+    edged: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)  # The same without the margins.
     """The margins and edges at its sides, outside its width: in each of _UNITS_OF."""
     em: float = field(default=16.0, compare=False)  # How many pixels high its own letters are,
     rem: float = field(default=16.0, compare=False)  # and those of the page, once that is known.
@@ -3435,13 +3436,14 @@ def _style(
         else bool(style.bases) and least_wide and not style.cuts
     )
     if edges:
-        outside_it = [0.0] * 4
+        outside_it, edged = [0.0] * 4, [0.0] * 4
         holds = style.border_box and ("" in style.widths or bool(style.bases))
         for sort in ("margin",) if holds else ("margin", "padding"):
             for edge in (f"{sort}-left", f"{sort}-right"):
-                outside_it[int(edges[edge + "-unit"].total() or 0)] += edges[edge].total() or 0
-        outside_it[0] += 0 if holds else inset("left", "right")
-        style.beyond = tuple(outside_it)
+                unit = int(edges[edge + "-unit"].total() or 0)
+                (outside_it if sort == "margin" else edged)[unit] += edges[edge].total() or 0
+        edged[0] += 0 if holds else inset("left", "right")
+        style.beyond, style.edged = tuple(map(operator.add, outside_it, edged)), tuple(edged)
     if style.contents:
         style.papers, style.veils = None, frozenset()
     elif style.papers is not None and style.tiny:
@@ -4312,11 +4314,13 @@ class _FilingHTMLParser(HTMLParser):
             return
         holds_edges = style.border_box
         told = around is not None or not any(share for _, share in style.highs)
+        untold = self._doctype or (outside is not None and outside.style.lays)
         # On a page that is a thousand pixels high, if it is not known what it is a share of.
         page = around if around is not None else 1000
         highs = [far * page if share else far for far, share in style.highs]
-        if not told and self._doctype:  # Then it is none, but for pages as old as most filings.
+        if not told and untold:  # Then it is none, but for pages as old as most filings.
             highs = [far for far, share in style.highs if not share]
+            told = style.fixed and not style.highs[0][1]
         if not highs and tied and lays_at >= 0:
             # The box that lays it out may stretch it or shrink it to its own height.
             host = self._open[lays_at]
@@ -4340,7 +4344,9 @@ class _FilingHTMLParser(HTMLParser):
             content = max(content - above - below - borders, 0)
         if told:
             element.definite = content
-            element.shared = content if style.fixed or not style.highs else None
+            # One that is laid out may be stretched up to its limit.
+            stands = style.fixed or not style.highs or lays_at >= 0
+            element.shared = content if stands else None
         # A box that does not clip is a limit only where the one that does shrinks around it.
         clip = element.clip_at
         limits = clip == index or (element.limited_at < clip and self._open[clip].definite is None)
@@ -4580,7 +4586,9 @@ class _FilingHTMLParser(HTMLParser):
             return high
         if style.own_height and not (field and style.own_height == "auto"):
             high = pixels(style.own_height)
-        if (high >= 1e6 or field) and style.own_height in ("", "auto"):
+        untold = holder.shared is None and (self._doctype or holder.style.lays)
+        automatic = style.own_height in ("", "auto") or (untold and style.own_height[-1] == "%")
+        if (high >= 1e6 or field) and automatic:
             # Its width tells its height, if something tells its shape.
             flexed = self._laid_by(holder).style.axis.startswith(("column", "row"))
             flexed &= style.may_grow or any(basis != "auto" for basis in style.bases)
@@ -4860,6 +4868,12 @@ class _FilingHTMLParser(HTMLParser):
                 self._end_line()  # Nothing goes on with a line of a box that ends.
             return
         used = max(element.widest, self._line_used)
+        sides, floated = self._floats, False
+        if element.floats is not None:
+            floated = sides != _Sides()
+            used = max(used, self._line_used + sides.used)
+        elif sides.end >= element.began:
+            floated = sides != _Sides()
         self._end_line()
         if element.floats is not None:
             self._down, self._floats = max(self._down, self._floats.end), element.floats
@@ -4915,11 +4929,12 @@ class _FilingHTMLParser(HTMLParser):
                 shrinks = element.outer_line or style.table_part in ("table", "inline-table")
                 told_width = style.widths.get("", "" if shrinks else "auto")
                 if outside is not None and told_width in ("", *_SHRUNK):
-                    # The pictures that such a box lays out are not measured.
-                    held = outside.line_width if style.lays else used
+                    # The pictures that such a box lays out are not measured, and floats may
+                    # stand in more rows.
+                    held = outside.line_width if style.lays or floated else used
                     across = _within(style, held, outside.line_width, element.letter)
                 if style.border_box:
-                    across += self._beyond(style, outside)
+                    across += sum(map(operator.mul, style.edged, self._scales(style, outside)))
                     edges = sum(self._edges_of(style, outside))
                 by_shape = max(across / style.ratio - edges, 0)
                 if style.highs and element.definite is not None:
@@ -4931,7 +4946,7 @@ class _FilingHTMLParser(HTMLParser):
             if around is None:
                 known = self._doctype or outside.style.lays
                 around = 0 if known else self._open[outside.limited_at].available
-                if style.fixed and style.highs[0][1]:
+                if style.fixed and any(of for _, of in style.highs):
                     high_share = min(far * around if of else far for far, of in style.highs)
             if share or high_share:
                 far = min(max(share * around, high_share), 1e6)

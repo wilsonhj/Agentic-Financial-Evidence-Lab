@@ -673,6 +673,30 @@ def test_a_share_of_a_height_that_is_only_limited_counts_for_nothing() -> None:
             assert ("Costs 1" in _texts(parse_filing(page.encode()))) is shows, (share, limit)
 
 
+def test_a_share_of_an_item_that_may_be_stretched_counts() -> None:
+    line = 'Costs<span style="vertical-align:14px">1</span>'
+    for display in ("flex", "grid"):
+        page = (
+            "<!DOCTYPE html><html><body>"
+            f'<div style="display:{display};height:120px;overflow:hidden">'
+            f'<div style="max-height:120px"><div style="height:100%">A</div><div>{line}</div></div>'
+            "</div><div>Up</div></body></html>"
+        )
+        assert "Costs 1" not in _texts(parse_filing(page.encode())), display
+
+
+def test_a_share_of_no_known_height_leaves_the_others() -> None:
+    for body, shows in (
+        # The box is as high as it is told, or a picture as its shape tells.
+        ('<div style="height:90px;max-height:50%">A</div>', False),
+        ('<div style="height:20px;max-height:50%">A<br>B<br>C</div>', True),
+        ('<img src="x" style="width:16px;height:50%;aspect-ratio:1">', True),
+        ('<img src="x" style="width:90px;height:50%;aspect-ratio:1">', False),
+    ):
+        page = f"<!DOCTYPE html><html><body>{_CLIPPED.format(80, f'<div>{body}</div>')}"
+        assert ("Costs 1" in _texts(parse_filing(page.encode()))) is shows, body
+
+
 def test_a_table_of_fixed_layout_grows_with_its_columns() -> None:
     row = f"<tr><td>{_LONG}</td><td>x</td></tr>"
     for style, columns, height, shows in (
@@ -3857,6 +3881,24 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
             *("90px", "width:400px"),
             '<div style="display:inline-flex;aspect-ratio:1"><img src="x" width="90"></div>',
             False,
+        ),
+        (
+            *("90px", "width:400px"),
+            '<div style="display:inline-block;aspect-ratio:1">'
+            '<div style="float:left;width:90px;height:5px"></div></div>',
+            False,
+        ),
+        (
+            *("90px", "width:400px"),
+            '<div style="width:max-content;aspect-ratio:1"><div style="display:inline-block">'
+            '<div style="float:left;width:90px;height:5px"></div></div></div>',
+            False,
+        ),
+        # What is beside its edges does not count.
+        (
+            *("90px", "width:400px"),
+            '<div style="width:50px;margin:0 60px;box-sizing:border-box;aspect-ratio:1"></div>',
+            True,
         ),
         (
             *("90px", "width:400px"),
