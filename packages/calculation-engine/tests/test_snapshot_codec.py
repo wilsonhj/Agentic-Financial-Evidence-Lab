@@ -6,7 +6,7 @@ import json
 from decimal import Decimal
 
 import pytest
-from _fixtures import Q1, RATIO
+from _fixtures import Q1, RATIO, source
 
 import fel_calculation_engine as calc
 from fel_calculation_engine.errors import SnapshotError
@@ -178,6 +178,32 @@ def test_exponent_decimal_notation_is_rejected_before_expansion() -> None:
 
     with pytest.raises(SnapshotError, match="canonical Decimal text"):
         decode_snapshot(encoded)
+
+
+@pytest.mark.parametrize(
+    "value", ["1E+34", "-1234567890123456789012345678901234E+2", "-0", "0.0012"]
+)
+def test_fixed_decimal_round_trips_without_rounding(value: str) -> None:
+    snapshot = calc.GraphSnapshot.build("m", [source("x", value)])
+    canonical = snapshot.canonical_json()
+    decoded = decode_snapshot(canonical, expected_snapshot_id=snapshot.snapshot_id)
+    assert decoded.canonical_json() == canonical
+    assert decoded.nodes == snapshot.nodes
+
+
+def test_overprecision_integer_is_not_rounded_into_range() -> None:
+    payload = json.loads(calc.GraphSnapshot.build("m", [source("x", "1")]).canonical_json())
+    payload["nodes"][0]["value"]["$decimal"] = "1" + "0" * 33 + "1"
+    with pytest.raises(SnapshotError):
+        decode_snapshot(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+
+
+@pytest.mark.parametrize("timestamp", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+def test_datetime_outside_utc_range_raises_a_typed_error(timestamp: str) -> None:
+    payload = json.loads(calc.GraphSnapshot.build("m", [source("x", "1")]).canonical_json())
+    payload["nodes"][0]["as_of"]["$datetime"] = timestamp
+    with pytest.raises(SnapshotError):
+        decode_snapshot(json.dumps(payload, sort_keys=True, separators=(",", ":")))
 
 
 def test_resource_bounds_are_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:

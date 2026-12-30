@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn
 
@@ -40,7 +40,7 @@ from fel_calculation_engine.nodes import (
 from fel_calculation_engine.periods import FiscalPeriod, FiscalQuarter, FiscalYear, PeriodKind
 from fel_calculation_engine.snapshot import GraphSnapshot
 from fel_calculation_engine.units import Unit, UnitKind
-from fel_calculation_engine.values import require_safe_id
+from fel_calculation_engine.values import CALC_CONTEXT, require_safe_id
 
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_SNAPSHOT_NODES = 10_000
@@ -135,6 +135,13 @@ def _decode_decimal(value: Any, field: str) -> Decimal:
         result = Decimal(text)
     except (InvalidOperation, ValueError) as exc:
         raise SnapshotError(f"{field} is not a valid Decimal", value=text) from exc
+    # Fixed notation expands positive exponents. Move only excess integer
+    # zeros back into the exponent, never rounding a significant digit.
+    if len(text) > CALC_CONTEXT.prec:
+        sign, digits, exponent = result.as_tuple()
+        excess = len(digits) - CALC_CONTEXT.prec
+        if exponent == 0 and excess > 0 and not any(digits[-excess:]):
+            return Decimal((sign, digits[:-excess], excess))
     return result
 
 
@@ -152,6 +159,8 @@ def _decode_datetime(value: Any, field: str) -> datetime:
         raise SnapshotError(f"{field} is not an ISO datetime", value=text) from exc
     if result.tzinfo is None:
         _fail(f"{field} must carry a timezone")
+    if result.tzinfo != UTC:
+        _fail(f"{field} must be a canonical UTC datetime")
     return result
 
 
