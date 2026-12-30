@@ -3526,6 +3526,20 @@ def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
         ('<img src="x" style="width:100%;max-width:60px;aspect-ratio:3 / 1">', "40px", True),
         ('<img src="x" style="width:90px;aspect-ratio:3/2">', "40px", False),
         ('<img src="x" style="width:16px;aspect-ratio:auto 1/1">', "40px", False),
+        ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:9/x">', "40px", True),
+        ('<img src="x" style="width:16px;aspect-ratio:1;aspect-ratio:auto">', "40px", False),
+        ('<img src="x" style="width:90px;aspect-ratio:1;aspect-ratio:-9/1">', "40px", False),
+        ('<img src="x" style="width:90px;aspect-ratio:-3/1">', "40px", False),
+        ('<img src="x" style="width:90px;aspect-ratio:1/0">', "40px", False),
+        ('<img src="x" style="width:16px;aspect-ratio:.5/.5;aspect-ratio:1.2.3">', "40px", True),
+        (f'<img src="x" style="width:90px;aspect-ratio:1/{"9" * 400}">', "40px", False),
+        # A guess of its width does not tell.
+        ('<img src="x" style="width:390px;max-width:60rem;aspect-ratio:9">', "40px", False),
+        ('<img src="x" style="width:20px;min-width:30rem;aspect-ratio:9">', "40px", False),
+        ('<img src="x" style="width:100%;aspect-ratio:30">', "40px", False),
+        ('<img src="x" style="max-width:60px;aspect-ratio:3">', "40px", True),
+        ('<img src="x" width="60" style="aspect-ratio:3">', "40px", True),
+        ('<img src="x" width="60" style="width:auto;aspect-ratio:3">', "40px", False),
     ):
         texts = _texts(_parse(page.format(height, f"{high}Text.")))
         assert ("Text." in " ".join(texts)) is shows, high
@@ -3639,6 +3653,18 @@ def test_a_rule_keeps_the_text_above_it() -> None:
     for text in (f"Revenue grew.<hr>{raised}", f"<div>Revenue grew.<hr>{raised}<br>Later.</div>"):
         page = f'<div style="height:50px;overflow:hidden">{text}</div><p>Up</p>'
         assert _texts(_parse(page)) == ["Revenue grew.", "Up"], text
+    # One that does not end the line lets what follows move the text above it too.
+    for how in (
+        "hidden",
+        'style="display:none"',
+        'style="display:contents"',
+        'style="display:inline-block;width:20px"',
+        'style="float:left;width:20px"',
+        'style="position:absolute;width:20px"',
+    ):
+        page = f'<div style="height:40px;overflow:hidden">Above.<hr {how}>{raised}</div><p>Up</p>'
+        page = page.replace("14px", "34px")
+        assert _texts(_parse(page)) == ["Up"], how
 
 
 def test_usual_text_below_something_high_may_be_cut_off() -> None:

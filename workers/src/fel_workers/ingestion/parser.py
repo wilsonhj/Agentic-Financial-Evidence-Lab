@@ -1524,7 +1524,7 @@ _GAP = re.compile(r"\+?[0-9.]+(?:[a-z]+|%)?")
 # In text that runs from left to right. A block of another kind gives no new passages.
 _SIDE_OF = {"left": "left", "inline-start": "left", "right": "right", "inline-end": "right"}
 # With "auto", the picture itself tells.
-_RATIO = re.compile(rf"({_NUMBER})(?: ?/ ?({_NUMBER}))?")
+_RATIO = re.compile(r"\+?([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?: ?/ ?\+?([0-9]+(?:\.[0-9]+)?|\.[0-9]+))?")
 
 
 def _bounded_width(style: _Style, around: float, letter: float, default: float) -> float:
@@ -2692,9 +2692,11 @@ def _style(
                         apart_by.take(1e6, bool(mark), False)
         if name == "aspect-ratio":
             flat = flat or value != "auto"
-            told_ratio = _RATIO.fullmatch(value)
-            across, down = (float(told_ratio[i] or 1) for i in (1, 2)) if told_ratio else (0, 0)
-            ratio.take(min(across, 1e6) / down if down else 0, bool(mark), "(" not in value)
+            if told_ratio := _RATIO.fullmatch(value):
+                across, down = (min(float(told_ratio[i] or 1), 1e6) for i in (1, 2))
+                ratio.take(across / down if down else 0, bool(mark), True)
+            elif "auto" in value or "(" in value or value in _NO_GAP:
+                ratio.take(0, bool(mark), True)  # Another one tells, if any.
         # A line may start near the far edge of its box.
         tiny = tiny or (name == "text-indent" and _offset(value, unitless) >= 500)
         limits = limits or tiny or (name == "text-indent" and "-" in value)
@@ -3496,7 +3498,8 @@ class _FilingHTMLParser(HTMLParser):
                     void_style.margins = top if top is not None else gap, (
                         bottom if bottom is not None else gap
                     )
-                if rule:
+                apart = void_style.starts_line and void_style.box and not void_style.unboxed
+                if rule and apart and not (void_style.floated or void_style.detached):
                     self._open[self._open[here].block_at].ruled_at = self._pos
                 line, floats = self._line(), self._floats
                 self._push(tag, void_style, frozenset(attrs.items()))
@@ -3947,6 +3950,24 @@ class _FilingHTMLParser(HTMLParser):
             else width
         )
 
+    def _most_width(self, attrs: Mapping[str, str | None], style: _Style) -> float:
+        """How wide a picture is at most in pixels, or 0 if nothing surely tells."""
+
+        def pixels(value: str) -> float:
+            size = _SIZE.fullmatch(value)
+            told = size is not None and size[2] in ("", "px", "pt", "pc", "in", "cm", "mm", "q")
+            return _offset(value, True) if told else 0
+
+        widths = style.widths
+        given = "" if "" in widths else self._picture_width(attrs)
+        most = [pixels(value) for value in (widths.get("", given), widths.get("max-", ""))]
+        width = min((far for far in most if far > 0), default=0)
+        least = widths.get("min-", "auto")
+        if least in ("auto", "initial", "unset", "revert", "revert-layer"):
+            return width
+        # One that cannot be told may be wider.
+        return max(width, pixels(least)) if pixels(least) else 0
+
     def _place_picture(
         self,
         tag: str,
@@ -4025,7 +4046,7 @@ class _FilingHTMLParser(HTMLParser):
             high = pixels(style.own_height)
         if high >= 1e6 and style.own_height in ("", "auto"):
             # Its width tells its height, if something tells its shape.
-            across = self._picture_across(attrs, style, holder)
+            across = self._most_width(attrs, style)
             if style.ratio and across:
                 high = min(across / style.ratio, 999_999)
         if style.most_height:
