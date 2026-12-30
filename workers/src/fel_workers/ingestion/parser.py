@@ -371,6 +371,8 @@ _PLAIN_LINE = re.compile(
     r"(?:(?:none|underline|overline|line-through|blink|solid|double|dotted|dashed|wavy|auto|all"
     r"|from-font|currentcolor|initial|inherit|unset|revert|revert-layer)(?: |$))+"
 )
+_LINES = ("underline", "overline", "line-through")
+_LINED_TAGS = ("u", "ins", "s", "strike", "del", "abbr", "acronym")
 _LINE_SIZES = re.compile(
     r"(?<![0-9])((?:[0-9]++(?:\.[0-9]++)?|\.[0-9]++)(?:e[-+]?[0-9]++)?)([a-z]++|%)"
 )
@@ -1028,7 +1030,10 @@ class _Style:
     spreads: bool = False  # It makes a block of each element in it, side by side perhaps.
     clips: bool = False  # Text beyond the box is not shown, and the box may be of any size.
     tiny: bool = False  # The box may be too small for text.
-    cuts: bool = False  # Text beyond the box is not shown, whatever its size.
+    cuts: bool = False  # Text beyond the box is not shown, whatever its size,
+    cuts_low: bool = False  # and that goes for text below it.
+    line_drawn: bool | None = None  # Whether it draws a line along its text, if it tells,
+    line_up: bool | None = None  # and whether such a line stands higher than usual.
     enough: tuple[float, float] = (math.inf, math.inf)
     """With more rows or columns than these, one of them may be too small for text."""
     """A browser shows nothing of it."""
@@ -1232,7 +1237,7 @@ class _Line(NamedTuple):
     broken: float = -1  # Where the last <wbr> is in it, if any. Any text may end a line there.
 
 
-@dataclass
+@dataclass(slots=True)
 class _OpenElement:
     tag: str
     start: int
@@ -1267,6 +1272,7 @@ class _OpenElement:
     rooted: dict[str, bool] | None = None
     slot: str = ""  # The place in it for which this element is.
     links: bool = False  # It is an <a> with an address.
+    line_up: bool = False  # A line that is drawn along its text stands higher than usual.
     sized: bool = False  # It is a <font> with a size.
     placed: list[tuple[int, int, str]] = field(default_factory=list)  # Such elements in it.
     unshown: bool = False  # It, or one around it in the same <template>, shows nothing.
@@ -2551,7 +2557,9 @@ def _style(
         wins["font-size"] = (False, "own")
     limits = tiny = clips = lined = shrinks = False
     struck = tag in ("del", "s", "strike")
-    crossed = False  # A line under or over it may cover it, or the text of the next line.
+    usual_line = tag in _LINED_TAGS or (tag == "a" and "href" in attrs)
+    line_drawn, line_thick, line_up = _Move(), _Move(0), _Move()
+    cuts_low = spread = False
     grows: list[float] = []
     growths: list[tuple[str, bool, bool]] = []  # The same as below, with "?" if not known.
     fonts: dict[str, float] = {}
@@ -3008,17 +3016,50 @@ def _style(
             elif re.fullmatch(_NUMBER, value) and value[0] != "-":
                 growths.append((value, bool(mark), True))
         if name.removeprefix("-webkit-").startswith("text-decoration"):
-            struck = struck or re.search(r"line-through|\(|inherit|revert", value) is not None
+            plain = _COLOR_FUNCTION.sub("currentcolor", value)
+            struck = struck or re.search(r"line-through|\(|inherit|revert", plain) is not None
             lined = lined or _PLAIN_LINE.fullmatch(value) is None
-            for size, unit in _LINE_SIZES.findall(re.sub("#[0-9a-f]+", "", value)):
-                thick = float(size) * (0.16 if unit == "%" else _PIXELS.get(unit, 16))
-                crossed = crossed or thick > 3
+            is_whole = name.endswith("text-decoration")
+            spread = spread or re.search("double|wavy", value) is not None
+            if is_whole or name.endswith("-line"):
+                if re.search(r"line|\(|inherit", plain):
+                    line_drawn.take(1, bool(mark), True)
+                elif value in ("none", "initial", "unset") or value.startswith("revert"):
+                    line_drawn.take(float(usual_line and value[0] == "r"), bool(mark), True)
+            line_sizes = [
+                # Letters may be of any size, and one of theirs grows with them.
+                float(number) * (_PIXELS[unit] if unit in _ABSOLUTE_UNITS else 1e6)
+                for number, unit in _LINE_SIZES.findall(re.sub("#[0-9a-f]+", "", plain))
+            ]
+            if line_sizes or (name.endswith("-thickness") and value == "inherit"):
+                line_told = _SIZE.fullmatch(value)
+                line_sure = (
+                    line_told is not None
+                    and line_told[2] in _PIXELS
+                    and name.endswith("-thickness")
+                )
+                line_thick.take(max(line_sizes, default=1e6), bool(mark), line_sure)
+            elif value in ((*_LINES, "none") if is_whole else ("auto", "from-font", "initial")):
+                line_thick.take(0, bool(mark), is_whole or name.endswith("-thickness"))
         if name == "text-underline-offset":
-            crossed = crossed or "(" in value or value[0] == "-"
-        if name.startswith("overflow"):
-            clips = clips or _CLIPS.fullmatch(value) is not None
+            line_told = _SIZE.fullmatch(value)
+            # Lines that stand much lower than usual may cover the next line together.
+            low_by = line_told is None or line_told[2] not in _ABSOLUTE_UNITS
+            low_by = low_by or not -0.01 < _offset(value, False) < 6
+            if "(" in value or (line_told and low_by and float(line_told[1])):
+                line_up.take(1, bool(mark), "(" not in value)
+            elif value in ("auto", "initial") or (
+                line_told and line_told[2] and line_told[2] in _PIXELS
+            ):
+                line_up.take(0, bool(mark), True)
+            elif value in _INHERITS:
+                line_up.take(None, bool(mark), True)
+        if name.startswith("overflow") and _CLIPS.fullmatch(value):
+            clips = True
+            cuts_low = cuts_low or value != "clip" or not name.endswith(("-x", "-inline"))
         if name in ("contain", "content-visibility"):
-            clips = clips or re.search("paint|content|auto", value) is not None
+            cuts_low = cuts_low or re.search("paint|content|auto", value) is not None
+            clips = clips or cuts_low
         # Whether text fits a larger box cannot be told without laying out the page. Some
         # filings lay out every page in such a box, so the text in one is not doubtful.
         if name in ("grid", "grid-template"):
@@ -3097,7 +3138,7 @@ def _style(
         itself, style.enough = _adds_small_tracks(tracks, pixels=unitless)
         limits, tiny = limits or itself, tiny or itself
         narrow, short = narrow or itself, short or itself
-    style.cuts = clips
+    style.cuts, style.cuts_low = clips, clips and cuts_low
     papers |= {None} if inside[1] else set()
     painted_over |= old_paint
     if tag in _OWN_PAPERS:
@@ -3132,7 +3173,13 @@ def _style(
     if left_open:  # The end of the style closes the bracket.
         name, _, value = left_open.partition(":")
         _unsettle(wins, (_unescaped(name, "[A-Za-z-]") or "").strip(), "!" in value)
-    style.doubtful |= (clips and limits) or (struck and lined) or crossed
+    told_drawn, told_up = line_drawn.total(), line_up.total()
+    style.line_drawn = None if told_drawn is None else told_drawn > 0
+    style.line_up = None if told_up is None else told_up > 0
+    style.doubtful |= (clips and limits) or (struck and lined)
+    # A thick line under or over it covers it, or the text of the next line.
+    if usual_line if style.line_drawn is None else style.line_drawn:
+        style.doubtful |= (line_thick.total() or 0) > (1 if spread else 3)
     # A box of its own height and width does not shrink around what it holds.
     style.clips = clips and (shrinks or not (own_sizes.get("height") and own_sizes.get("width")))
     # The parts of a table grow with what they hold.
@@ -4192,6 +4239,10 @@ class _FilingHTMLParser(HTMLParser):
         thin = style.thin if style.box or not style.thin else None
         element.thin = host.thin if thin is None else thin
         element.symbols = host.symbols if style.symbols is None else style.symbols
+        element.line_up = host.line_up if style.line_up is None else style.line_up
+        if element.line_up:  # A line that this element draws may cover its text.
+            lined_tag = tag in _LINED_TAGS or element.links
+            element.boxed |= lined_tag if style.line_drawn is None else style.line_drawn
         element.low = host.low or (style.low and style.box)
         inset = 80 * (tag in _INSET_TAGS and host.limited_at < 0)  # Or its style has it.
         element.inset = host.inset + style.inset + inset
@@ -4303,14 +4354,26 @@ class _FilingHTMLParser(HTMLParser):
             element.height = 1000  # The box around it may stretch it.
         element.boxed |= (style.lifts and element.short) or self._goes_out(style, outside, lays_at)
         element.boxed |= lays_at >= 0 and style.ordered
-        if lays_at >= 0 and self._open[lays_at].style.grid and style.cuts:
-            # A share of its row may be lower than its text, which tells how high the row is.
-            element.boxed |= any(share and far < 1 for far, share in style.highs)
+        # One that is cut off only at its sides may still reach below a box around it that clips.
+        cut_low = style.cuts_low or (style.cuts and element.limited_at not in (-1, index))
+        if cut_low and (lays_at >= 0 or (outside is not None and outside.beside)):
+            # A share may be lower than its text, if that tells what it is a share of.
+            is_told = outside is not None and outside.style.fixed and outside.shared is not None
+            if lays_at >= 0 and self._open[lays_at].style.grid:
+                is_told = self._row_at(element, lays_at) is not None
+            element.boxed |= not is_told and any(share and far < 1 for far, share in style.highs)
         # In a line, one with a place of its own may stand before what comes first.
         if lays_at >= 0 and self._open[lays_at].style.grid and style.placed:
             element.boxed |= outside is None or not outside.style.spreads
         self._limit_height(index, outside, lays_at, tied)
         self._set_lines(index, outside, lays_at)
+
+    def _row_at(self, element: _OpenElement, lays_at: int) -> float | None:
+        """How high the row of a grid is that an item stands in, if that is told."""
+        host = self._open[lays_at].style if lays_at >= 0 else None
+        if host is None or not host.grid or host.row is None:
+            return None
+        return element.row[1] if element.row[0] else host.row
 
     def _limit_height(
         self, index: int, outside: _OpenElement | None, lays_at: int, tied: bool
@@ -4325,6 +4388,8 @@ class _FilingHTMLParser(HTMLParser):
         if not (style.box or lays_at >= 0):
             return
         holds_edges = style.border_box
+        row = self._row_at(element, lays_at)
+        around = around if row is None else row
         told = around is not None or not any(share for _, share in style.highs)
         untold = self._doctype or (outside is not None and outside.style.lays)
         # On a page that is a thousand pixels high, if it is not known what it is a share of.
@@ -4363,7 +4428,12 @@ class _FilingHTMLParser(HTMLParser):
         clip = element.clip_at
         limits = clip == index or (element.limited_at < clip and self._open[clip].definite is None)
         room = element.available
-        if element.limited_at >= 0 and self._open[element.limited_at].tall:
+        laid_by = self._open[lays_at].style if lays_at >= 0 else None
+        below_rows = laid_by is not None and laid_by.grid and laid_by.row is not None
+        filled = element.limited_at >= 0 and (
+            below_rows or self._open[element.limited_at].tall  # Rows above take room too.
+        )
+        if filled:
             room -= self._down - self._open[element.limited_at].began
         if limits and content + below <= room:
             element.limited_at, element.available = index, content + below

@@ -685,7 +685,49 @@ def test_a_share_of_an_item_that_may_be_stretched_counts() -> None:
         assert "Costs 1" not in _texts(parse_filing(page.encode())), display
 
 
+def test_a_line_moves_as_the_element_that_draws_it_tells() -> None:
+    moved = "text-underline-offset:-14px"
+    for html, shows in (
+        (f'<div style="{moved}">Costs</div>', True),
+        (f'<div style="{moved}"><u>Costs</u></div>', False),
+        (f'<div style="{moved}"><a href="x">Costs</a></div>', False),
+        (f'<div style="{moved}"><b><u>Costs</u></b></div>', False),
+        (f'<div style="{moved}"><u style="text-underline-offset:unset">Costs</u></div>', False),
+        (f'<div style="{moved}"><u style="text-underline-offset:initial">Costs</u></div>', True),
+        (f'<div style="{moved}"><u style="text-decoration:none">Costs</u></div>', True),
+        (f'<div style="{moved}"><a>Costs</a></div>', True),
+        (f'<div><u>A</u> <span style="{moved}">Costs</span></div>', True),
+    ):
+        assert any("Costs" in text for text in _texts(_parse(html))) is shows, html
+
+
 def test_an_item_of_a_grid_may_be_cut_off_at_a_share_of_its_row() -> None:
+    rows = "display:grid;grid-template-rows"
+    for box, style, shows in (
+        (f"{rows}:100px", "height:50%;overflow:hidden", True),
+        ("display:grid", "height:50%;overflow-x:clip", True),
+        ("display:grid", "height:50%;overflow-x:hidden", False),
+        ("display:flex", '"><div style="height:50%;overflow:hidden', False),
+        ("display:grid", '"><div style="max-height:50%;overflow:hidden', False),
+        ("display:flex", 'height:100px"><div style="height:50%;overflow:hidden', True),
+    ):
+        body = f'<div style="{box}"><div style="{style}"><div>One.</div>Two.</div></div>'
+        assert ("Two." in _texts(_parse(body))) is shows, (box, style)
+    line = '<div>One.</div><div>Costs<span style="vertical-align:14px">1</span></div>'
+    for height, shows in (("40px", False), ("200px", True)):
+        body = f'<div style="{rows}:{height}"><div style="height:50%;overflow:hidden">{line}'
+        assert ("Costs 1" in _texts(_parse(body + "</div></div>"))) is shows, height
+    # The box around the grid may cut off a row below another.
+    for height, shows in ((120, False), (190, True)):
+        body = (
+            f'<div style="{rows}:100px 100px"><div>F</div><div style="height:80%;overflow:hidden">'
+        )
+        page = f'<div style="height:{height}px;overflow:hidden">{body}{line}</div></div></div>'
+        assert ("Costs 1" in _texts(_parse(page))) is shows, height
+    # Also one in a row that is as high as what it holds.
+    item = f'<div style="height:50%;overflow-x:clip">{line}</div>'
+    page = f'<div style="height:60px;overflow:hidden"><div style="{rows}:100px"><div>F</div>{item}'
+    assert "Costs 1" not in _texts(_parse(page + "</div></div>"))
     for style, shows in (
         ("height:50%;overflow:hidden", False),
         ("max-height:50%;overflow:hidden", False),
@@ -2458,7 +2500,22 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("text-decoration:underline.9e9px", True),
         ("text-decoration:overline 1em", True),
         ("text-decoration-line:underline;text-decoration-thickness:200%", True),
+        ("text-decoration:underline 20px;text-decoration:foo", True),
+        ("text-decoration:underline 20px;text-decoration:none underline", True),
         ("text-decoration:underline 2px", False),
+        # One that is not drawn covers nothing, and a color is no size.
+        ("text-decoration:underline 20px;text-decoration:none", False),
+        ("text-decoration:none;text-decoration-thickness:20px", False),
+        ("text-decoration-thickness:20px;text-underline-offset:-14px", False),
+        ("text-decoration-thickness:20px;text-decoration:underline", False),
+        ("text-decoration:underline;text-decoration-color:rgb(0,0,255)", False),
+        ("text-decoration:underline rgb(0 0 0 / 50%)", False),
+        ("text-decoration:line-through rgb(255,255,255)", True),
+        ("text-decoration:underline double 3px", True),
+        ("text-decoration:underline double", False),
+        # Letters that are larger make it thicker, and lines may stand on the next line.
+        ("font-size:60px;text-decoration:underline .15em", True),
+        ("text-decoration:underline;text-underline-offset:12px", True),
         ("text-decoration:underline #000000;text-decoration-thickness:from-font", False),
         ("text-decoration:underline;text-underline-offset:4px", False),
         ("text-decoration:underline;text-underline-offset:revert-layer", False),
