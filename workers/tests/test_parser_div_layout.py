@@ -3538,9 +3538,14 @@ def test_other_blocks_start_a_line_after_a_low_box() -> None:
 
 def test_all_from_another_function_hides_no_less() -> None:
     page = '<div style="visibility:hidden"><p style="all:{}">Draft</p></div>'
-    for value in ("env(safe-area-inset-top)", "var(--x, var(--y))", "attr(a)"):
-        on_main = "Draft" if value.startswith("var") else None
-        assert on_main or _texts(_parse(page.format(value))) == [], value
+    for value in (
+        "env(safe-area-inset-top)",
+        "attr(a)",
+        "var(--x, var(--y))",
+        "var(--x,var(--y,var(--z)))",
+    ):
+        assert _texts(_parse(page.format(value))) == [], value
+    assert _texts(_parse(page.format("var(--x, var(--y, initial))"))) == ["Draft"]
 
 
 def test_one_line_is_not_over_itself() -> None:

@@ -655,6 +655,7 @@ _UNTOLD = re.compile(r"(?<![a-z-])(?:var|env|attr)\(")
 _HELD = r"\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
 _VARIABLE = re.compile(rf"(?<![a-z-])(?:var|env|attr){_HELD}")
 _TAKES_VARIABLE = re.compile(r"(?<![a-z-])var\( ?(--[^ (),]*+)")
+_ONLY_VARIABLES = re.compile(r"var\( ?--[^ (),]++(?: ?, ?var\( ?--[^ (),]++)++(?: ?\))++")
 _SETS_VARIABLE = re.compile(r"(?<![^\s;{}])(--[^\s:;(){},]*+)\s*+:")
 _ONE_VARIABLE = re.compile(r"var\( ?(--[^ (),]*+) ?(?:,([^()]*+))?\)")
 _FALLBACK = re.compile(r"var\( ?(--[^ (),]*+) ?(?:, ?([a-z-]++) ?)?\)")
@@ -2159,13 +2160,26 @@ def _style(
         untold = name == "all" and _UNTOLD.search(value) is not None
         taken = _TAKES_VARIABLE.findall(value) if untold else []
         resets = untold or (name == "all" and value in ("initial", *_INHERITS))
+        # If every fallback is itself a missing variable, the reset is invalid at
+        # computed-value time. Visibility and font size then come from the parent.
+        missing_chain = (
+            untold
+            and "?" not in variables
+            and variables.isdisjoint(taken)
+            and _ONLY_VARIABLES.fullmatch(value) is not None
+            and value.count(")") == len(taken)
+        )
         for changed in _VALID if resets else (name,):
             # Without a fallback, a variable alone leaves what is inherited: it cannot hold one
             # of the words for this. It can be empty, so that a word next to it counts, unless
             # nothing sets it.
-            inherits = (untold and "," not in value) and (
-                _VARIABLE.fullmatch(value) is not None
-                or ("?" not in variables and not variables.issuperset(taken))
+            inherits = (
+                missing_chain
+                or (untold and "," not in value)
+                and (
+                    _VARIABLE.fullmatch(value) is not None
+                    or ("?" not in variables and not variables.issuperset(taken))
+                )
             )
             new = (
                 value if not untold else "inherit" if inherits and changed == "visibility" else "?"
