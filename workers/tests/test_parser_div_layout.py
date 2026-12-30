@@ -3439,6 +3439,22 @@ def test_line_breaks_that_a_style_keeps_lie_over_each_other() -> None:
         assert _texts(_parse(page)) == [lines.replace("\n", " ")], style
 
 
+def test_collapsed_space_counts_toward_wrapping_across_inline_markup() -> None:
+    box = '<div style="font:16px/0 monospace;width:10ch">{}</div>'
+    for words in ("Sales climb", "Sales <b>climb</b>", "<b>Sales</b> <i>climb</i>"):
+        assert _texts(_parse(box.format(words))) == [], words
+    assert _texts(_parse(box.format("Sales<b>climb</b>"))) == ["Sales climb"]
+
+
+def test_a_long_word_can_overflow_a_thin_line_without_wrapping() -> None:
+    box = '<div style="font:16px/0 monospace;width:80px">Consolidated</div>'
+    assert _texts(_parse(box)) == ["Consolidated"]
+    split = box.replace("width:", "word-break:break-all;width:")
+    assert _texts(_parse(split)) == []
+    assert _texts(_parse(split.replace("width:", "word-break:normal;width:"))) == ["Consolidated"]
+    assert _texts(_parse(split.replace("width:", "overflow-wrap:normal;width:"))) == []
+
+
 def test_one_line_is_not_over_itself() -> None:
     line = '<div style="line-height:0">{}</div>'
     assert _texts(_parse(line.format("Net <b>income</b> rose."))) == ["Net income rose."]

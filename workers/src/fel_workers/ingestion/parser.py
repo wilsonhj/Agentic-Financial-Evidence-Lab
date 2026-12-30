@@ -449,6 +449,8 @@ _VALID = {
     "opacity": re.compile(rf"{_NUMBER}%?|initial|inherit|unset|revert(?:-layer)?|\?"),
     "visibility": re.compile(r"visible|hidden|collapse|initial|inherit|unset|revert(?:-layer)?|\?"),
     "font-size": re.compile("zero|own|relative"),
+    "word-break": re.compile(r"normal|break-all|keep-all|break-word|initial|unset|inherit"),
+    "overflow-wrap": re.compile(r"normal|anywhere|break-word|initial|unset|inherit"),
     "white-space": re.compile(
         r"normal|nowrap|pre(?:-line|-wrap)?|break-spaces|initial|unset|inherit|\?|[a-z-]+ [a-z-]+"
     ),
@@ -966,6 +968,8 @@ class _Style:
     scale: tuple[float, float] = field(default=(0, 0), compare=False)
     """How large its font may be, next to the usual one, and to that around it; or 0."""
     white_space: str = ""  # How it wraps and keeps spaces, if it tells.
+    word_break: str = ""
+    overflow_wrap: str = ""
     starts_line: bool = False  # It is a block, which stands on lines of its own.
     padded: bool = field(default=False, compare=False)  # Its text may start lower in it.
     inset: float = field(default=0.0, compare=False)
@@ -1009,6 +1013,8 @@ class _OpenElement:
     line_width: float = 800  # How many pixels its lines may be wide,
     letter: float = 1.0  # and how large its letters, next to the usual ones.
     white_space: str = "normal"
+    word_break: str = "normal"
+    overflow_wrap: str = "normal"
     starts_line: bool = False  # What follows it stands on a new line.
     inset: float = 0.0  # How many pixels narrower than the page it is, at most.
     beside: bool = False  # It may stand next to what comes before it.
@@ -2095,6 +2101,8 @@ def _style(
                     too_low = None
                 usual = usual and (too_low is not False or height in ("normal", "auto", "none"))
                 lows[of] = (bool(mark), too_low)
+        if name == "word-wrap":
+            name = "overflow-wrap"
         if name in ("font", "font-size"):
             size, doubtful = _font_size(name, value, unitless)
             if size in ("own", "relative"):
@@ -2253,6 +2261,10 @@ def _style(
     won = {name: value for name, (_, value) in wins.items()}
     style.widths = {limit: width for limit, (_, width) in widths.items()}
     style.white_space = won.get("white-space", "pre" if keeps_lines else "")
+    if "word-break" in won and won["word-break"] not in _INHERITS:
+        style.word_break = won["word-break"]
+    if "overflow-wrap" in won and won["overflow-wrap"] not in _INHERITS:
+        style.overflow_wrap = won["overflow-wrap"]
     if style.white_space in _INHERITS:
         style.white_space = ""
     elif style.white_space == "?" or " " in style.white_space:
@@ -2568,6 +2580,8 @@ class _FilingHTMLParser(HTMLParser):
         self._starts_line = True  # Whether the next text may start a line,
         self._surely_starts_line = False  # and whether it does.
         self._line_length = 0.0  # How many pixels long the line is so far.
+        self._one_word = True
+        self._line_gap = False
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -2657,7 +2671,7 @@ class _FilingHTMLParser(HTMLParser):
             self._run_starts.add(start)
         self._run_has_letter = False
 
-    def _note_overlap(self, data: str) -> None:
+    def _note_overlap(self, data: str, raw: str) -> None:
         """Doubt the text of a box or a line that is too low for it, with what may lie over it.
 
         That ends once as many lines of the usual height follow as it may have itself.
@@ -2682,12 +2696,25 @@ class _FilingHTMLParser(HTMLParser):
                     self._lines_over += min(left * font, 1) * share
         if around and around.thin and not around.low:
             keeps = around.white_space in ("pre", "pre-wrap", "break-spaces")
-            length = len(data if keeps else " ".join(data.split())) * _LETTER * around.letter
+            # Inline markup can split a word or surround a collapsed separator.
+            gap = not starts and (self._line_gap or raw[0].isspace())
+            self._line_gap = raw[-1].isspace()
+            self._one_word = (
+                (starts or self._one_word)
+                and not gap
+                and data.isascii()
+                and data.isalnum()
+                and around.word_break not in ("break-word", "break-all", "?")
+                and around.overflow_wrap not in ("anywhere", "break-word", "?")
+            )
+            length = (
+                (len(data if keeps else " ".join(data.split())) + gap) * _LETTER * around.letter
+            )
             self._line_length = length + (0 if starts else self._line_length)
             if starts or self._low_from is None:
                 self._note_low(self._pos, 1)
             kept = around.white_space not in ("normal", "nowrap", "initial") and "\n" in data
-            wraps = around.white_space not in ("nowrap", "pre")
+            wraps = not self._one_word and around.white_space not in ("nowrap", "pre")
             if kept or (wraps and self._line_length > around.line_width):
                 self._lies_under = True
 
@@ -3011,6 +3038,8 @@ class _FilingHTMLParser(HTMLParser):
             or self._open[-1].inset > 200  # Its text may take more lines than usual.
         )
         self._open[-1].white_space = style.white_space or host.white_space
+        self._open[-1].word_break = style.word_break or host.word_break
+        self._open[-1].overflow_wrap = style.overflow_wrap or host.overflow_wrap
         letter = max(style.scale[0], style.scale[1] * host.letter) or host.letter
         if tag in ("big", *_HEADING_LEVELS) or (tag == "font" and "size" in dict(attrs)):
             letter *= 3  # Its own size is not looked up.
@@ -3973,10 +4002,12 @@ class _FilingHTMLParser(HTMLParser):
             self._reopen()
             text = data.strip(_ZERO_WIDTH + " \n\xa0")
             if text and not self._inert_at and self._shows_text():
-                self._note_overlap(text)
+                self._note_overlap(text, data)
                 self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
             if self._open and self._open[-1].symbols and len(text) > 3:
                 self._open[-1].boxed = True
+        elif self._open and self._open[-1].thin and not self._inert_at and self._shows_text():
+            self._line_gap = True
         self._append_data(data)
 
     # -- headings / sections -------------------------------------------------------
