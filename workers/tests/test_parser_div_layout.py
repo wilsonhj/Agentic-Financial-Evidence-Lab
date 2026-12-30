@@ -3453,6 +3453,40 @@ def test_a_long_word_can_overflow_a_thin_line_without_wrapping() -> None:
     assert _texts(_parse(split)) == []
     assert _texts(_parse(split.replace("width:", "word-break:normal;width:"))) == ["Consolidated"]
     assert _texts(_parse(split.replace("width:", "overflow-wrap:normal;width:"))) == []
+    page = '<div style="line-height:0;width:80px;{}">Consolidated</div>'
+    around = '<div style="{}"><div style="line-height:0;width:80px">Consolidated</div></div>'
+    for style in (
+        *("line-break:anywhere", "line-break:var(--x,anywhere)", "word-break:var(--x,break-all)"),
+        *("overflow-wrap:var(--x, anywhere)", "word-wrap:break-word", "hyphens:auto"),
+        *("word-break:break-all;word-break:foo", "--x:a;word-break:var(--x)"),
+        "line-break:anywhere!important;line-break:auto",
+    ):
+        assert _texts(_parse(page.format(style))) == [], style
+        assert _texts(_parse(around.format(style))) == [], style
+    for style in (
+        *("line-break:strict", "line-break:anywhere;line-break:auto", "word-break:var(--x)"),
+        *(f"word-break:break-all;word-break:{reset}" for reset in ("revert", "revert-layer")),
+        *("overflow-wrap:anywhere;overflow-wrap:revert", "hyphens:auto;hyphens:manual"),
+    ):
+        assert _texts(_parse(page.format(style))) == ["Consolidated"], style
+    inside = around.replace("line-height:0;", "line-height:0;word-break:revert;")
+    assert _texts(_parse(inside.format("word-break:break-all"))) == []
+
+
+def test_a_low_line_may_end_at_a_break_that_does_not_show() -> None:
+    box = '<div style="line-height:0;width:80px">{}</div>'
+    for sign in ("&ZeroWidthSpace;", "&shy;"):
+        for words in (
+            "{}<b>Statements</b>",
+            "<b>{}Statements</b>",
+            "<b>{}</b>Statements",
+            "{}Statements",
+        ):
+            text = "Consolidated" + words.format(sign)
+            assert _texts(_parse(box.format(text))) == [], text
+        assert len(_texts(_parse(box.format(f"Consolidated{sign}")))) == 1
+    for whole in ("Consolidated<b>Statements</b>", "Consolidated<b>&NoBreak;Statements</b>"):
+        assert len(_texts(_parse(box.format(whole)))) == 1, whole
 
 
 def test_a_style_that_keeps_spaces_may_still_wrap_a_low_line() -> None:

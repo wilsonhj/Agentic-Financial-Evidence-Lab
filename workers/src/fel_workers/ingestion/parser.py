@@ -435,6 +435,14 @@ _ORDERS = {
 }
 _OF_AN_ITEM = {"order", "-webkit-box-ordinal-group"}  # The others are those of the box.
 _USUAL_ORDER = re.compile("|row|column|nowrap|wrap|normal|[-+]?0+|initial|unset|revert(?:-layer)?")
+# The CSS properties that may let a word go on in the next line, and their values that do.
+_SPLITS = {
+    "word-break": ("break-all", "break-word", "?"),
+    "overflow-wrap": ("anywhere", "break-word", "?"),
+    "line-break": ("anywhere", "?"),
+    "hyphens": ("auto", "?"),
+}
+_SOFT_BREAKS = frozenset("\u200b\u00ad")  # A line may end at these, although they do not show.
 _VALID = {
     **{
         name: re.compile(rf"{values}|initial|inherit|unset|revert(?:-layer)?|\?")
@@ -449,8 +457,17 @@ _VALID = {
     "opacity": re.compile(rf"{_NUMBER}%?|initial|inherit|unset|revert(?:-layer)?|\?"),
     "visibility": re.compile(r"visible|hidden|collapse|initial|inherit|unset|revert(?:-layer)?|\?"),
     "font-size": re.compile("zero|own|relative"),
-    "word-break": re.compile(r"normal|break-all|keep-all|break-word|initial|unset|inherit"),
-    "overflow-wrap": re.compile(r"normal|anywhere|break-word|initial|unset|inherit"),
+    "word-break": re.compile(
+        r"normal|break-all|keep-all|break-word|auto-phrase|initial|inherit|unset"
+        r"|revert(?:-layer)?|\?"
+    ),
+    "overflow-wrap": re.compile(
+        r"normal|anywhere|break-word|initial|inherit|unset|revert(?:-layer)?|\?"
+    ),
+    "line-break": re.compile(
+        r"auto|loose|normal|strict|anywhere|initial|inherit|unset|revert(?:-layer)?|\?"
+    ),
+    "hyphens": re.compile(r"none|manual|auto|initial|inherit|unset|revert(?:-layer)?|\?"),
     "white-space": re.compile(
         r"normal|nowrap|pre(?:-line|-wrap)?|break-spaces|initial|unset|inherit|\?|[a-z-]+ [a-z-]+"
     ),
@@ -979,8 +996,8 @@ class _Style:
     scale: tuple[float, float] = field(default=(0, 0), compare=False)
     """How large its font may be, next to the usual one, and to that around it; or 0."""
     white_space: str = ""  # How it wraps and keeps spaces, if it tells.
-    word_break: str = ""
-    overflow_wrap: str = ""
+    splits: dict[str, bool] = field(default_factory=dict, compare=False)
+    """Whether each of the properties that it sets lets a word go on in the next line."""
     starts_line: bool = False  # It is a block, which stands on lines of its own.
     padded: bool = field(default=False, compare=False)  # Its text may start lower in it.
     inset: float = field(default=0.0, compare=False)
@@ -1024,8 +1041,7 @@ class _OpenElement:
     line_width: float = 800  # How many pixels its lines may be wide,
     letter: float = 1.0  # and how large its letters, next to the usual ones.
     white_space: str = "normal"
-    word_break: str = "normal"
-    overflow_wrap: str = "normal"
+    splits: dict[str, bool] = field(default_factory=dict)  # As above, with those around it.
     starts_line: bool = False  # What follows it stands on a new line.
     inset: float = 0.0  # How many pixels narrower than the page it is, at most.
     beside: bool = False  # It may stand next to what comes before it.
@@ -1891,6 +1907,7 @@ def _style(
             customs[name] = value
             continue  # A variable does nothing by itself.
         name = "opacity" if name == "-webkit-opacity" else _PREFIXED.sub("", name)
+        name = "overflow-wrap" if name == "word-wrap" else name
         if len(value) > _MAX_VALUE and (zero := _LONG_ZERO.fullmatch(value)):
             value = f"0{zero[1]}"
         if len(value) > _MAX_VALUE:
@@ -1904,7 +1921,7 @@ def _style(
             if name == "text-indent" and _INCHES.fullmatch(value):
                 hangs, may_hide = may_hide, _MAY_HIDE[name].fullmatch(both[-1]) is not None
             style.doubtful |= may_hide
-        if name == "display" and (instead := _FALLBACK.fullmatch(value)):
+        if name in ("display", *_SPLITS) and (instead := _FALLBACK.fullmatch(value)):
             # Nothing sets the variable, so that the value in its place counts, if any.
             other = "unset" if instead[2] is None else instead[2]
             if variables.isdisjoint(("?", instead[1])) and _VALID[name].fullmatch(other):
@@ -2115,8 +2132,6 @@ def _style(
                     too_low = None
                 usual = usual and (too_low is not False or height in ("normal", "auto", "none"))
                 lows[of] = (bool(mark), too_low)
-        if name == "word-wrap":
-            name = "overflow-wrap"
         if name in ("font", "font-size"):
             size, doubtful = _font_size(name, value, unitless)
             if size in ("own", "relative"):
@@ -2275,10 +2290,11 @@ def _style(
     won = {name: value for name, (_, value) in wins.items()}
     style.widths = {limit: width for limit, (_, width) in widths.items()}
     style.white_space = won.get("white-space", "pre" if keeps_lines else "")
-    if "word-break" in won and won["word-break"] not in _INHERITS:
-        style.word_break = won["word-break"]
-    if "overflow-wrap" in won and won["overflow-wrap"] not in _INHERITS:
-        style.overflow_wrap = won["overflow-wrap"]
+    style.splits = {
+        name: won[name] in splits
+        for name, splits in _SPLITS.items()
+        if won.get(name, "inherit") not in _INHERITS
+    }
     if style.white_space in _INHERITS:
         style.white_space = ""
     if keeps_spaces or style.white_space == "?" or " " in style.white_space:
@@ -2596,6 +2612,7 @@ class _FilingHTMLParser(HTMLParser):
         self._line_length = 0.0  # How many pixels long the line is so far.
         self._one_word = True
         self._line_gap = False
+        self._soft_break = False  # Whether the line may end behind the text so far.
         self._root = _Style()  # Of <html> and <body>, which hold the whole filing.
         # iXBRL header (hidden resources) state.
         self._in_ix_header = False
@@ -2713,13 +2730,15 @@ class _FilingHTMLParser(HTMLParser):
             # Inline markup can split a word or surround a collapsed separator.
             gap = not starts and (self._line_gap or raw[0].isspace())
             self._line_gap = raw[-1].isspace()
+            # Those inside the text are no letters, so that they need no look here.
+            breaks = self._soft_break or not _SOFT_BREAKS.isdisjoint(raw[: raw.index(data[0])])
+            self._soft_break = not _SOFT_BREAKS.isdisjoint(raw[raw.rindex(data[-1]) :])
             self._one_word = (
                 (starts or self._one_word)
-                and not gap
+                and not (gap or (breaks and not starts))
                 and data.isascii()
                 and data.isalnum()
-                and around.word_break not in ("break-word", "break-all", "?")
-                and around.overflow_wrap not in ("anywhere", "break-word", "?")
+                and not any(around.splits.values())
             )
             length = (
                 (len(data if keeps else " ".join(data.split())) + gap) * _LETTER * around.letter
@@ -3052,8 +3071,7 @@ class _FilingHTMLParser(HTMLParser):
             or self._open[-1].inset > 200  # Its text may take more lines than usual.
         )
         self._open[-1].white_space = style.white_space or host.white_space
-        self._open[-1].word_break = style.word_break or host.word_break
-        self._open[-1].overflow_wrap = style.overflow_wrap or host.overflow_wrap
+        self._open[-1].splits = {**host.splits, **style.splits} if style.splits else host.splits
         letter = max(style.scale[0], style.scale[1] * host.letter) or host.letter
         if tag in ("big", *_HEADING_LEVELS) or (tag == "font" and "size" in dict(attrs)):
             letter *= 3  # Its own size is not looked up.
@@ -4015,6 +4033,7 @@ class _FilingHTMLParser(HTMLParser):
         if not data.isspace():
             self._reopen()
             text = data.strip(_ZERO_WIDTH + " \n\xa0")
+            self._soft_break |= not text and not _SOFT_BREAKS.isdisjoint(data)
             if text and not self._inert_at and self._shows_text():
                 self._note_overlap(text, data)
                 self._starts_line |= keeps and "\n" in data[len(data.rstrip()) :]
