@@ -838,6 +838,91 @@ def test_a_styled_float_is_counted_once(tag: str) -> None:
     assert _texts(_parse(page.format(image * 2))) == ["Up"]
 
 
+def test_an_attribute_makes_a_box_float() -> None:
+    page = (
+        '<div style="width:400px;height:110px;overflow:hidden">{}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    for tag in ("img src=x", "input type=image src=x", "embed", "iframe", "object data=x", "table"):
+        cell = "<tr><td style='height:90px'></table>" if tag == "table" else ""
+        end = cell or ("" if tag[:3] in ("img", "inp", "emb") else f"</{tag.split()[0]}>")
+        for align, shows in (
+            ("left", True),
+            ("RIGHT", True),
+            ("top", False),
+            ('left" style="float:none', False),
+        ):
+            box = f'<{tag} width="100" height="100" align="{align}">{end}'
+            texts = _texts(_parse(page.format(box)))
+            assert texts == (["Costs 1", "Up"] if shows else ["Up"]), (tag, align)
+        # Text below it is not beside it.
+        box = f'<{tag} width="100" height="100" align="left">{end}<br clear="all">'
+        assert _texts(_parse(page.format(box))) == ["Up"], tag
+
+
+def test_a_shown_block_ends_a_passage_whatever_it_is() -> None:
+    for tag in ("video", "canvas", "iframe", "object"):
+        for display in ("block", "block flow", "flow", "table", "list-item", "flex", "-webkit-box"):
+            page = f'<div>Left <{tag} style="display:{display}"></{tag}> Right</div>'
+            assert _texts(_parse(page)) == ["Left", "Right"], (tag, display)
+        for display in ("inline", "inline flex", "none", "initial", "math", "bad"):
+            page = f'<div>Left <{tag} style="display:{display}"></{tag}> Right</div>'
+            assert _texts(_parse(page)) == ["Left Right"], (tag, display)
+
+
+def test_a_gap_of_a_self_closed_item_counts_once() -> None:
+    raised = 'Costs<span style="vertical-align:14px">1</span>'
+    for box in ("grid", "flex;flex-direction:column"):
+        for item in ("<div>A</div>", "<div/>A</div>"):
+            page = (
+                '<div style="height:{}px;overflow:hidden">'
+                f'<div style="display:{box};row-gap:40%">{item * 4}</div><div>{raised}</div></div>'
+                "<div>Up</div>"
+            )
+            assert _texts(_parse(page.format(90)))[-1:] == ["Up"], (box, item)
+            assert "Costs 1" not in _texts(_parse(page.format(90))), (box, item)
+            assert "Costs 1" in _texts(_parse(page.format(140))), (box, item)
+
+
+def test_an_item_that_does_not_shrink_keeps_its_width() -> None:
+    page = (
+        '<div style="width:150px;height:75px;overflow:hidden"><div style="display:flex">'
+        '<div style="{}">{}</div></div><div>Costs<span style="vertical-align:14px">1</span></div>'
+        "</div><div>Up</div>"
+    )
+    for css, shows in (
+        ("flex:none", True),
+        ("flex-shrink:0", True),
+        ("flex:none;width:800px", True),
+        ("flex:0 0 800px", True),
+        ("flex-shrink:0!important;flex:0 1 auto", True),
+        ("min-width:800px", True),
+        ("", False),
+        ("flex:0 1 800px", False),
+        ("flex-shrink:0;flex:0 1 auto", False),
+        ("flex-shrink:0;flex-shrink:calc(1)", False),
+        ("flex:none;max-width:100px", False),
+        ("flex:none;width:100px", False),
+        ("flex:0 0 100px", False),
+        ("flex:none;aspect-ratio:1", False),
+        ("flex:none;contain:inline-size", False),
+        ("flex:none;position:absolute;position:static;width:50%", False),
+    ):
+        assert ("Costs 1" in _texts(_parse(page.format(css, _LONG)))) is shows, css
+    for inner, shows in (
+        (f"<p style='margin:0'>{_LONG}</p>", True),
+        (f"<b>{_LONG}</b>", True),
+        (f"<p style='margin:0;width:100px'>{_LONG}</p>", False),
+        (f"<div style='display:grid;grid-template-columns:50px'><p>{_LONG}</p></div>", False),
+        (f"<table style='table-layout:fixed;width:90px'><tr><td>{_LONG}</table>", False),
+        (f"<p style='margin:0;padding-right:50%'>{_LONG}</p>", False),
+        (f"<p style='margin:0;writing-mode:vertical-rl'>{_LONG}</p>", False),
+        (f"A<br>B<br>C<br>{_LONG}", False),
+    ):
+        text = _texts(_parse(page.format("flex:none", inner)))
+        assert ("Costs 1" in text) is shows, inner
+
+
 def test_a_style_keeps_few_sizes_to_start_from() -> None:
     # Such a style is looked at again in each paragraph that it goes on in.
     many = ";".join(f"flex-basis:calc({size}px)" for size in range(50_000))
@@ -3499,8 +3584,19 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
                 ("", "ConsolidatedStatements", True),
                 ("", "ConsolidatedStatements<wbr>", True),
                 ("", 'Consolidated<wbr style="display:none">Statements', True),
+                # What does not wrap goes on in one line after it.
+                ("white-space:nowrap", f"A<wbr>{_LONG}", False),
+                ("white-space:nowrap", '<img width="90"><wbr><img width="90">', False),
                 ("", "a<wbr>b", True),
             )
+        ),
+        ("80px", "", f'<div style="width:120px;white-space:nowrap">A<wbr>{_LONG}</div>', True),
+        ("80px", "", f'<div style="width:120px"><nobr>A<wbr><b>B</b> {_LONG}</nobr></div>', True),
+        (
+            "80px",
+            "",
+            f'<div style="width:120px"><nobr>{_LONG}<wbr>{_LONG}<wbr>A</nobr></div>',
+            False,
         ),
         # Attributes tell how far apart cells and pictures are.
         ("70px", "", '<table cellpadding="20"><tr><td>A</td></tr></table>', False),
@@ -3516,6 +3612,55 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("70px", "", '<table border="20" style="border:0"><tr><td>A</td></tr></table>', True),
         ("70px", "", '<table cellspacing="30"><tr><td>A</td></tr></table>', False),
         ("70px", "", '<table style="border-spacing:30px"><tr><td>A</td></tr></table>', False),
+        # One that a browser does not show has none.
+        *(
+            ("90px", "", f"<table {attrs}><tr><td>A</td></tr></table>", shows)
+            for attrs, shows in (
+                ('hidden cellspacing="60"', True),
+                ('style="display:none" cellspacing="60"', True),
+                ('style="display:none;border-spacing:60px"', True),
+                ('style="visibility:hidden" cellspacing="60"', False),
+            )
+        ),
+        (
+            *("90px", ""),
+            '<div style="display:none"><table cellspacing="60"><tr><td>A</table></div>',
+            True,
+        ),
+        # It may be that of what is around it.
+        *(
+            (
+                *("70px", ""),
+                f'<div style="{css}"><table cellspacing="30" style="{own}"><tr><td>A</table></div>',
+                shows,
+            )
+            for css, own, shows in (
+                ("", "border-spacing:inherit", True),
+                ("", "border-spacing:unset", True),
+                ("", "border-spacing:revert", True),
+                ("", "border-spacing:revert-layer", False),
+                ("border-spacing:30px", "border-spacing:inherit", False),
+                ("border-spacing:30px", "border-spacing:revert", True),
+                ("border-spacing:30px", "", False),
+                ("border-spacing:calc(30px)", "border-spacing:inherit", False),
+                (
+                    "font-size:30px;border-spacing:1em",
+                    "font-size:1px;border-spacing:inherit",
+                    False,
+                ),
+                ("", "border-collapse:inherit!important", False),
+                ("border-collapse:collapse", "border-collapse:inherit!important", True),
+                ("border-collapse:collapse", "border-collapse:unset", True),
+                ("border-collapse:collapse", "border-collapse:revert", False),
+                ("border-collapse:collapse", "", False),
+            )
+        ),
+        (
+            *("170px", ""),
+            '<table cellspacing="30"><tr><td><table style="border-spacing:inherit"><tr><td>A'
+            "</table></table>",
+            False,
+        ),
         # The last valid one counts, but an important one goes first.
         *(
             (
@@ -3570,6 +3715,106 @@ def test_how_far_down_a_line_is_in_a_box_that_clips() -> None:
         ("170px", "", "<iframe></iframe>", False),
         ("300px", "", "<video></video>", False),
         ("300px", "", '<video hidden height="280"></video>', True),
+        *(
+            ("100px", "", f"<{video} height=50 style='{css}'></video>", shows)
+            for video in ("video", "video width=300")
+            for css, shows in (
+                ("width:100%", True),
+                ("width:200px", True),
+                ("max-width:100%", True),
+                ("height:auto", False),
+                ("height:auto;width:100px", False),
+                ("height:280px;width:1px", False),
+            )
+        ),
+        ("100px", "", '<canvas width="50" height="50" style="width:200px"></canvas>', False),
+        ("100px", "", '<iframe height="50" style="height:auto"></iframe>', False),
+        *(
+            ("300px", "", f'<{tag} style="display:{display}" height="280"></{tag}>', False)
+            for tag in ("video", "canvas", "object")
+            for display in ("flex", "grid", "block flow", "table-column", "-webkit-box")
+        ),
+        # A text field is as high as its rows.
+        *(
+            ("100px", "", f"<textarea {attrs}></textarea>", shows)
+            for attrs, shows in (
+                ("", True),
+                ('rows="3"', True),
+                ('rows="20"', False),
+                ('rows=" 20.7"', False),
+                ('rows="-20"', True),
+                ('rows="99999999999"', False),
+                ('rows="20" hidden', True),
+                ('rows="20" style="height:20px"', True),
+                ('style="height:200px"', False),
+                ('rows="20" style="display:block"', False),
+                ('rows="3" style="font-size:40px"', False),
+                ('rows="3" style="line-height:60px"', False),
+            )
+        ),
+        ("100px", "width:300px", '<textarea cols="20" rows="3"></textarea>' * 2, False),
+        ("100px", "width:900px", '<textarea cols="20" rows="3"></textarea>' * 2, True),
+        # So are the letters of a <font> as large as it asks for.
+        *(
+            (f"{high}px", "", f'<font size="{size}">A<br>B</font>', shows)
+            for size, high, shows in (
+                (7, 100, False),
+                (7, 160, True),
+                (9, 100, False),
+                ("+4", 100, False),
+                ("+1", 100, True),
+                ("-9", 75, True),
+                (1, 75, True),
+                ("+ 4", 80, True),
+                ("x", 80, True),
+                ('7" style="font-size:16px', 80, True),
+                ('1" style="font-size:48px', 100, False),
+                ('7" style="font-size:bad', 100, False),
+            )
+        ),
+        # But a table does not take them over, without a doctype.
+        ("75px", "", '<font size="7"><table><tr><td>A</table></font>', True),
+        ("120px", "", f'<font size="1"><table>{"<tr><td>A" * 5}</table></font>', False),
+        ("120px", "", f'<div style="font-size:5px"><table>{"<tr><td>A" * 5}</table></div>', False),
+        # The last float counts.
+        *(
+            ("110px", "", f'<{tag} style="{css}" width="100" height="100"></{tag}>', shows)
+            for tag in ("iframe", "canvas")
+            for css, shows in (
+                ("float:left", True),
+                ("float:left;float:none", False),
+                ("float:none!important;float:left", False),
+                ("float:none;float:left", True),
+            )
+        ),
+        *(
+            (
+                *("110px", ""),
+                f'<span style="display:{display};{css};width:9px;height:100px"></span>',
+                shows,
+            )
+            for display in ("block", "flex", "inline-block")
+            for css, shows in (
+                ("float:left", True),
+                ("float:left;float:none", False),
+            )
+        ),
+        # An attribute may keep the text of a cell in one line.
+        *(
+            (
+                "80px",
+                "width:400px",
+                f"<table><tr><{cell}>{_LONG} as told</{cell[:2]}></table>",
+                shows,
+            )
+            for cell, shows in (
+                ("td nowrap", True),
+                ("th nowrap", True),
+                ('td nowrap width="100"', True),
+                ('td nowrap style="white-space:normal;width:100px"', False),
+                ('td width="100"', False),
+            )
+        ),
         # They are boxes in a line in any case.
         ("300px", "", '<video style="display:var(--x)" height="280"></video>', False),
         *(
