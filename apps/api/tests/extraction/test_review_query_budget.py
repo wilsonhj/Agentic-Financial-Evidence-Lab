@@ -21,7 +21,10 @@ def test_100_item_review_has_bounded_sql_round_trips(
     monkeypatch.setenv("FEL_ALLOW_MOCK_LLM", "1")
     monkeypatch.setenv("FEL_WORKER_DB_ROLE", "fel_worker")
     ids = seed(extraction_url, Path(tmp_path))
-    headers = {"Authorization": "Bearer " + make_mock_token(ids["org"], ids["user"], "owner")}
+    # PostgreSQL canonicalizes this equivalent UUID spelling. The receipt ETag
+    # must agree with the subsequent detail read, not the token's spelling.
+    subject = ids["user"].replace("-", "").upper()
+    headers = {"Authorization": "Bearer " + make_mock_token(ids["org"], subject, "owner")}
     created = extraction_client.post(
         f"/v1/workspaces/{ids['workspace']}/extraction-runs",
         headers={**headers, "Idempotency-Key": str(uuid4())},
@@ -100,6 +103,7 @@ def test_100_item_review_has_bounded_sql_round_trips(
             headers=headers,
         )
         assert detail.status_code == 200
+        assert detail.json()["approved_by"] == ids["user"]
         assert detail.headers["etag"] == receipt["etag"]
         assert detail.json()["version_id"] == receipt["version_id"]
         assert detail.json()["payload"]["period"] == periods[str(proposal["id"])]

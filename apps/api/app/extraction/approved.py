@@ -271,7 +271,7 @@ def create_many(
         "evidence_manifest_hash_index integer,ontology_version_index integer,"
         "context_index integer) "
         "CROSS JOIN (SELECT %s AS shared) c "
-        "RETURNING id,record_id,created_at,"
+        "RETURNING id,record_id,created_at,approved_by,"
         "octet_length(payload::text)+octet_length(evidence_manifest::text)+"
         "COALESCE(octet_length(validation_context::text),0) AS size",
         (
@@ -312,7 +312,7 @@ def create_many(
                 "evidence_manifest": entry["evidence_manifest"],
                 "evidence_manifest_hash": entry["evidence_manifest_hash"],
                 "ontology_version": entry["ontology_version"],
-                "approved_by": ctx.user_id,
+                "approved_by": stored["approved_by"],
                 "created_at": stored["created_at"],
                 "approval_reason": reason,
                 "normalizer_version": NORMALIZER_VERSION,
