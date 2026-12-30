@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import re
 import tracemalloc
 import uuid
 from collections.abc import Iterator
@@ -3519,6 +3520,12 @@ def test_text_stands_at_the_lower_end_of_a_high_line() -> None:
         # This one is known.
         ('<img src="x" height="9999999">', "792pt", False),
         ('<img src="x" style="height:9999999px">', "792pt", False),
+        ('<img src="x" height="9" style="min-height:9999999px">', "792pt", False),
+        # Its width and its shape may tell.
+        ('<img src="x" style="width:16px;aspect-ratio:1">', "40px", True),
+        ('<img src="x" style="width:100%;max-width:60px;aspect-ratio:3 / 1">', "40px", True),
+        ('<img src="x" style="width:90px;aspect-ratio:3/2">', "40px", False),
+        ('<img src="x" style="width:16px;aspect-ratio:auto 1/1">', "40px", False),
     ):
         texts = _texts(_parse(page.format(height, f"{high}Text.")))
         assert ("Text." in " ".join(texts)) is shows, high
@@ -3538,6 +3545,116 @@ def test_text_is_cut_off_in_a_box_of_any_kind() -> None:
             "Up"
         ], (tag, style)
         assert "Text." not in _texts(_parse(f"{start}Text.")), (tag, style)
+
+
+@pytest.mark.parametrize(
+    ("height", "above", "visible"),
+    [
+        # What has no box of its own leaves its children to the box that lays them out.
+        (60, "<grid;grid-template-rows:50px 50px><contents><div>A</div><div>B</div>", False),
+        (150, "<grid;grid-template-rows:50px 50px><contents><div>A</div><div>B</div>", True),
+        (100, "<grid;row-gap:30px><contents><div>A</div><div>B</div><div>C</div>", False),
+        (100, "<grid><contents>" + '<img src="x" height="40">' * 3, False),
+        (100, "<flex><contents>" + '<img src="x" height="40">' * 3, True),
+        (60, "<flex><contents>" + "<div>A</div>" * 5, True),
+        # The last valid gap counts.
+        (100, "<grid;gap:25px;row-gap:0><div>A</div><div>B</div><div>C</div>", True),
+        (100, "<grid;row-gap:0;gap:25px><div>A</div><div>B</div><div>C</div>", False),
+        (100, "<grid;row-gap:25px!important;gap:0><div>A</div><div>B</div><div>C</div>", False),
+        (100, "<grid;gap:25px;row-gap:bad><div>A</div><div>B</div><div>C</div>", False),
+        (100, "<grid;gap:25px;row-gap:-5px><div>A</div><div>B</div><div>C</div>", False),
+        (100, "<grid;gap:25px;gap:normal><div>A</div><div>B</div><div>C</div>", True),
+        (
+            90,
+            "<flex;flex-wrap:wrap;gap:9px;column-gap:bad>"
+            + "<div style='width:197px;height:40px'>A</div>" * 2,
+            False,
+        ),
+        (
+            90,
+            "<flex;flex-wrap:wrap;gap:9px;column-gap:0>"
+            + "<div style='width:197px;height:40px'>A</div>" * 2,
+            True,
+        ),
+        # Only the first line of a text is as high as what stands in that.
+        (170, '<img src="x" width="50" height="60">' + "word " * 30, True),
+        (110, '<img src="x" width="50" height="60">' + "word " * 30, False),
+        # A width that cannot be told may be narrow, or fill the line.
+        (90, f'<div style="max-width:5rem">{"word " * 12}</div>', False),
+        (90, '<div style="float:left;height:70px;width:50px;min-width:98vw">A</div>', False),
+        (90, '<img src="x" width="50" height="35" style="min-width:60rem">' * 2, False),
+        (90, '<img src="x" width="50" height="35" style="min-width:5px">' * 2, True),
+        (90, '<img src="x" height="40" style="max-width:100%">Beside.', True),
+    ],
+)
+def test_what_moves_a_line_down_in_a_box_that_clips(height: int, above: str, visible: bool) -> None:
+    ends = "</div>" * (above.count("<grid") + above.count("<flex") + above.count("<contents"))
+    above = re.sub("<((?:grid|flex|contents)[^>]*)>", r'<div style="display:\1">', above)
+    page = (
+        f'<div style="width:400px;height:{height}px;overflow:hidden">{above}{ends}'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><div>Up</div>'
+    )
+    texts = _texts(_parse(page))
+    assert ("Costs 1" in texts) is visible
+    assert texts[-1] == "Up"
+
+
+@pytest.mark.parametrize(
+    ("before", "clear", "visible"),
+    [
+        ("left", "clear:right", True),
+        ("left", "clear:left", False),
+        ("left", "clear:inline-start", False),
+        ("left", "clear:both", False),
+        ("right", "clear:left", True),
+        ("right", "clear:right", False),
+        ("right", "clear:none", True),
+    ],
+)
+def test_text_goes_on_below_the_side_that_it_clears(before: str, clear: str, visible: bool) -> None:
+    page = (
+        '<div style="width:400px;height:60px;overflow:hidden">'
+        f'<div style="float:{before};width:50px;height:50px">A</div>{{}}</div>'
+    )
+    raised = 'Costs<span style="vertical-align:14px">1</span>'
+    assert ("Costs 1" in _texts(_parse(page.format(f'<div style="{clear}">{raised}</div>')))) is (
+        visible
+    )
+    side = clear.removeprefix("clear:").replace("inline-start", "left").replace("both", "ALL")
+    assert ("Costs 1" in _texts(_parse(page.format(f'<br clear="{side}">{raised}')))) is visible
+
+
+def test_a_short_text_fits_beside_a_wide_box() -> None:
+    page = (
+        '<div style="width:400px;height:60px;overflow:hidden">'
+        '<div style="float:left;width:330px;height:50px">A</div>'
+        '<div>{}<span style="vertical-align:14px">1</span></div></div>'
+    )
+    assert _texts(_parse(page.format("Tax"))) == ["A", "Tax 1"]
+    assert _texts(_parse(page.format("Tax on all the income of the year"))) == ["A"]
+
+
+def test_a_rule_keeps_the_text_above_it() -> None:
+    raised = 'Costs were<span style="vertical-align:14px">1</span> 10'
+    for text in (f"Revenue grew.<hr>{raised}", f"<div>Revenue grew.<hr>{raised}<br>Later.</div>"):
+        page = f'<div style="height:50px;overflow:hidden">{text}</div><p>Up</p>'
+        assert _texts(_parse(page)) == ["Revenue grew.", "Up"], text
+
+
+def test_usual_text_below_something_high_may_be_cut_off() -> None:
+    page = '<div style="width:400px;height:100px;overflow:hidden">{}</div><p>Up</p>'
+    image = '<img src="x" height="{}" style="display:block">'
+    lines = "<div>One.</div><div>Two.</div><div>Three.</div>"
+    assert _texts(_parse(page.format(image.format(95) + lines))) == ["Up"]
+    assert _texts(_parse(page.format(image.format(60) + lines))) == ["One.", "Two.", "Up"]
+    # A box in the line goes on below if it does not fit.
+    second = '<span style="display:inline-block;width:300px">Second.</span>'
+    for high in (
+        '<img src="x" width="300" height="{}">',
+        '<span style="display:inline-block;width:300px;height:{}px"></span>',
+    ):
+        assert _texts(_parse(page.format(high.format(90) + second))) == ["Up"], high
+        assert _texts(_parse(page.format(high.format(60) + second))) == ["Second.", "Up"], high
 
 
 def test_a_width_beyond_all_numbers_does_no_harm() -> None:
