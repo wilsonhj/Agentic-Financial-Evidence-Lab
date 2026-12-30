@@ -511,6 +511,95 @@ def test_clipped_border_box_counts_borders_and_leading_padding() -> None:
     ]
 
 
+def test_a_raise_matters_only_where_the_line_may_not_fit() -> None:
+    page = '<div style="height:{};overflow:hidden">{}</div><div>Up</div>'
+    lines = '<div>Rose.</div><div>Fell.<span style="vertical-align:{}px">1</span></div>'
+    for shift in (14, 26, -5):
+        shown = _texts(_parse(page.format("792pt", lines.format(shift))))
+        assert shown == ["Rose.", "Fell. 1", "Up"], shift
+    # What stands above the line shows all the same, but what follows it may not.
+    after = lines.format(26) + "<div>Late.</div>"
+    assert _texts(_parse(page.format("40px", after))) == ["Rose.", "Up"]
+    lined = 'A.<br>B.<br>C.<br>D.<br>Fell.<span style="vertical-align:26px">1</span>'
+    assert _texts(_parse(page.format("100px", lined))) == ["Up"]
+    # The raise of a box in a line adds to those around it.
+    for outer, inner in (("", "display:inline-block;"), ("display:inline-block;", "")):
+        twice = (
+            f'Costs were <span style="{outer}vertical-align:13px">'
+            f'<span style="{inner}vertical-align:13px">10</span></span>'
+        )
+        assert _texts(_parse(page.format("20px", twice))) == ["Up"], outer
+
+
+def test_padding_moves_the_edge_that_clips() -> None:
+    page = '<div style="overflow:hidden;{}">Text.</div><div>Up</div>'
+    border = "box-sizing:border-box;height:20px"
+    for style in (
+        *(
+            f"{border};padding-top:20px",
+            f"{border};padding:30px 0 0",
+            f"{border};padding-top:calc(9px)",
+        ),
+        *(f"{border};border-top:20px solid red", f"-webkit-{border};padding-block:20px 0"),
+        *(
+            f"{border};padding-top:12px;border-top:6px solid",
+            "box-sizing:border-box;width:40px;padding-left:40px",
+        ),
+        "box-sizing:border-box;max-height:20px;padding-top:20px",
+    ):
+        assert _texts(_parse(page.format(style))) == ["Up"], style
+    for style in (
+        *("height:20px;padding-top:20px", f"{border};padding-bottom:20px", f"{border};padding:2px"),
+        *(
+            f"{border};padding-top:20px;box-sizing:content-box",
+            f"{border};padding-top:20px;padding:0",
+        ),
+        *(f"{border};padding-top:20px;min-height:60px", f"{border};padding-top:20px;height:auto"),
+        # Its text shows in the padding below it.
+        *("height:20px;padding-bottom:60px;line-height:60px", f"{border};padding:20px 0"),
+    ):
+        assert _texts(_parse(page.format(style))) == ["Text.", "Up"], style
+    page = page.replace("overflow:hidden;", "")
+    assert _texts(_parse(page.format(f"{border};padding-top:20px"))) == ["Text.", "Up"]
+
+
+def test_a_tall_line_matters_only_where_text_stands_in_it() -> None:
+    page = '<div style="{}"><div style="{}">Text.</div></div><div>Up</div>'
+    clip, tall = "overflow:hidden", "line-height:60px"
+    for around, own in (
+        (f"height:20px;{clip};{tall}", "line-height:18px"),
+        # An item may be higher than the box that lays it out.
+        ("display:flex;height:20px", f"{clip};{tall};min-height:100px"),
+        ("display:flex;height:20px;flex-wrap:wrap", f"{clip};{tall}"),
+        ("display:flex;height:20px;flex-direction:column", f"{clip};{tall};flex:none"),
+        ("display:grid;height:20px;grid-template-rows:100px", f"{clip};{tall}"),
+        (f"height:792pt;{clip}", "font-size:1rem;line-height:1.5"),
+        (f"height:792pt;{clip}", "font-size:large;line-height:1.5"),
+        (f"height:792pt;{clip}", "font-size:calc(1em + 1px);line-height:1.5"),
+        (f"height:100%;{clip}", "font-size:30px;line-height:1.5"),
+    ):
+        assert _texts(_parse(page.format(around, own))) == ["Text.", "Up"], (around, own)
+    for around, own in (
+        ("display:flex;height:20px", f"{clip};{tall}"),
+        ("display:grid;height:20px", f"{clip};{tall}"),
+        ("display:flex;height:20px;flex-direction:column", f"{clip};{tall}"),
+        ("display:flex;height:99px;flex-direction:column", f"{clip};{tall};flex:0 0 20px"),
+        ("height:20px", f"height:100%;{clip};{tall}"),
+        ("height:40px", f"max-height:50%;{clip};{tall}"),
+        (f"font-size:large;height:20px;{clip}", "font-size:2rem;line-height:2"),
+        (f"height:20px;{clip}", "font:x-large/2 serif"),
+    ):
+        assert _texts(_parse(page.format(around, own))) == ["Up"], (around, own)
+    for own in ("height:calc(20px)", "max-height:calc(20px)"):
+        assert "Text." not in _texts(_parse(page.format("", f"{own};{clip};{tall}"))), own
+    # An empty line moves what follows it too, and so does an empty part of a line.
+    for line in (
+        *(f'<div style="{tall}">{gap}</div>Draft.' for gap in ("<br>", "&nbsp;", "<img>")),
+        f'Draft.<b style="{tall}"></b>',
+    ):
+        assert _texts(_parse(f'<div style="height:20px;{clip}">{line}</div><p>Up</p>')) == ["Up"]
+
+
 def test_tall_line_can_hide_text_in_a_short_clipping_box() -> None:
     page = '<div style="overflow:hidden;{}">Draft figure.</div>'
     for css in (
