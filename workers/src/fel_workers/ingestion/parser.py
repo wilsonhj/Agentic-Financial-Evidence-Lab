@@ -523,6 +523,7 @@ _ALIGNED = {
     }.items()
 }
 _COPIES = re.compile("initial|inherit|unset|revert(?:-layer)?")
+_STAYS = re.compile(rf"{_BASELINE}|{_EDGES}|self-(?:start|end))")
 # Not every browser takes "anchor-center" for the same properties, or "first end" at all, so
 # that they are left out.
 _ALIGNMENT_WORDS = re.compile(
@@ -674,7 +675,9 @@ _PLAIN_PAPER = re.compile(
 _UNREADABLE: _Rgb = (-1, -1, -1)  # Text of this color, or on it, may not be seen.
 _MAX_COLORS = 16  # No filer gives one element more; it bounds the work.
 # Browsers read bgcolor on these only.
-_BGCOLOR_TAGS = frozenset(("body", "table", "tr", "marquee", *_CELLS, *_ROW_GROUPS))
+_BGCOLOR_TAGS = frozenset(
+    ("body", "col", "colgroup", "table", "tr", "marquee", *_CELLS, *_ROW_GROUPS)
+)
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 ROOT_HEADING = "(document)"
 
@@ -897,6 +900,8 @@ class _Style:
     lifts: bool = False  # What it holds goes out of it at the top if it is too low.
     floats_right: bool = False  # So it does, unless it is an item of a flex or a grid box.
     aligned: frozenset[str] = frozenset()  # How it is aligned to the end as such an item.
+    alone_aligned: bool = False  # It has an alignment of its own as such an item.
+    loose: frozenset[str] = frozenset()  # The alignments that surely stretch nothing.
     axis: str = ""  # What lays out the items in it: a grid, a row, a column, or it is not told.
 
     def changes(self) -> bool:
@@ -1366,8 +1371,9 @@ class _Move:
         return self.far if self.far is None and not self.least else max(self.far or 0, self.least)
 
 
-def _alignments(name: str, value: str) -> dict[str, tuple[bool, bool]]:
-    """What a declaration aligns, whether to the end, and whether a browser surely takes it.
+def _alignments(name: str, value: str) -> dict[str, tuple[bool, bool, bool]]:
+    """What a declaration aligns, whether to the end, whether a browser surely takes it, and
+    whether it surely stretches nothing.
 
     It holds nothing if a browser surely ignores it.
     """
@@ -1392,7 +1398,11 @@ def _alignments(name: str, value: str) -> dict[str, tuple[bool, bool]]:
             return {}
         parts, sure = (value, value), False
     return {
-        f"{one}-{what}": (_PUSHES.search(part) is not None, sure)
+        f"{one}-{what}": (
+            _PUSHES.search(part) is not None,
+            sure,
+            _STAYS.fullmatch(part) is not None,
+        )
         for one, part in zip(kinds, parts, strict=False)
     }
 
@@ -1624,7 +1634,11 @@ def _style(
     places: dict[str, set[str]] = {}  # In a grid.
     tracks: dict[str, list[str]] = {}  # All that are set for one, by the rest of the name.
     # Filers place logos and charts this way, so an image does not count.
-    painted_over = tag in _MEDIA_TAGS
+    painted_over = (
+        tag in _MEDIA_TAGS
+        or (tag in _BGCOLOR_TAGS and bool(attrs.get("background")))
+        or (tag == "hr" and ("color" in attrs or "noshade" in attrs))
+    )
     asides: dict[str, float] = {}  # How far the offsets move it, if the position lets them.
     strays: dict[str, float] = {}
     # The same to one side, by what sets it.
@@ -1635,6 +1649,8 @@ def _style(
     unshared: set[str] = set()  # Those that an important function may set.
     aligns: defaultdict[str, _Move] = defaultdict(_Move)  # What is aligned to the end.
     tall, least = _Move(), 0.0
+    ties = _Move()  # More than nothing if its height may be that of the box around it.
+    stretched: defaultdict[str, _Move] = defaultdict(_Move)  # The same as an item.
     narrow = short = False
     for declaration in declarations:
         if "\\" in declaration:
@@ -1685,8 +1701,9 @@ def _style(
                 for step, aloft in ((-down, rises), (down, sinks)):
                     aloft[side].take(max(step, 0) if told else far, bool(mark), "(" not in value)
         if _ALIGNS.fullmatch(name):
-            for aligned, (at_end, valid) in _alignments(name, value).items():
+            for aligned, (at_end, valid, stays) in _alignments(name, value).items():
                 aligns[aligned].take(float(at_end), bool(mark), valid)
+                stretched[aligned].take(float(not stays), bool(mark), valid)
         if _OWN_HEIGHT.fullmatch(name):
             length = _SIZE.fullmatch(value)
             told = length is not None and length[2] != "%"
@@ -1695,10 +1712,13 @@ def _style(
                 least = max(least, pixels_high if length or "(" in value else 0)
             elif length or "(" in value:
                 tall.take(pixels_high, bool(mark), "(" not in value)
+                ties.take(float(not told), bool(mark), "(" not in value)
             elif _HELD_HEIGHT.fullmatch(value):
                 tall.take(None, bool(mark), True)
+                ties.take(None, bool(mark), True)
             else:  # It may be the height of what is around the box.
                 tall.take(1000.0, bool(mark), False)
+                ties.take(1.0, bool(mark), False)
         edge, left = _SIDEWAYS.get(name, ""), value.split(" ")[0]
         if name in ("margin", "padding"):
             sides = value.split(" ")
@@ -1946,7 +1966,7 @@ def _style(
     style.narrow, style.short = narrow and not grown, short and not grown
     style.wide = grown or (own_sizes.get("width", False) and not narrow)
     style.height = None if tall.total() is None else max(tall.total() or 0, least)
-    style.tied = style.height == 1000
+    style.tied = bool(ties.total())
     if style.height is None and (tag in _CELLS or flat):
         style.height = 1000  # It is as high as its row, or takes its height from its width.
     # A formatting element may open again in every block, so its style stays small.
@@ -2127,6 +2147,8 @@ def _style(
     style.anchors = place in ("relative", "absolute", "fixed", "sticky", "-webkit-sticky")
     style.floats_right = side.startswith(("right", "inline-end", "?"))
     style.aligned = ends & {"align-self", "justify-self"}
+    style.loose = frozenset(name for name, move in stretched.items() if move.total() == 0)
+    style.alone_aligned = "align-self" in stretched
     risen, sunk = (_shifted(place, positions, way["top"], way["bottom"]) for way in (rises, sinks))
     style.aloft = risen, sunk
     style.hops = (
@@ -2392,7 +2414,10 @@ class _FilingHTMLParser(HTMLParser):
                 self.tables.append(self._table_stack.pop())
         table = max(unseen, self._innermost("table"))
         if in_table and tag in ("col", "colgroup"):
-            if _style(tag, attrs, self._variables, unitless=not self._doctype).folds:
+            style = _style(tag, attrs, self._variables, unitless=not self._doctype)
+            if self._floats_at and (style.paints or (style.papers or {None}) != {None}):
+                self._open[self._floats_at[-1]].covers = True
+            if style.folds:
                 # Which cells it hides is not worked out, so that the whole table is left out.
                 style = self._open[table].style
                 style.left_out, style.hidden_by = True, style.hidden_by or "style"
@@ -2414,7 +2439,9 @@ class _FilingHTMLParser(HTMLParser):
         if tag in _VOID_TAGS:
             # It may cover text.
             shown = tag != "input" or (attrs.get("type") or "").lower() != "hidden"
-            if tag == "embed" or (tag in ("hr", "img", "input") and shown and "style" in attrs):
+            paints = tag == "hr" and ("color" in attrs or "noshade" in attrs)
+            styled = tag in ("hr", "img", "input") and shown and "style" in attrs
+            if tag == "embed" or paints or styled:
                 style = _style(tag, attrs, self._variables, unitless=not self._doctype)
                 self._push(tag, style, frozenset(attrs.items()))
                 self._close_from(len(self._open) - 1)
@@ -2573,6 +2600,12 @@ class _FilingHTMLParser(HTMLParser):
         in_box = style.box or lays_at >= 0
         # An item may be as low as the box that lays it out.
         tied = not in_box or style.tied or (lays_at >= 0 and style.height is None)
+        if tied and in_box and not style.tied:  # Not if its alignment lets it keep its height.
+            laid_by = self._open[lays_at].style
+            if laid_by.axis.startswith("row") or "grid" in laid_by.axis:
+                aligned = style if style.alone_aligned else laid_by
+                own = "align-self" if style.alone_aligned else "align-items"
+                tied = own not in aligned.loose
         short = (in_box and style.short) or (tied and outside is not None and outside.short)
         boxed |= style.lifts and short
         if style.clips:

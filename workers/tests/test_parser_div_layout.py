@@ -1224,6 +1224,18 @@ def test_a_part_that_goes_out_of_a_tiny_box_to_the_left_is_not_cited() -> None:
         for own, style in ((f"{row};align-items:flex-end", ""), (row, "align-self:flex-end")):
             html = f'<div style="height:0;{outer}">{box.format(f"{own};{tied}", style)}</div>'
             assert _texts(_parse(html)) == texts, (outer, tied, style)
+    # One that is not stretched, or has a height of its own, is not.
+    ends = f"{row};align-items:flex-end"
+    for outer, own, texts in (
+        *((f"{row};align-items:flex-start", "", ["Draft."]), (f"{row};align-items:center", "", [])),
+        *((row, "align-self:flex-start", ["Draft."]), (row, "align-self:auto", [])),
+        (f"{row};align-items:flex-start", "align-self:stretch", []),
+        (f"{row};align-items:flex-start", "height:100%", []),
+        *(("", "height:1000px", ["Draft."]), ("", "height:1200px;height:inherit", [])),
+        *(("", "height:inherit;height:1000px", ["Draft."]), ("", "min-height:100%", ["Draft."])),
+    ):
+        html = f'<div style="height:0;{outer}">{box.format(f"{ends};{own}", "")}</div>'
+        assert _texts(_parse(html)) == texts, (outer, own)
 
 
 @pytest.mark.parametrize("tag", ['<img style="width:1px">', "<embed>", '<input style="x:y">'])
@@ -3371,6 +3383,13 @@ def test_a_painted_box_over_other_text_gives_no_new_passage() -> None:
         '<div style="border:1px solid;border-image-source:var(--image)"></div>',
         '<div style="-webkit-backdrop-filter:blur(9px)"></div>',
         '<div style="background-image:linear-gradient(white,white)"></div>',
+        '<table background="a.png"><tr><td></td></tr></table>',
+        '<table><tr><td background="a.png"></td></tr></table>',
+        '<table><col background="a.png"><tr><td></td></tr></table>',
+        '<table><col style="background:white"><tr><td></td></tr></table>',
+        '<table><col bgcolor="white"><tr><td></td></tr></table>',
+        *('<hr color="white" size="99">', '<hr noshade size="99">'),
+        '<hr color="white" style="height:99px">',
     ],
 )
 def test_other_paint_in_a_box_over_other_text_gives_no_new_passage(paint: str) -> None:
