@@ -25,6 +25,7 @@ MIGRATION = (
         "CREATE ROLE {} NOLOGIN; GRANT SELECT ON organizations TO {}",
         "CREATE ROLE {} NOLOGIN; GRANT UPDATE (name) ON organizations TO {}",
         "CREATE ROLE {} NOLOGIN; GRANT DELETE ON confidence_calibrators TO {}",
+        "CREATE ROLE {} NOLOGIN; GRANT MAINTAIN ON organizations TO {}",
     ],
 )
 def test_incompatible_evaluator_aborts_before_grant(setup: str) -> None:
@@ -32,6 +33,8 @@ def test_incompatible_evaluator_aborts_before_grant(setup: str) -> None:
     name = "eval_test_" + uuid.uuid4().hex
     role = sql.Identifier(name)
     with psycopg.connect(URL) as conn, conn.transaction(force_rollback=True):
+        if "MAINTAIN" in setup and conn.info.server_version < 170000:
+            pytest.skip("MAINTAIN was introduced in PostgreSQL 17")
         conn.execute(sql.SQL(setup).format(role, role))
         with pytest.raises(psycopg.errors.InsufficientPrivilege, match="incompatible"):
             with conn.transaction():

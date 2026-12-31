@@ -16,7 +16,13 @@
 DO $$
 DECLARE
     evaluator oid;
+    forbidden_table_privileges text := 'DELETE, TRUNCATE, TRIGGER';
 BEGIN
+    -- PostgreSQL 16 rejects unknown privilege names even on an empty ACL.
+    IF current_setting('server_version_num')::integer >= 170000 THEN
+        forbidden_table_privileges := forbidden_table_privileges || ', MAINTAIN';
+    END IF;
+
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fel_evaluator') THEN
         CREATE ROLE fel_evaluator NOLOGIN;
     END IF;
@@ -45,7 +51,7 @@ BEGIN
         WHERE c.relnamespace = 'public'::regnamespace
           AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
           AND (
-              has_table_privilege(evaluator, c.oid, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+              has_table_privilege(evaluator, c.oid, forbidden_table_privileges)
               OR has_any_column_privilege(evaluator, c.oid, 'UPDATE, REFERENCES')
               OR has_any_column_privilege(evaluator, c.oid,
                   'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION')
