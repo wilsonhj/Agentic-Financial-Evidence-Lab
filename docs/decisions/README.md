@@ -29,7 +29,7 @@ The Status column below is abbreviated. Many ADRs qualify their status with a lo
 | [ADR-0021](ADR-0021-bounded-api-pagination-and-reader.md) | Bounded API pagination and evidence reads | Accepted (qualified) | 2026-09-10 | Supersedes in part [ADR-0005](ADR-0005-reader-composite-endpoint.md) (oversized-reader posture) |
 | [ADR-0022](ADR-0022-guidance-range-ordering.md) | Signed guidance range ordering | Accepted (qualified) | 2026-09-10 | — |
 | [ADR-0023](ADR-0023-model-and-forecast-storage-boundaries.md) | Model and forecast storage boundaries | Accepted (qualified) | 2026-09-10 | — |
-| [ADR-0039](ADR-0039-model-scenario-storage-contract.md) | Model graph and scenario storage contract | Proposed | 2026-12-28 | Implements [ADR-0023](ADR-0023-model-and-forecast-storage-boundaries.mdCompanion to ADR-0023 |
+| [ADR-0039](ADR-0039-model-scenario-storage-contract.md) | Model graph and scenario storage contract | Proposed | 2026-12-28 | Implements [ADR-0023](ADR-0023-model-and-forecast-storage-boundaries.md) |
 | [ADR-0024](ADR-0024-extraction-review-and-conflict-occurrences.md) | Extraction review and conflict occurrences | Accepted (qualified) | 2026-09-10 | — |
 | [ADR-0025](ADR-0025-production-token-verification.md) | Production token verification behind the existing tenant boundary | Accepted (qualified) | 2026-09-13 | — |
 | [ADR-0026](ADR-0026-public-workspaces-and-user-funded-inference.md) | Public private-workspace access and user-funded inference | Accepted (qualified) | 2026-09-16 | — |
