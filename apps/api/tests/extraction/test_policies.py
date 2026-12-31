@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from typing import Any
 
@@ -241,7 +242,8 @@ def test_policy_creation_writes_audit_event(extraction_client, extraction_url):
     with psycopg.connect(extraction_url) as conn:
         row = conn.execute(
             "SELECT actor_user_id,object_type,object_id,payload FROM audit_events "
-            "WHERE org_id=%s AND action='extraction_policy.created'",
+            "WHERE org_id=%s "
+            "AND action='extraction_policy.created'",
             (tenant["org"],),
         ).fetchone()
     assert row is not None
@@ -302,3 +304,33 @@ def test_no_policy_update_or_delete_route_is_accepted(extraction_client, extract
         f"/v1/extraction-policies/{tenant['policy']}", headers=tenant["headers"]
     )
     assert missing_item.status_code in {404, 405}
+
+
+def test_concurrent_partial_revisions_and_receipt_replay(extraction_client, extraction_url):
+    tenant = make_tenant(extraction_url)
+
+    def submit(key, body):
+        response = post_policy(extraction_client, tenant["headers"], body, key)
+        assert response.status_code == 201
+        return response.json()
+
+    first = submit("policy-initial", {"record_threshold": "0", "field_threshold": "0"})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        record = pool.submit(submit, "policy-record", {"record_threshold": "0.85"})
+        field = pool.submit(submit, "policy-field", {"field_threshold": "0.80"})
+        earlier, latest = sorted([record.result(), field.result()], key=lambda r: r["version"])
+        assert (earlier["version"], latest["version"]) == (2, 3)
+        assert latest["supersedes_id"] == earlier["id"]
+        assert (latest["record_threshold"], latest["field_threshold"]) == ("0.850", "0.800")
+        writes = [pool.submit(submit, "policy-same", {"field_threshold": "0.88"}) for _ in range(2)]
+        assert writes[0].result() == writes[1].result()
+        assert writes[0].result()["version"] == 4
+
+    assert submit("policy-initial", {"record_threshold": "0", "field_threshold": "0"}) == first
+    assert policy_count(extraction_url, tenant["org"]) == 4
+    with psycopg.connect(extraction_url) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM audit_events WHERE org_id=%s "
+            "AND action='extraction_policy.created'",
+            (tenant["org"],),
+        ).fetchone() == (4,)

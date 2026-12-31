@@ -396,7 +396,7 @@ export interface paths {
     put?: never;
     /**
      * Create an immutable extraction policy revision
-     * @description Owner-only. Inserts the next immutable extraction_policies version; rows are never updated or deleted. Omitted thresholds copy forward from the current version, or use the schema defaults when version 1 is bootstrapped. Budget ceilings always copy forward (or use schema defaults for version 1) and are not administrable through this API. Policies order human review only: no confidence value, threshold, or policy change can approve or auto-accept anything. Creation is idempotency-keyed and audited.
+     * @description Owner-only. Inserts the next immutable extraction_policies version; rows are never updated or deleted. Omitted thresholds copy forward from the current version, or use the schema defaults when version 1 is bootstrapped. Budget ceilings always copy forward (or use schema defaults for version 1) and are not administrable through this API. Effective review priority uses the greater of the stored threshold and 0.850 for records or 0.800 for fields, after half-even rounding of scores to three places. No confidence value, threshold, or policy change can approve or auto-accept anything. Creation is idempotency-keyed and audited.
      */
     post: operations["createExtractionPolicy"];
     delete?: never;

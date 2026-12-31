@@ -1,12 +1,8 @@
 -- Confidence evaluator role (issue #62, ADR-0038 Proposed in
 -- https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/546).
 --
--- ADR-0038 numbers this migration 0014. It is intentionally 0015 here because
--- the parallel #64 contract-slice draft occupies 0014; the checksummed
--- applier treats every unapplied migration as pending regardless of numeric
--- gaps, so either merge order is safe. This migration is independent of the
--- model/scenario tables in that draft and depends only on
--- confidence_calibrators from 0004.
+-- Migration 0014 belongs to #64. This change needs only the calibrator
+-- table from 0004 and the existing worker role.
 --
 -- fel_evaluator is the offline calibration publication role. It is NOLOGIN,
 -- enters nothing interactively, and can only append/read immutable calibrator
@@ -15,17 +11,65 @@
 -- grant boundary. fel_worker receives the missing SELECT needed to load the
 -- exact artifact hashes pinned by a run manifest.
 
+-- Roles are cluster-wide, grants are database-local. Check both before
+-- reusing a name on a second database. Never silently alter an existing role.
 DO $$
+DECLARE
+    evaluator oid;
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fel_evaluator') THEN
         CREATE ROLE fel_evaluator NOLOGIN;
+    END IF;
+
+    SELECT oid INTO STRICT evaluator FROM pg_roles WHERE rolname = 'fel_evaluator';
+    IF EXISTS (
+        SELECT FROM pg_roles
+        WHERE oid = evaluator AND (
+            rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole
+            OR rolcreatedb OR rolreplication
+        )
+    ) OR EXISTS (
+        -- A non-superuser creator can receive an automatic ADMIN-only grant.
+        SELECT FROM pg_auth_members
+        WHERE member = evaluator OR (
+            roleid = evaluator AND NOT (
+                member = current_user::regrole AND admin_option
+                AND NOT inherit_option AND NOT set_option
+            )
+        )
+    ) OR has_schema_privilege(evaluator, 'public', 'CREATE')
+    OR EXISTS (
+        -- Include column grants and effective PUBLIC privileges. The only
+        -- tolerated data privileges are SELECT/INSERT on calibrators.
+        SELECT FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND (
+              has_table_privilege(evaluator, c.oid, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+              OR has_any_column_privilege(evaluator, c.oid, 'UPDATE, REFERENCES')
+              OR has_any_column_privilege(evaluator, c.oid,
+                  'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION')
+              OR (c.oid <> 'public.confidence_calibrators'::regclass
+                  AND has_any_column_privilege(evaluator, c.oid, 'SELECT, INSERT'))
+          )
+    ) OR EXISTS (
+        SELECT FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace
+          -- SQL predicates may run in either order. Never call this on a table.
+          AND CASE WHEN c.relkind = 'S'
+              THEN has_sequence_privilege(evaluator, c.oid, 'SELECT, UPDATE, USAGE')
+              ELSE false END
+    ) THEN
+        RAISE EXCEPTION 'incompatible fel_evaluator role or privileges'
+            USING ERRCODE = '42501',
+                  HINT = 'Review role attributes, memberships and public schema grants before retrying 0015.';
     END IF;
 END
 $$;
 
 GRANT USAGE ON SCHEMA public TO fel_evaluator;
-GRANT SELECT, INSERT ON confidence_calibrators TO fel_evaluator;
-GRANT SELECT ON confidence_calibrators TO fel_worker;
+GRANT SELECT, INSERT ON public.confidence_calibrators TO fel_evaluator;
+GRANT SELECT ON public.confidence_calibrators TO fel_worker;
 
 COMMENT ON ROLE fel_evaluator IS
     'Offline confidence-calibration publication role (ADR-0038): NOLOGIN, '
