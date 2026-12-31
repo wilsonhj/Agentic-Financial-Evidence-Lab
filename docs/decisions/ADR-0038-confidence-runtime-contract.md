@@ -6,7 +6,7 @@ Date: 2026-12-28
 
 Issues: #62 (M3-CONFIDENCE-GATE)
 
-Related: [ADR-0007](ADR-0007-agentic-extraction-contract.md), [ADR-0015](ADR-0015-claims-output-contract.md), [ADR-0028](ADR-0028-offline-calibration-primitives.md), ADR-0037 (Proposed in [PR #542](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/542); dependency and credential policy — relative link intentionally deferred until that ADR lands on main, since the offline link check cannot see unmerged files)
+Related: [ADR-0007](ADR-0007-agentic-extraction-contract.md), [ADR-0015](ADR-0015-claims-output-contract.md), [ADR-0028](ADR-0028-offline-calibration-primitives.md), [ADR-0037 dependency and credential policy](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/542).
 
 ## Context
 
@@ -69,32 +69,43 @@ property:
 | `period` | period type, dates, fiscal semantics, ambiguity, cutoff consistency |
 | `evidence_support` | citation integrity plus deterministic evidence-overlap features (raw-value/metric/period token presence) |
 
-For each logical field the raw score is the exact Decimal pass fraction over
-a frozen, enumerated list of applicable checks: ontology resolution, required
-qualifiers, comparability-key availability, normalization/unit/scale/sign/
-range/accounting outcomes, period ambiguity, citation hash/membership status,
-and deterministic overlap with the cited evidence. Record confidence is the
-minimum calibrated required logical-field confidence, reduced to zero on
-citation-integrity failure. Because confidence only prioritizes review and
-cannot approve anything, weak ranking discrimination is an accepted MVP risk:
-correctness is enforced by validators and humans, and a later benchmark may
-compare `validation-features-v1` against a model-feature-augmented
-`validation-features-v2` without changing the calibrator contract.
+The v1 catalog has 36 checks. Retain the applicable flag, result and check ID
+for each check in the validation trace. Required missing inputs fail. Exclude
+checks only when the proposal type or evidence makes them inapplicable.
+An absent citation still fails the citation-integrity rule.
 
-### 2. Sample design: enriched calibration cohort, representative release cohort
+- `identity_scope` — `identity.metric_id_present`, `identity.ontology_metric_resolves`, `identity.entity_scope_present`, `identity.dimensions_well_formed`, `identity.qualifiers_well_formed`, `identity.required_qualifiers_present`, `identity.comparability_key_available`, `identity.definition_alias_collision_absent`
+- `content_value` — `content.raw_value_present`, `content.shape_value_present`, `content.decimal_fields_parse`, `content.unit_present`, `content.unit_compatible`, `content.currency_correct`, `content.scale_valid`, `content.sign_matches_value`, `content.range_order_valid`, `content.driver_vocabulary_valid`, `content.no_normalizer_blocker`, `content.no_accounting_identity_blocker`, `content.reported_or_derived_valid`
+- `period` — `period.object_present`, `period.type_allowed`, `period.required_dates_present`, `period.dates_chronological`, `period.ontology_semantics_compatible`, `period.cutoff_consistent`, `period.fiscal_period_unambiguous`, `period.no_period_blocker`
+- `evidence_support` — `evidence.citations_present`, `evidence.all_cited_spans_pinned`, `evidence.at_least_one_verified`, `evidence.no_invalid_citations`, `evidence.raw_value_overlap`, `evidence.metric_overlap`, `evidence.period_overlap`
 
-Calibration and release metrics use two separately pre-registered cohorts:
+The [v1 predicates](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/blob/88acb0f93dcae32ba74fe638a11b5f391ec5a8b7/workers/src/fel_workers/extraction/confidence/features.py)
+define applicability. Changing a predicate, catalog or score arithmetic
+requires a new producer version and calibration. Divide passed checks by
+applicable checks using exact counts. An empty denominator yields zero.
+Quantize to 12 places with ROUND_HALF_EVEN and use ADR-0028 canonical decimal
+spelling. Apply the pinned isotonic artifact to each field independently.
 
-- the **calibration cohort** is hard-case/negative-enriched so the 100/20/20
-  support rule is reachable; ECE/Brier are reported against it;
-- the **release cohort** is representative and untouched by enrichment; the
-  release-quality metrics (guidance F1 ≥ 90%, KPI/driver F1 ≥ 88%, numeric
-  accuracy ≥ 99%, temporal validity 100%) are measured against it.
+### 2. Pre-register three disjoint samples
 
-The immutable evaluation report discloses both distributions. Neither cohort
-may leak issuers or documents into the other, and the 100/20/20 support rule
-itself is unchanged — this decision changes what is sampled, not the merged
-statistical contract.
+Freeze allocation and digests before fitting. Fit on enriched calibration
+only. Measure ECE and Brier on enriched held-out evaluation only. Preserve
+[ADR-0028's rules](../research/offline-calibration-contract.md) for train,
+calibration and evaluation chronology. No issuer, source document hash or
+proposal hash may cross splits or appear in both this population and the
+representative release sample. Reject overlaps before fitting or reporting.
+
+Each enriched split needs all twelve cells (kpi, guidance and revenue_driver
+× the four fields above). Each cell needs 100 or more field rows including
+at least 20 of each outcome. Missing cells are insufficient. Never pool or
+drop them. This requires at least 2,400 field rows across both splits.
+Report population sizes, distributions, disjointness and per-cell support.
+Each adjudicated record has two independent reviewers.
+
+Keep representative release data separate from fitting, enrichment,
+threshold selection and debugging. Measure guidance F1 ≥ 90%, KPI/driver
+F1 ≥ 88%, numeric accuracy ≥ 99% and temporal validity 100% on that sample.
+Insufficient or contaminated splits block acceptance.
 
 ### 3. Artifact shape and publication
 
@@ -103,25 +114,31 @@ statistical contract.
   shape does not change; no field column is added.
 - `sample_count` means distinct calibration proposals for that family;
   per-field counts live inside `metrics`.
-- Additive migration `0014_confidence_evaluation_role.sql`: create
+- Additive migration `0015_confidence_evaluation_role.sql`: create
   `fel_evaluator NOLOGIN`; grant it SELECT and INSERT on
   `confidence_calibrators` and nothing else; grant SELECT on that table to
   `fel_worker`. Migration tests must prove the role has no business-table
   access and no UPDATE/DELETE anywhere. The existing immutability trigger is
   unchanged.
-- At run creation the input manifest pins `calibrator_artifacts` as
-  family → `{version, artifact_hash}`; run creation selects the latest
-  approved row per family at that instant. The worker loads exactly the
-  pinned hashes, so in-flight runs are immune to later publication. For the
-  pre-public fast path, activation is insertion-only: the evaluator role
-  writes only approved artifacts. A staged activation table may be added
-  later for public operation but is not required now.
-- Runtime confidence is quantized to three decimal places with
-  `ROUND_HALF_EVEN` before persistence, matching the calibration primitive's
-  rounding rule; nothing relies on implicit database rounding.
-- Missing, malformed, or insufficient calibration writes confidence `0` and
-  high review priority. Historical NULL remains "never scored": it is never
-  backfilled and never reinterpreted.
+- Use one database snapshot in the run-creation transaction. Select approved
+  publications per requested family by `created_at DESC, id DESC`. Only
+  approved artifacts may be inserted. Pin the policy version and settings too.
+- The [synthetic example](fixtures/confidence-v1.json) shows the sole worker
+  key `input_manifest.confidence_calibration`. It has exactly `schema_version`
+  = `confidence-calibration-pinset/v1` and `artifacts` keyed by family. Embed
+  exactly `output_family`, `version`, `dataset_id`, `dataset_hash`, `algorithm`,
+  `breakpoints`, `sample_count`, `metrics` and `artifact_hash`. This includes
+  the full migration 0004 unique key. Check the family, dataset identity, all
+  four fields and worker `hash_json` over all members except `artifact_hash`.
+  Never accept client-supplied pins.
+- Include the manifest in the run digest. On resume and replay use the saved
+  bytes and policy. Publish B after creating run A, interrupt A and prove A
+  and its replay still use A while a new run selects B.
+- Write the key even with empty artifacts. A missing family, missing pin,
+  malformed or insufficient calibration on new work yields 0.000 and high
+  priority. Only historical runs explicitly identified as predating rollout
+  retain unscored NULL. The runtime adapter must distinguish these cases
+  before invoking the worker. A missing key alone cannot prove legacy status.
 - Rollback of a bad artifact inserts the prior approved artifact content
   under a new version. Immutable rows are never updated or deleted; existing
   runs stay pinned to their original hashes.
@@ -135,6 +152,19 @@ idempotency keys, and audit events. Unchanged budget ceilings are copied
 forward rather than inventing a broader budget-administration surface. This
 API exists so #62's threshold-change acceptance is exercisable; it grants no
 approval capability to anyone.
+
+Round each calibrated field to **three decimal places, ROUND_HALF_EVEN**
+before persistence and comparison. Record confidence is the minimum across
+required fields, forced to zero on citation-integrity failure. Effective
+priority thresholds are `max(0.850, record_threshold)` and
+`max(0.800, field_threshold)`. A record or field strictly below its respective
+threshold, failed validation, missing calibration or a conflict forces high
+priority. Equality alone does not. Preserve existing high priority.
+A 0.800 record is high even if all fields meet 0.800.
+
+Run the example's priority cases against the integrated worker for #62.
+Prove mandatory human review on individual, bulk and replay paths.
+The offline producer alone cannot certify this requirement.
 
 ### 5. What this ADR does not authorize
 
@@ -153,7 +183,7 @@ approval capability to anyone.
 
 ## Consequences
 
-- The contract slice for #62 (migration `0014`, OpenAPI/schema additions for
+- The contract slice for #62 (migration `0015`, OpenAPI/schema additions for
   the policy API, spec references) is authorized as one reviewed
   contract-change PR citing this ADR; implementation packages then wire the
   producer, scoring, proofs, and evaluation harness inside their registered
@@ -164,10 +194,8 @@ approval capability to anyone.
 - A weak-discrimination producer degrades review ordering quality, never
   correctness; the failure mode is more human review, which is the safe
   direction.
-- The two-cohort design roughly doubles neither cost nor effort: the
-  representative cohort is measured, not labeled twice — the same adjudicated
-  records serve both cohorts where they qualify, and enrichment adds hard
-  cases only to the calibration side.
+- Budget separately for adjudication of enriched and representative samples.
+  Reusing records across them invalidates the report.
 
 ## Alternatives considered
 
