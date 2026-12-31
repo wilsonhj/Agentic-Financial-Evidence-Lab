@@ -1623,6 +1623,8 @@ export interface components {
     ModelGraphVersionCreate: {
       /** @description Exact ASCII typed canonical JSON accepted by the closed engine decoder; not base64 or a parallel serialization. */
       canonical_snapshot: string;
+      /** @description Caller-supplied digest of the exact canonical snapshot bytes. On create and append, pass this as expected_snapshot_id to decode_snapshot before writing any rows. */
+      snapshot_id: string;
       /** Format: date-time */
       cutoff: string;
       /** Format: uuid */
@@ -4233,7 +4235,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
+      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -4374,7 +4376,7 @@ export interface operations {
           "application/json": components["schemas"]["Error"];
         };
       };
-      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
+      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
       422: {
         headers: {
           [name: string]: unknown;

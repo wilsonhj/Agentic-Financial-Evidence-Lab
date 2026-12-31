@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from _fixtures import source
 
 import fel_calculation_engine as calc
 from fel_calculation_engine.errors import SnapshotError
@@ -81,5 +82,16 @@ def test_projection_must_distinguish_false_from_integer_zero() -> None:
     snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
     nodes = [dict(row) for row in calc.node_projection_rows(snapshot)]
     nodes[0]["node_order"] = False
+    with pytest.raises(SnapshotError, match="model_nodes projection"):
+        calc.verify_projection_rows(snapshot, nodes, calc.edge_projection_rows(snapshot))
+
+
+@pytest.mark.parametrize("wrong_quarter", [True, 1.0])
+def test_matching_period_copies_cannot_change_the_quarter_type(wrong_quarter: object) -> None:
+    snapshot = calc.GraphSnapshot.build("q1", [source("revenue", "10")])
+    nodes = calc.node_projection_rows(snapshot)
+    for period in (nodes[0]["period"], nodes[0]["payload"]["period"]):
+        assert period["quarter"] == 1
+        period["quarter"] = wrong_quarter
     with pytest.raises(SnapshotError, match="model_nodes projection"):
         calc.verify_projection_rows(snapshot, nodes, calc.edge_projection_rows(snapshot))

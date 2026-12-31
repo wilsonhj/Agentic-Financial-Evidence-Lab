@@ -90,6 +90,13 @@ The engine gains a closed typed decoder beside `snapshot.py`. The decoder:
   the supplied content hash is accepted;
 - uses no pickle, arbitrary class loading, `eval`, or serializer change.
 
+Graph creation and version append both require the caller's `snapshot_id`
+alongside `canonical_snapshot`. The server passes that ID as
+`expected_snapshot_id` to `decode_snapshot` before writing any rows. A digest
+mismatch yields 422 even when the supplied bytes encode another valid graph.
+Projection verification compares JSON types at every depth, including both
+copies of each fiscal quarter.
+
 The initial resource ceiling is 4 MiB canonical bytes, 10,000 nodes, and 128
 iteration groups. A measured 5,000-node benchmark snapshot is approximately
 1.52 MB, so the ceiling covers roughly twice that benchmark while bounding

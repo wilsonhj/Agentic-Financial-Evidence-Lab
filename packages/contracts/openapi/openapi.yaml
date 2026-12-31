@@ -1775,7 +1775,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
+          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
           content:
             application/json:
               schema:
@@ -1897,7 +1897,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
+          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
           content:
             application/json:
               schema:
@@ -4037,13 +4037,17 @@ components:
     ModelGraphVersionCreate:
       type: object
       additionalProperties: false
-      required: [canonical_snapshot, cutoff, corpus_version_id, source_bindings]
+      required: [canonical_snapshot, snapshot_id, cutoff, corpus_version_id, source_bindings]
       properties:
         canonical_snapshot:
           type: string
           minLength: 2
           maxLength: 4194304
           description: Exact ASCII typed canonical JSON accepted by the closed engine decoder; not base64 or a parallel serialization.
+        snapshot_id:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: Caller-supplied digest of the exact canonical snapshot bytes. On create and append, pass this as expected_snapshot_id to decode_snapshot before writing any rows.
         cutoff: { type: string, format: date-time }
         corpus_version_id: { type: string, format: uuid }
         source_bindings:

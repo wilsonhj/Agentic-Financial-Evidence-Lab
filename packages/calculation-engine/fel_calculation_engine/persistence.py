@@ -85,11 +85,22 @@ def _projected(row: Mapping[str, Any], fields: tuple[str, ...], table: str) -> d
     missing = [field for field in fields if field not in row]
     if missing:
         raise SnapshotError(f"{table} projection row is missing fields", missing=missing)
-    # Python equality otherwise treats False and 0 (or 0.0) as interchangeable.
-    for field in ("node_order", "edge_order", "operand_order"):
-        if field in fields and row[field] is not None and type(row[field]) is not int:
-            raise SnapshotError(f"{table} projection requires integer {field}")
     return {field: row[field] for field in fields}
+
+
+def _same_projection(actual: Any, expected: Any) -> bool:
+    """Compare decoded rows without equating True, 1 and 1.0 at any depth."""
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _same_projection(actual[key], value) for key, value in expected.items()
+        )
+    if isinstance(expected, list | tuple):
+        return len(actual) == len(expected) and all(
+            _same_projection(a, b) for a, b in zip(actual, expected, strict=True)
+        )
+    return bool(actual == expected)
 
 
 def verify_projection_rows(
@@ -108,9 +119,9 @@ def verify_projection_rows(
     expected_edges = edge_projection_rows(snapshot)
     actual_nodes = tuple(_projected(row, _NODE_FIELDS, "model_nodes") for row in node_rows)
     actual_edges = tuple(_projected(row, _EDGE_FIELDS, "model_edges") for row in edge_rows)
-    if actual_nodes != expected_nodes:
+    if not _same_projection(actual_nodes, expected_nodes):
         raise SnapshotError("model_nodes projection does not match canonical snapshot")
-    if actual_edges != expected_edges:
+    if not _same_projection(actual_edges, expected_edges):
         raise SnapshotError("model_edges projection does not match canonical snapshot")
 
 
