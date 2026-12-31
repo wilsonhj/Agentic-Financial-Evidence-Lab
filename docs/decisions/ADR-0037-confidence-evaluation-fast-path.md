@@ -10,7 +10,7 @@ Related: [ADR-0002](ADR-0002-mvp-stack.md) (accepted OpenAI baseline), [ADR-0026
 
 ## Context
 
-`M3-CONFIDENCE-GATE` (#62) carries two edges in `workstreams.yaml`:
+`M3-CONFIDENCE-GATE` (#62) previously carried two edges in `workstreams.yaml`:
 `[M3-REVIEW, RELEASE-LIVE-CUTOVER]`. Both have become broader than the
 correctness work they gate:
 
@@ -49,8 +49,8 @@ correctness work they gate:
    ADR-0026, so the credential never gets provisioned and the deadlock holds.
 
 This ADR supersedes the dependency ordering recorded in the
-`M3-CONFIDENCE-GATE` ledger comment of 2026-09-03 to the extent of the two
-edges changed below. It does not change any threshold, canonical task, or
+`M3-CONFIDENCE-GATE` ledger comment of 2026-09-03 to the extent of the
+dependencies changed below. It does not change any threshold, canonical task, or
 release gate.
 
 ## Decision
@@ -132,13 +132,18 @@ release gate.
 
 ## Consequences
 
-- `M3-CONFIDENCE-GATE` becomes dispatchable for its extensive mock-first and
-  offline work — runtime wiring of `isotonic-v1`, exhaustive no-auto-approval
-  proofs, review-policy enforcement, evaluation-report plumbing — as soon as
-  this ADR is accepted and the ledger updated. Its live smoke and exact
-  evaluation metrics still require the credential precondition and the human
-  adjudication set, which remain open owner/human actions and are tracked as
-  such rather than as hidden package edges.
+- The trust team can start `M3-CONFIDENCE-OFFLINE` after this decision
+  lands, using synthetic fixtures on the existing #544 branch. The separate
+  `M3-CONFIDENCE-CONTRACT` review (#547) needs ADR-0038. Once both land,
+  `M3-CONFIDENCE-PINS` owns API run selection, worker hydration, replay and
+  priority tests. These three packages use no provider credentials.
+- `M3-CONFIDENCE-GATE` owns final #62 acceptance. It waits for the pins,
+  independent human labels and the evaluation-only key. Before each attempt,
+  including retries, reserve the maximum cost against both run and campaign
+  ceilings. Missing authorization or insufficient budget stops the call.
+- Release (#68) requires separate #61 load and #65 UI acceptance. It verifies
+  signed reports from #62 and #177 against their recorded hashes and input
+  versions offline. Missing or mismatched evidence prevents sign-off.
 - Runtime contract gaps this ADR deliberately does not close: there is no
   evaluator database role for artifact publication, `fel_worker` cannot yet
   read `confidence_calibrators`, runs do not pin calibrator artifact hashes,
@@ -149,13 +154,13 @@ release gate.
   affect the dependency and credential-policy questions decided here.
 - `RELEASE-LIVE-CUTOVER` is unchanged in scope and status: it remains blocked
   on its own external preconditions. It no longer sits on #62's critical path;
-  it still gates `M5-AUDIT-RELEASE` through the retrieval/benchmark chain.
+  it still gates `M5-AUDIT-RELEASE` directly.
 - The human-adjudication requirement (T0306/T0310 labels, two reviewers per
   adjudicated record) is unaffected and remains the longest-pole item on the
   M3→M5 path. Nothing in this ADR reduces it.
 - The owner incurs a bounded spend commitment when provisioning the evaluation
   credential. The cap amount is an owner decision at provisioning time and is
-  recorded in `CREDENTIALS.md` by name only.
+  kept by the owner. The registry records only key name, owner and status.
 - #64's confidence-controls gate is unchanged: model nodes still cannot be
   seeded from approved extractions before #62's controls exist. What changes is
   when #62 can start, not what it must prove.
