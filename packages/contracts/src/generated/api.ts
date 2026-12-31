@@ -2547,6 +2547,15 @@ export interface operations {
           "application/json": components["schemas"]["Workspace"];
         };
       };
+      /** @description Workspace or requested scenario unavailable in this workspace. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
       /** @description ETag precondition failed. */
       412: {
         headers: {

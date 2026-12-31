@@ -185,7 +185,7 @@ SELECT pg_temp.expect_rejection('duplicate graph snapshot is not rewritten', $sq
         cutoff, corpus_version_id, input_manifest, input_hash, created_by
     )
     SELECT '36400000-0000-4000-8000-000000000031', org_id, workspace_id, graph_id,
-           engine_model_id, 2, snapshot_id, snapshot_schema, canonical_snapshot,
+           engine_model_id, 1, snapshot_id, snapshot_schema, canonical_snapshot,
            calculation_version, cutoff, corpus_version_id, input_manifest, input_hash, created_by
     FROM model_graph_versions
     WHERE id = '36400000-0000-4000-8000-00000000000e'
@@ -353,6 +353,78 @@ INSERT INTO scenarios (
      '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
      'bull', 'bull', NULL, 'bull-engine', now(), '36400000-0000-4000-8000-000000000003');
 
+-- Generate independent child results without reusing a previous result or
+-- accidentally tripping its unique index in unrelated negative tests.
+CREATE FUNCTION pg_temp.bull_result(engine text, depth integer DEFAULT 2)
+RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE
+    new_id uuid := gen_random_uuid();
+    snapshot bytea;
+BEGIN
+    SELECT convert_to(replace(convert_from(canonical_snapshot, 'UTF8'),
+                              'bull-engine', engine), 'UTF8')
+    INTO STRICT snapshot FROM model_graph_versions
+    WHERE id = '36400000-0000-4000-8000-000000000011';
+    INSERT INTO model_graph_versions (
+        id, org_id, workspace_id, graph_id, engine_model_id, parent_version_id, version_number,
+        snapshot_id, snapshot_schema, canonical_snapshot, calculation_version,
+        cutoff, corpus_version_id, input_manifest, input_hash, created_by
+    )
+    SELECT new_id, org_id, workspace_id, graph_id, engine_model_id, parent_version_id, depth,
+           'sha256:' || encode(sha256(snapshot), 'hex'), snapshot_schema, snapshot,
+           calculation_version, cutoff, corpus_version_id, input_manifest, input_hash, created_by
+    FROM model_graph_versions WHERE id = '36400000-0000-4000-8000-000000000011';
+    RETURN new_id;
+END
+$$;
+
+SELECT pg_temp.expect_rejection('revision cannot be its own predecessor', $sql$
+    INSERT INTO scenarios (id, org_id, workspace_id, graph_id, base_version_id,
+        resulting_version_id, scenario_key, label, parent_scenario_id,
+        engine_scenario_id, as_of, created_by)
+    SELECT '36400000-0000-4000-8000-000000000099', org_id, workspace_id, graph_id,
+        base_version_id, pg_temp.bull_result('self'), scenario_key, label,
+        '36400000-0000-4000-8000-000000000099', 'self', as_of, created_by
+    FROM scenarios WHERE engine_scenario_id = 'bull-engine'
+$sql$, ARRAY['23503']);
+
+SELECT pg_temp.expect_rejection('two revisions cannot form a cycle in one insert', $sql$
+    INSERT INTO scenarios (id, org_id, workspace_id, graph_id, base_version_id,
+        resulting_version_id, scenario_key, label, parent_scenario_id,
+        engine_scenario_id, as_of, created_by)
+    SELECT child, org_id, workspace_id, graph_id, base_version_id,
+        pg_temp.bull_result(engine), scenario_key, label, parent, engine, as_of, created_by
+    FROM scenarios CROSS JOIN (VALUES
+        ('36400000-0000-4000-8000-000000000090'::uuid,
+         '36400000-0000-4000-8000-000000000091'::uuid, 'cycle-a'),
+        ('36400000-0000-4000-8000-000000000091'::uuid,
+         '36400000-0000-4000-8000-000000000090'::uuid, 'cycle-b')
+    ) edges(child, parent, engine)
+    WHERE engine_scenario_id = 'bull-engine'
+$sql$, ARRAY['23503']);
+
+SELECT pg_temp.expect_rejection('revision cannot reuse another result', $sql$
+    INSERT INTO scenarios (id, org_id, workspace_id, graph_id, base_version_id,
+        resulting_version_id, scenario_key, label, parent_scenario_id,
+        engine_scenario_id, as_of, created_by)
+    SELECT gen_random_uuid(), org_id, workspace_id, graph_id, base_version_id,
+        resulting_version_id, scenario_key, label, id, 'duplicate-result', as_of, created_by
+    FROM scenarios WHERE engine_scenario_id = 'bull-engine'
+$sql$, ARRAY['23505']);
+
+SELECT pg_temp.expect_rejection('revision engine must match snapshot', $sql$
+    INSERT INTO scenarios (id, org_id, workspace_id, graph_id, base_version_id,
+        resulting_version_id, scenario_key, label, parent_scenario_id,
+        engine_scenario_id, as_of, created_by)
+    SELECT gen_random_uuid(), org_id, workspace_id, graph_id, base_version_id,
+        pg_temp.bull_result('actual'), scenario_key, label, id, 'wrong', as_of, created_by
+    FROM scenarios WHERE engine_scenario_id = 'bull-engine'
+$sql$, ARRAY['23514']);
+
+SELECT pg_temp.expect_rejection('version depth must follow the parent', $sql$
+    SELECT pg_temp.bull_result('depth', 3)
+$sql$, ARRAY['23514']);
+
 SELECT pg_temp.expect_rejection('duplicate root scenario key is rejected', $sql$
     INSERT INTO scenarios (
         id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id,
@@ -360,7 +432,7 @@ SELECT pg_temp.expect_rejection('duplicate root scenario key is rejected', $sql$
     ) VALUES (
         '36400000-0000-4000-8000-000000000015', '36400000-0000-4000-8000-000000000001',
         '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
-        '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+        '36400000-0000-4000-8000-00000000000e', pg_temp.bull_result('bull-engine-duplicate-root'),
         'bull', 'bull', NULL,
         'bull-engine-duplicate-root', now(), '36400000-0000-4000-8000-000000000003'
     )
@@ -373,7 +445,7 @@ SELECT pg_temp.expect_rejection('scenario revision cannot change stable scenario
     ) VALUES (
         '36400000-0000-4000-8000-000000000012', '36400000-0000-4000-8000-000000000001',
         '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
-        '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+        '36400000-0000-4000-8000-00000000000e', pg_temp.bull_result('bull-engine-other-key'),
         'other-key', 'bull', '36400000-0000-4000-8000-000000000010',
         'bull-engine-other-key', now(), '36400000-0000-4000-8000-000000000003'
     )
@@ -386,7 +458,7 @@ SELECT pg_temp.expect_rejection('scenario revision cannot change stable label', 
     ) VALUES (
         '36400000-0000-4000-8000-000000000013', '36400000-0000-4000-8000-000000000001',
         '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
-        '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+        '36400000-0000-4000-8000-00000000000e', pg_temp.bull_result('bear-engine-other-label'),
         'bull', 'bear', '36400000-0000-4000-8000-000000000010',
         'bear-engine-other-label', now(), '36400000-0000-4000-8000-000000000003'
     )
@@ -464,7 +536,7 @@ SELECT pg_temp.expect_rejection('generated override node id cannot exceed engine
         ) VALUES (
             '36400000-0000-4000-8000-000000000016', '36400000-0000-4000-8000-000000000001',
             '36400000-0000-4000-8000-000000000004', '36400000-0000-4000-8000-00000000000d',
-            '36400000-0000-4000-8000-00000000000e', '36400000-0000-4000-8000-000000000011',
+            '36400000-0000-4000-8000-00000000000e', pg_temp.bull_result(long_engine_id),
             'long-engine', 'bull', long_engine_id, now(), '36400000-0000-4000-8000-000000000003'
         );
         INSERT INTO scenario_overrides (

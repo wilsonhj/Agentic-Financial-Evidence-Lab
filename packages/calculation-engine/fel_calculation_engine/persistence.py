@@ -85,6 +85,10 @@ def _projected(row: Mapping[str, Any], fields: tuple[str, ...], table: str) -> d
     missing = [field for field in fields if field not in row]
     if missing:
         raise SnapshotError(f"{table} projection row is missing fields", missing=missing)
+    # Python equality otherwise treats False and 0 (or 0.0) as interchangeable.
+    for field in ("node_order", "edge_order", "operand_order"):
+        if field in fields and row[field] is not None and type(row[field]) is not int:
+            raise SnapshotError(f"{table} projection requires integer {field}")
     return {field: row[field] for field in fields}
 
 

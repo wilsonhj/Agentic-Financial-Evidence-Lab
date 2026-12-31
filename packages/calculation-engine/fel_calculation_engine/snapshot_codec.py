@@ -508,8 +508,8 @@ def decode_snapshot(
     model_id = _expect_str(obj["model_id"], "snapshot.model_id")
     require_safe_id(model_id, "model_id", SnapshotError)
     version = _expect_int(obj["version"], "snapshot.version")
-    if version < 1:
-        _fail("snapshot version must be positive", version=version)
+    if not 1 <= version <= 2**31 - 1:
+        _fail("snapshot version outside storage integer range", version=version)
     parent_snapshot_id = obj["parent_snapshot_id"]
     if (version == 1) != (parent_snapshot_id is None):
         _fail("only a version 1 snapshot may lack a parent")

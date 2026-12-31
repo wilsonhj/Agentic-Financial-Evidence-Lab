@@ -75,3 +75,11 @@ def test_unverified_snapshot_cannot_be_projected() -> None:
 
     with pytest.raises(SnapshotError, match="unverified"):
         calc.node_projection_rows(forged)
+
+
+def test_projection_must_distinguish_false_from_integer_zero() -> None:
+    snapshot = calc.GraphSnapshot.build("bench", calc.build_synthetic_model(11))
+    nodes = [dict(row) for row in calc.node_projection_rows(snapshot)]
+    nodes[0]["node_order"] = False
+    with pytest.raises(SnapshotError, match="model_nodes projection"):
+        calc.verify_projection_rows(snapshot, nodes, calc.edge_projection_rows(snapshot))

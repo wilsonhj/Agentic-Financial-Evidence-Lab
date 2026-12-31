@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Financial Evidence Lab API
-  version: 0.11.0
+  version: 0.12.0
   description: >-
     Frozen v1 contract surface (ADR-0001). This file seeds the M0 freeze:
     conventions (error envelope, idempotency, optimistic concurrency,
@@ -20,10 +20,10 @@ info:
     parameter are deliberately not declared here — lists stay unbounded
     until pagination lands with a client that can page. v0.10.0 adds optional
     accepted_at, public_at, public_at_basis and timestamp_precision to
-    DocumentMeta (ADR-0034). v0.11.0 freezes the planned-only model graph,
-    immutable version, lineage/restore and sparse scenario storage surface
-    (ADR-0023, proposed ADR-0039); calculation and forecasting behavior remain
-    outside this minor.
+    DocumentMeta (ADR-0034).
+    v0.12.0 freezes the planned model graph, immutable version, lineage,
+    restore and sparse scenario contracts (ADR-0023 and ADR-0039).
+    Workspace PATCH rejects unavailable scenarios with 404.
 servers:
   - url: /
 # `x-fel-status: planned` on a path item means the contract is frozen but the
@@ -135,6 +135,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Workspace"
+        "404":
+          description: Workspace or requested scenario unavailable in this workspace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "412":
           description: ETag precondition failed.
           content:
@@ -4076,6 +4082,7 @@ components:
         version_number:
           type: integer
           minimum: 1
+          maximum: 2147483647
           description: Depth in the parent chain, not a unique ordering key across branches.
         snapshot_id: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
         snapshot_schema: { type: string, enum: [fel-calc-snapshot/v1, fel-calc-snapshot/v2] }

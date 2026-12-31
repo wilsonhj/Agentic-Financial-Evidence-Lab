@@ -34,34 +34,6 @@ OpenAPI paths equal the FastAPI route table in both directions,
 `workers/tests/extraction/test_vendored_contract_schema.py` keeps the worker's
 vendored extraction-payload schema byte-identical to `schemas/`.
 
-## Model graph and scenario storage 0.11.0 (ADR-0023, proposed ADR-0039)
-
-Issue #64's pre-dispatch contract slice freezes the storage/HTTP prerequisite
-for model graphs, immutable graph versions, lineage/restore and sparse
-base/bull/bear scenario revisions. Every new path is marked
-`x-fel-status: planned`; this package certifies the wire contract only, not
-calculation, extraction import, forecasting, active-scenario activation, or
-M4-FACT-SCENARIOS dispatch.
-
-Canonical snapshots travel as exact canonical JSON strings bounded at
-4,194,304 characters. They are never base64 or a parallel encoding. The closed
-engine decoder and content hash, not the projection envelope, are the exact
-node-payload authority. Version creation requires explicit immutable approved
-extraction record/version/source-span bindings. Each primary span must be the
-sole verified `supports` edge in the exact approved version and satisfy the
-pinned corpus/cutoff. `model-input-manifest/v1` is the server-generated
-canonical input-pin manifest; `input_hash` is its content hash.
-
-New standalone schemas start at `x-fel-version` 1.0.0:
-`model-source-binding/v1`, `model-input-manifest/v1`,
-`model-node-projection/v1`, `model-edge-projection/v1`,
-`model-scenario-override-input/v1`, and `model-scenario-override/v1`. Scenario
-creation accepts the input shape only: target, Decimal value, and provenance;
-the server derives fresh engine scenario and assumption lineage ids. The stored
-override shape returns those derived ids. `model-input-manifest/v1` uses a
-local file reference to `model-source-binding`, so the offline reference-alias
-table below is part of the consumer contract.
-
 ## MCP evidence surface 0.10.0 (ADR-0034)
 
 Issue #392 adds 20 schemas for the read-only MCP server. Each starts at
@@ -211,3 +183,32 @@ registries must register the same mappings:
 
 The shared contract tests use that exported mapping. The IDs identify schemas;
 they do not require an HTTP server. This follows [Ajv's reference resolution](https://ajv.js.org/guide/combining-schemas.html).
+
+## Model graph and scenario storage 0.12.0 (ADR-0023, proposed ADR-0039)
+
+Issue #64's pre-dispatch contract slice freezes the storage/HTTP prerequisite
+for model graphs, immutable graph versions, lineage/restore and sparse
+base/bull/bear scenario revisions. Every new path is marked
+`x-fel-status: planned`; this package certifies the wire contract only, not
+calculation, extraction import, forecasting or M4-FACT-SCENARIOS dispatch.
+Existing workspace PATCH validates the active scenario and returns 404 for
+an unavailable revision without changing the workspace or its ETag.
+
+Canonical snapshots travel as exact canonical JSON strings bounded at
+4,194,304 characters. They are never base64 or a parallel encoding. The closed
+engine decoder and content hash, not the projection envelope, are the exact
+node-payload authority. Version creation requires explicit immutable approved
+extraction record/version/source-span bindings. Each primary span must be the
+sole verified `supports` edge in the exact approved version and satisfy the
+pinned corpus/cutoff. `model-input-manifest/v1` is the server-generated
+canonical input-pin manifest; `input_hash` is its content hash.
+
+New standalone schemas start at `x-fel-version` 1.0.0:
+`model-source-binding/v1`, `model-input-manifest/v1`,
+`model-node-projection/v1`, `model-edge-projection/v1`,
+`model-scenario-override-input/v1`, and `model-scenario-override/v1`. Scenario
+creation accepts the input shape only: target, Decimal value, and provenance;
+the server derives fresh engine scenario and assumption lineage ids. The stored
+override shape returns those derived ids. `model-input-manifest/v1` uses a
+local file reference to `model-source-binding`, so the offline reference-alias
+table below is part of the consumer contract.

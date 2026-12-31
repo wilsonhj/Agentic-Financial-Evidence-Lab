@@ -99,6 +99,7 @@ def test_noncanonical_whitespace_is_rejected_before_storage() -> None:
         {"model_id": ""},
         {"scenario_id": "bad id"},
         {"version": 2},
+        {"version": 2**31, "parent_snapshot_id": "sha256:" + "a" * 64},
         {"parent_snapshot_id": "sha256:" + "0" * 64},
     ],
 )

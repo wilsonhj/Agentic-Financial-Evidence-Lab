@@ -72,6 +72,8 @@ CREATE TABLE model_graph_versions (
     CHECK (
         snapshot_id = 'sha256:' || encode(sha256(canonical_snapshot), 'hex')
     ),
+    CHECK ((version_number = 1) = (parent_version_id IS NULL)),
+    CHECK (restored_from_version_id IS DISTINCT FROM id),
     -- Deliberately no UNIQUE (graph_id, version_number): branches share depth.
     UNIQUE (graph_id, snapshot_id),
     UNIQUE (id, org_id, workspace_id, graph_id),
@@ -291,6 +293,9 @@ CREATE INDEX scenarios_base_version_idx
 CREATE UNIQUE INDEX scenarios_root_key_uniq
     ON scenarios (org_id, workspace_id, graph_id, base_version_id, scenario_key)
     WHERE parent_scenario_id IS NULL;
+CREATE UNIQUE INDEX scenarios_nonbase_result_uniq
+    ON scenarios (graph_id, resulting_version_id)
+    WHERE label <> 'base';
 CREATE UNIQUE INDEX scenarios_engine_scenario_uniq
     ON scenarios (graph_id, engine_scenario_id)
     WHERE engine_scenario_id IS NOT NULL;
@@ -410,6 +415,49 @@ CREATE TRIGGER model_graphs_guard
     BEFORE UPDATE OR DELETE ON model_graphs
     FOR EACH ROW EXECUTE FUNCTION fel_guard_model_graph();
 
+-- References alone admit self-links and forward references in a multi-row
+-- insert. Immutable parent-first insertion makes a cycle impossible while
+-- allowing siblings at the same depth.
+CREATE FUNCTION fel_guard_model_predecessor() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    parent_depth integer;
+    parent_digest text;
+BEGIN
+    IF NEW.parent_version_id IS NOT NULL THEN
+        SELECT version_number, snapshot_id INTO parent_depth, parent_digest
+        FROM model_graph_versions
+        WHERE id = NEW.parent_version_id AND graph_id = NEW.graph_id
+          AND org_id = NEW.org_id AND workspace_id = NEW.workspace_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'model version requires an existing parent in this graph'
+                USING ERRCODE = '23503';
+        END IF;
+        IF NEW.version_number - 1 <> parent_depth OR
+           (convert_from(NEW.canonical_snapshot, 'UTF8')::json ->> 'parent_snapshot_id')
+                IS DISTINCT FROM parent_digest THEN
+            RAISE EXCEPTION 'model depth or snapshot parent does not match predecessor'
+                USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    IF NEW.restored_from_version_id IS NOT NULL AND NOT EXISTS (
+        SELECT FROM model_graph_versions
+        WHERE id = NEW.restored_from_version_id AND graph_id = NEW.graph_id
+          AND org_id = NEW.org_id AND workspace_id = NEW.workspace_id
+    ) THEN
+        RAISE EXCEPTION 'restore requires an existing version in this graph'
+            USING ERRCODE = '23503';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER model_versions_predecessor_guard
+    BEFORE INSERT ON model_graph_versions
+    FOR EACH ROW EXECUTE FUNCTION fel_guard_model_predecessor();
+
 CREATE FUNCTION fel_guard_scenario_result() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
@@ -419,6 +467,16 @@ DECLARE
 BEGIN
     IF NEW.label = 'base' THEN
         RETURN NEW;
+    END IF;
+    IF NEW.parent_scenario_id IS NOT NULL AND NOT EXISTS (
+        SELECT FROM scenarios
+        WHERE id = NEW.parent_scenario_id
+          AND org_id = NEW.org_id AND workspace_id = NEW.workspace_id
+          AND graph_id = NEW.graph_id AND base_version_id = NEW.base_version_id
+          AND scenario_key = NEW.scenario_key AND label = NEW.label
+    ) THEN
+        RAISE EXCEPTION 'scenario revision requires an existing predecessor in its chain'
+            USING ERRCODE = '23503';
     END IF;
     SELECT parent_version_id INTO resulting_parent_version_id
     FROM model_graph_versions
@@ -436,6 +494,32 @@ $$;
 CREATE TRIGGER scenarios_result_guard
     BEFORE INSERT ON scenarios
     FOR EACH ROW EXECUTE FUNCTION fel_guard_scenario_result();
+
+-- Check identity after uniqueness checks so a reused result is rejected
+-- without decoding its bytes. The application still validates the full graph.
+CREATE FUNCTION fel_check_scenario_engine_id() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    engine_id text;
+BEGIN
+    SELECT convert_from(canonical_snapshot, 'UTF8')::json ->> 'scenario_id'
+    INTO engine_id FROM model_graph_versions
+    WHERE id = NEW.resulting_version_id AND graph_id = NEW.graph_id
+      AND org_id = NEW.org_id AND workspace_id = NEW.workspace_id;
+    IF engine_id IS DISTINCT FROM NEW.engine_scenario_id THEN
+        RAISE EXCEPTION 'result snapshot does not match the scenario engine id'
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE TRIGGER scenarios_engine_id_guard
+    AFTER INSERT ON scenarios
+    FOR EACH ROW WHEN (NEW.label <> 'base')
+    EXECUTE FUNCTION fel_check_scenario_engine_id();
 
 CREATE FUNCTION fel_guard_scenario_override() RETURNS trigger
 LANGUAGE plpgsql

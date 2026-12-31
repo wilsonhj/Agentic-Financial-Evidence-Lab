@@ -59,8 +59,17 @@ branches may share depth.
 `scenarios(id, workspace_id, org_id)` with `ON DELETE RESTRICT`. Before adding
 it, the migration preflights every non-null value and raises with identifying
 detail if any reference is invalid. It never deletes, nulls, or reassigns
-existing data. The migration also replaces the reserved-column comment from
+existing data. Workspace PATCH maps only this foreign-key violation to the
+same 404 NOT_FOUND for absent, cross-workspace and cross-tenant scenarios.
+The update rolls back without changing the ETag. A stale ETag still yields 412.
+The migration also replaces the reserved-column comment from
 migration 0009 while leaving migration 0009 immutable.
+
+The decoder restricts version depth to 1 through 2,147,483,647. Only
+depth-one snapshots may omit a parent. Every subsequent version requires
+an existing parent in the graph, matching its digest and incrementing its
+depth by one. Restore targets must already exist in that graph. Parent-first
+insertion and immutability rule out self-links and forward cycles.
 
 ### 2. Canonical snapshot is the authority; projections are derived evidence
 
@@ -157,6 +166,11 @@ organization, pinned base version, stable scenario key, and label. The first
 storage contract admits override targets only where the target node kind is
 `analyst_assumption` or `operational_driver`, even though the engine can also
 layer over prior scenario-override nodes.
+
+Only an existing revision can be a predecessor. A non-base revision
+exclusively owns its resulting graph version. PostgreSQL checks the engine
+scenario ID against that result's canonical snapshot. Distinct children may
+share a base and depth. The application still verifies the full derivation.
 
 The server generates a fresh engine scenario id for every bull/bear revision.
 Callers supply only target node, Decimal value, and provenance metadata for an
