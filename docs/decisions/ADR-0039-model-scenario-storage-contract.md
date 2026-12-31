@@ -97,6 +97,14 @@ mismatch yields 422 even when the supplied bytes encode another valid graph.
 Projection verification compares JSON types at every depth, including both
 copies of each fiscal quarter.
 
+An explicit reporting quantum specifies a decimal scale. When fixed-point
+encoding would drop fractional zeros, the output node stores one unit at
+the requested scale before hashing. For example, `0.010` becomes `0.001`
+and still rounds to three places. Existing unambiguous encodings are unchanged.
+Positive exponents such as `1E+1` cannot preserve their scale in the current
+format and fail validation. Earlier bytes alone cannot recover a lost scale.
+Rebuild affected snapshots from their original definitions before import.
+
 The initial resource ceiling is 4 MiB canonical bytes, 10,000 nodes, and 128
 iteration groups. A measured 5,000-node benchmark snapshot is approximately
 1.52 MB, so the ceiling covers roughly twice that benchmark while bounding

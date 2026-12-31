@@ -6,7 +6,7 @@ import json
 from decimal import Decimal
 
 import pytest
-from _fixtures import Q1, RATIO, source
+from _fixtures import CUTOFF, Q1, RATIO, USD, source
 
 import fel_calculation_engine as calc
 from fel_calculation_engine.errors import SnapshotError
@@ -190,6 +190,43 @@ def test_fixed_decimal_round_trips_without_rounding(value: str) -> None:
     decoded = decode_snapshot(canonical, expected_snapshot_id=snapshot.snapshot_id)
     assert decoded.canonical_json() == canonical
     assert decoded.nodes == snapshot.nodes
+
+
+def _report(quantum: str) -> calc.GraphSnapshot:
+    output = calc.ReportedFinancialOutputNode(
+        node_id="reported",
+        label="result",
+        unit=USD,
+        period=Q1,
+        source="x",
+        metric_id="revenue",
+        quantum=Decimal(quantum),
+    )
+    return calc.GraphSnapshot.build("rounding", [source("x", "1.2345"), output])
+
+
+@pytest.mark.parametrize(
+    ("quantum", "rounded"),
+    [("0.010", "1.234"), ("1.00", "1.23"), ("0.01", "1.23"), ("10", "1")],
+)
+def test_output_rounding_survives_snapshot_replay(quantum: str, rounded: str) -> None:
+    snapshot = _report(quantum)
+    decoded = decode_snapshot(snapshot.canonical_json(), expected_snapshot_id=snapshot.snapshot_id)
+    original = calc.evaluate(snapshot, cutoff=CUTOFF)
+    replay = calc.evaluate(decoded, cutoff=CUTOFF)
+    assert str(original.quantity("reported").value) == rounded
+    assert str(replay.quantity("reported").value) == rounded
+    assert replay.result("reported").result_id == original.result("reported").result_id
+    assert replay.evaluation_id == original.evaluation_id
+
+
+def test_different_reporting_scales_cannot_share_a_snapshot_id() -> None:
+    assert _report("0.010").snapshot_id != _report("0.01").snapshot_id
+
+
+def test_positive_quantum_exponent_cannot_round_trip_in_fixed_notation() -> None:
+    with pytest.raises(calc.NodeValidationError, match="quantum"):
+        _report("1E+1")
 
 
 def test_overprecision_integer_is_not_rounded_into_range() -> None:
