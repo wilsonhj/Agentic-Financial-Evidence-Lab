@@ -47,6 +47,12 @@ export const SCHEMA_IDS = {
   mcpVerifyClaimOutput: "https://contracts.fel.dev/schemas/mcp-verify-claim-output/v1",
   mcpGetCorpusStatusInput: "https://contracts.fel.dev/schemas/mcp-get-corpus-status-input/v1",
   mcpGetCorpusStatusOutput: "https://contracts.fel.dev/schemas/mcp-get-corpus-status-output/v1",
+  modelSourceBinding: "https://contracts.fel.dev/schemas/model-source-binding/v1",
+  modelInputManifest: "https://contracts.fel.dev/schemas/model-input-manifest/v1",
+  modelNodeProjection: "https://contracts.fel.dev/schemas/model-node-projection/v1",
+  modelEdgeProjection: "https://contracts.fel.dev/schemas/model-edge-projection/v1",
+  modelScenarioOverride: "https://contracts.fel.dev/schemas/model-scenario-override/v1",
+  modelScenarioOverrideInput: "https://contracts.fel.dev/schemas/model-scenario-override-input/v1",
 } as const;
 
 /** MCP evidence tools (ADR-0034, design contract §7): tool name -> input/output schema $id.
@@ -87,7 +93,7 @@ export const MCP_PERIOD_KEY_PATTERN =
 /** Scales verify_claim accepts and get_financial_facts serves (NUMERIC_SCALE_EXPONENTS). */
 export const MCP_NUMERIC_SCALES = [0, 3, 6, 9] as const;
 
-export const CONTRACT_VERSION = "0.11.0" as const;
+export const CONTRACT_VERSION = "0.12.0" as const;
 
 /** Relative file references resolved against canonical $id values (ADR-0024).
  * Register these aliases alongside SCHEMA_IDS for offline JSON Schema validation.
@@ -97,4 +103,6 @@ export const SCHEMA_REFERENCE_ALIASES = {
     SCHEMA_IDS.extractionPayload,
   "https://contracts.fel.dev/schemas/extraction-event-page/extraction-event.schema.json":
     SCHEMA_IDS.extractionEvent,
+  "https://contracts.fel.dev/schemas/model-input-manifest/model-source-binding.schema.json":
+    SCHEMA_IDS.modelSourceBinding,
 } as const;

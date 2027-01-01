@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Financial Evidence Lab API
-  version: 0.11.0
+  version: 0.12.0
   description: >-
     Frozen v1 contract surface (ADR-0001). This file seeds the M0 freeze:
     conventions (error envelope, idempotency, optimistic concurrency,
@@ -18,13 +18,15 @@ info:
     exhausted. Both are additive response codes on existing operations; no
     path, parameter, field, or enum changes. List bounding and its query
     parameter are deliberately not declared here — lists stay unbounded
-    until pagination lands with a client that can page. Modeling and
-    forecasting paths arrive in later minors. v0.10.0 adds optional
+    until pagination lands with a client that can page. v0.10.0 adds optional
     accepted_at, public_at, public_at_basis and timestamp_precision to
     DocumentMeta (ADR-0034). v0.11.0 adds the owner-only immutable
     extraction-policy revision/read surface for ADR-0038 (accepted in
     https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/546);
     it carries no approval capability.
+    v0.12.0 freezes the planned model graph, immutable version, lineage,
+    restore and sparse scenario contracts (ADR-0023 and ADR-0039).
+    Workspace PATCH rejects unavailable scenarios with 404.
 servers:
   - url: /
 # `x-fel-status: planned` on a path item means the contract is frozen but the
@@ -136,6 +138,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Workspace"
+        "404":
+          description: Workspace or requested scenario unavailable in this workspace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "412":
           description: ETag precondition failed.
           content:
@@ -1814,6 +1822,453 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /v1/workspaces/{workspaceId}/models:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceId"
+    post:
+      operationId: createModelGraph
+      summary: Create a model graph and atomically publish its initial version
+      description: >-
+        Frozen contract for the #64 storage slice. The server validates the
+        canonical snapshot byte-for-byte with the closed calculation-engine
+        decoder, derives node/edge projections, validates every immutable
+        source binding against the exact approved version, its sole verified
+        supporting span, the pinned corpus version, and the publication cutoff,
+        and publishes the graph head in one transaction. This path is
+        contract-frozen but not implemented while x-fel-status is planned.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelGraphCreate"
+      responses:
+        "201":
+          description: Model graph created and initial version published.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelGraph"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          description: MODEL_TOO_LARGE. Canonical snapshot, source-binding count, or request body exceeds the fixed ceiling.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      operationId: listModelGraphs
+      summary: List model graphs in a workspace
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - $ref: "#/components/parameters/PageCursor"
+        - $ref: "#/components/parameters/PageOrder"
+      responses:
+        "200":
+          description: Bounded page of model graphs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelGraphPage"
+        "404":
+          description: Hidden or absent workspace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/models/{modelId}:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    get:
+      operationId: getModelGraph
+      summary: Fetch a model graph
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The model graph.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelGraph"
+        "404":
+          description: Hidden or absent model graph.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/models/{modelId}/versions:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    post:
+      operationId: appendModelGraphVersion
+      summary: Append and atomically publish a model graph version
+      description: >-
+        Appends a verified child of the current graph head and moves the head
+        in the same transaction. Source bindings must resolve to exact approved
+        versions whose sole verified supporting span is inside the pinned
+        corpus and publication cutoff. If-Match carries the graph head ETag; a
+        concurrent publication fails 412 and no partial version or projection
+        rows are committed.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelGraphVersionCreate"
+      responses:
+        "201":
+          description: Version appended and published.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelGraphVersionDetail"
+        "404":
+          description: Hidden or absent model graph.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "412":
+          description: PRECONDITION_FAILED. The graph head changed concurrently.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: MODEL_TOO_LARGE. Canonical snapshot, source-binding count, or request body exceeds the fixed ceiling.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      operationId: listModelGraphVersions
+      summary: List versions of a model graph
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - $ref: "#/components/parameters/PageCursor"
+        - $ref: "#/components/parameters/PageOrder"
+      responses:
+        "200":
+          description: Bounded page of immutable version summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelGraphVersionPage"
+        "404":
+          description: Hidden or absent model graph.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/model-versions/{modelVersionId}:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ModelVersionId"
+    get:
+      operationId: getModelGraphVersion
+      summary: Fetch an exact immutable model graph version
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The exact version, canonical snapshot and projections.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelGraphVersionDetail"
+        "404":
+          description: Hidden or absent model graph version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/model-versions/{modelVersionId}/lineage:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ModelVersionId"
+    get:
+      operationId: getModelVersionLineage
+      summary: Fetch root-first immutable lineage for a model version
+      description: >-
+        Returns one bounded root-first page of the ancestor chain for the
+        selected version; the final page ends at the selected version.
+        Branches are not collapsed by version_number because equal depth
+        values may occur on independent branches.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - $ref: "#/components/parameters/PageCursor"
+      responses:
+        "200":
+          description: Bounded root-first lineage page.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelVersionLineage"
+        "404":
+          description: Hidden or absent model graph version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/model-versions/{modelVersionId}/restore:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ModelVersionId"
+    post:
+      operationId: restoreModelGraphVersion
+      summary: Restore a historical version as a new child of the current head
+      description: >-
+        Never rewinds or mutates history. The server copies the selected
+        historical snapshot content into a new child of the current graph head,
+        records restored_from_version_id, verifies the canonical hash and
+        projections, publishes the new head, and writes audit/receipt evidence
+        atomically. If-Match carries the current graph head ETag.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "201":
+          description: Historical content restored as a new immutable child version.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelGraphVersionDetail"
+        "404":
+          description: Hidden or absent model graph version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "412":
+          description: PRECONDITION_FAILED. The graph head changed concurrently.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/model-versions/{modelVersionId}/scenarios:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ModelVersionId"
+    post:
+      operationId: createModelScenario
+      summary: Create an immutable base, bull, or bear scenario revision
+      description: >-
+        Uses the path version as the pinned base. A base revision references
+        the unchanged base snapshot and must have no overrides. A bull/bear
+        revision supplies a complete sparse replacement override set. The
+        server generates a fresh engine scenario ID, derives every exact engine
+        assumption lineage ID, verifies and stores the resulting immutable
+        child snapshot in the same transaction. Scenario creation never
+        activates the revision in the workspace.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelScenarioCreate"
+      responses:
+        "201":
+          description: Immutable scenario revision created.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelScenario"
+        "404":
+          description: Hidden or absent base model graph version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          description: MODEL_TOO_LARGE. Override count, derived snapshot, or request body exceeds the fixed ceiling.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: VALIDATION_ERROR. Ineligible target, empty non-base overrides, invalid Decimal, generated override id overflow, or inconsistent derived snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/models/{modelId}/scenarios:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    get:
+      operationId: listModelScenarios
+      summary: List immutable scenario revisions for a model graph
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: scenario_key
+          in: query
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+        - name: label
+          in: query
+          schema:
+            type: string
+            enum: [base, bull, bear]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - $ref: "#/components/parameters/PageCursor"
+        - $ref: "#/components/parameters/PageOrder"
+      responses:
+        "200":
+          description: Bounded page of scenario revision summaries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelScenarioPage"
+        "404":
+          description: Hidden or absent model graph.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/scenarios/{scenarioId}:
+    x-fel-status: planned
+    parameters:
+      - $ref: "#/components/parameters/ScenarioId"
+    get:
+      operationId: getModelScenario
+      summary: Fetch an exact immutable scenario revision
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The exact scenario revision and complete sparse override set.
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelScenario"
+        "404":
+          description: Hidden or absent scenario revision.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1872,6 +2327,27 @@ components:
         format: uuid
     ExtractionId:
       name: extractionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ModelId:
+      name: modelId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ModelVersionId:
+      name: modelVersionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ScenarioId:
+      name: scenarioId
       in: path
       required: true
       schema:
@@ -3631,3 +4107,222 @@ components:
           type: integer
           minimum: 1
           maximum: 200
+
+    ModelSourceBinding:
+      $ref: ../schemas/model-source-binding.schema.json
+    ModelInputManifest:
+      $ref: ../schemas/model-input-manifest.schema.json
+    ModelNodeProjection:
+      $ref: ../schemas/model-node-projection.schema.json
+    ModelEdgeProjection:
+      $ref: ../schemas/model-edge-projection.schema.json
+    ModelScenarioOverride:
+      $ref: ../schemas/model-scenario-override.schema.json
+    ModelScenarioOverrideInput:
+      $ref: ../schemas/model-scenario-override-input.schema.json
+    ModelGraphCreate:
+      type: object
+      additionalProperties: false
+      required: [name, entity_id, initial_version]
+      properties:
+        name: { type: string, minLength: 1 }
+        entity_id: { type: string, format: uuid }
+        initial_version:
+          $ref: "#/components/schemas/ModelGraphVersionCreate"
+    ModelGraphVersionCreate:
+      type: object
+      additionalProperties: false
+      required: [canonical_snapshot, snapshot_id, cutoff, corpus_version_id, source_bindings]
+      properties:
+        canonical_snapshot:
+          type: string
+          minLength: 2
+          maxLength: 4194304
+          description: Exact ASCII typed canonical JSON accepted by the closed engine decoder; not base64 or a parallel serialization.
+        snapshot_id:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: Caller-supplied digest of the exact canonical snapshot bytes. On create and append, pass this as expected_snapshot_id to decode_snapshot before writing any rows.
+        cutoff: { type: string, format: date-time }
+        corpus_version_id: { type: string, format: uuid }
+        source_bindings:
+          type: array
+          maxItems: 10000
+          uniqueItems: true
+          description: Exact immutable approved-version bindings for every source-fact node; empty when the graph has no source facts. Each primary_source_span_id must be the sole verified supports evidence edge in that approved version and must satisfy the pinned corpus/cutoff.
+          items:
+            $ref: "#/components/schemas/ModelSourceBinding"
+    ModelGraph:
+      type: object
+      additionalProperties: false
+      required: [id, org_id, workspace_id, entity_id, name, engine_model_id, current_version_id, version, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        org_id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        entity_id: { type: string, format: uuid }
+        name: { type: string, minLength: 1 }
+        engine_model_id: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$" }
+        current_version_id: { type: ["string", "null"], format: uuid }
+        version: { type: integer, minimum: 1 }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+    ModelGraphVersionSummary:
+      type: object
+      required: [id, org_id, workspace_id, graph_id, engine_model_id, parent_version_id, restored_from_version_id, version_number, snapshot_id, snapshot_schema, calculation_version, cutoff, corpus_version_id, input_hash, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        org_id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        graph_id: { type: string, format: uuid }
+        engine_model_id: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$" }
+        parent_version_id: { type: ["string", "null"], format: uuid }
+        restored_from_version_id: { type: ["string", "null"], format: uuid }
+        version_number:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          description: Depth in the parent chain, not a unique ordering key across branches.
+        snapshot_id: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
+        snapshot_schema: { type: string, enum: [fel-calc-snapshot/v1, fel-calc-snapshot/v2] }
+        calculation_version: { type: string, const: fel-calculation-engine/v1 }
+        cutoff: { type: string, format: date-time }
+        corpus_version_id: { type: string, format: uuid }
+        input_hash: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+    ModelGraphVersionDetail:
+      allOf:
+        - $ref: "#/components/schemas/ModelGraphVersionSummary"
+        - type: object
+          required: [canonical_snapshot, input_manifest, nodes, edges]
+          properties:
+            canonical_snapshot: { type: string, minLength: 2, maxLength: 4194304 }
+            input_manifest:
+              $ref: "#/components/schemas/ModelInputManifest"
+            nodes:
+              type: array
+              maxItems: 10000
+              items:
+                $ref: "#/components/schemas/ModelNodeProjection"
+            edges:
+              type: array
+              items:
+                $ref: "#/components/schemas/ModelEdgeProjection"
+    ModelVersionLineage:
+      type: object
+      additionalProperties: false
+      required: [graph_id, items, next_cursor, previous_cursor, limit]
+      properties:
+        graph_id: { type: string, format: uuid }
+        items:
+          type: array
+          maxItems: 200
+          description: One root-first ancestor-chain page; the final page ends at the selected version.
+          items:
+            $ref: "#/components/schemas/ModelGraphVersionSummary"
+        next_cursor: { type: ["string", "null"], maxLength: 2048 }
+        previous_cursor: { type: ["string", "null"], maxLength: 2048 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
+    ModelScenarioCreate:
+      type: object
+      additionalProperties: false
+      required: [scenario_key, label, as_of, overrides]
+      properties:
+        scenario_key:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+          description: Stable identity of the logical scenario across immutable revisions. Unique among parentless roots for one graph and pinned base version.
+        label: { type: string, enum: [base, bull, bear] }
+        parent_scenario_id:
+          type: string
+          format: uuid
+          description: Optional prior revision in the same stable scenario_key and label lineage over the same pinned base; lineage/audit only, never merge semantics. Must be absent for base.
+        as_of: { type: string, format: date-time }
+        overrides:
+          type: array
+          maxItems: 256
+          uniqueItems: true
+          description: Complete sparse replacement set. Empty exactly for base; non-empty for bull/bear; target_node_id values must be unique.
+          items:
+            $ref: "#/components/schemas/ModelScenarioOverrideInput"
+      allOf:
+        - if:
+            properties:
+              label: { const: base }
+            required: [label]
+          then:
+            not:
+              required: [parent_scenario_id]
+            properties:
+              overrides: { maxItems: 0 }
+          else:
+            properties:
+              overrides: { minItems: 1 }
+    ModelScenarioSummary:
+      type: object
+      required: [id, org_id, workspace_id, graph_id, base_version_id, resulting_version_id, scenario_key, label, parent_scenario_id, engine_scenario_id, as_of, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        org_id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        graph_id: { type: string, format: uuid }
+        base_version_id: { type: string, format: uuid }
+        resulting_version_id: { type: string, format: uuid }
+        scenario_key: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$" }
+        label: { type: string, enum: [base, bull, bear] }
+        parent_scenario_id: { type: ["string", "null"], format: uuid }
+        engine_scenario_id: { type: ["string", "null"], pattern: "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$" }
+        as_of: { type: string, format: date-time }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+    ModelScenario:
+      allOf:
+        - $ref: "#/components/schemas/ModelScenarioSummary"
+        - type: object
+          required: [overrides]
+          properties:
+            overrides:
+              type: array
+              maxItems: 256
+              items:
+                $ref: "#/components/schemas/ModelScenarioOverride"
+    ModelGraphPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, previous_cursor, limit]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/ModelGraph"
+        next_cursor: { type: ["string", "null"], maxLength: 2048 }
+        previous_cursor: { type: ["string", "null"], maxLength: 2048 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
+    ModelGraphVersionPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, previous_cursor, limit]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/ModelGraphVersionSummary"
+        next_cursor: { type: ["string", "null"], maxLength: 2048 }
+        previous_cursor: { type: ["string", "null"], maxLength: 2048 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
+    ModelScenarioPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, previous_cursor, limit]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/ModelScenarioSummary"
+        next_cursor: { type: ["string", "null"], maxLength: 2048 }
+        previous_cursor: { type: ["string", "null"], maxLength: 2048 }
+        limit: { type: integer, minimum: 1, maximum: 200 }

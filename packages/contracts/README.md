@@ -188,12 +188,42 @@ Schema validators resolve those references against each canonical `$id`, rather
 than the physical file path. Register every schema by its `$id`, then register
 `SCHEMA_REFERENCE_ALIASES` exported from `src/index.ts`. Each alias is a schema
 `{ "$id": alias, "$ref": target }`; no network retrieval is needed. Other runtime
-registries must register the same two mappings:
+registries must register the same mappings:
 
 | Alias URI                                                                                    | Canonical target URI                                      |
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | `https://contracts.fel.dev/schemas/extraction-review-command/extraction-payload.schema.json` | `https://contracts.fel.dev/schemas/extraction-payload/v1` |
 | `https://contracts.fel.dev/schemas/extraction-event-page/extraction-event.schema.json`       | `https://contracts.fel.dev/schemas/extraction-event/v1`   |
+| `https://contracts.fel.dev/schemas/model-input-manifest/model-source-binding.schema.json`    | `https://contracts.fel.dev/schemas/model-source-binding/v1` |
 
 The shared contract tests use that exported mapping. The IDs identify schemas;
 they do not require an HTTP server. This follows [Ajv's reference resolution](https://ajv.js.org/guide/combining-schemas.html).
+
+## Model graph and scenario storage 0.12.0 (ADR-0023, ADR-0039)
+
+Issue #64's pre-dispatch contract slice freezes the storage/HTTP prerequisite
+for model graphs, immutable graph versions, lineage/restore and sparse
+base/bull/bear scenario revisions. Every new path is marked
+`x-fel-status: planned`; this package certifies the wire contract only, not
+calculation, extraction import, forecasting or M4-FACT-SCENARIOS dispatch.
+Existing workspace PATCH validates the active scenario and returns 404 for
+an unavailable revision without changing the workspace or its ETag.
+
+Canonical snapshots travel as exact canonical JSON strings bounded at
+4,194,304 characters. They are never base64 or a parallel encoding. The closed
+engine decoder and content hash, not the projection envelope, are the exact
+node-payload authority. Version creation requires explicit immutable approved
+extraction record/version/source-span bindings. Each primary span must be the
+sole verified `supports` edge in the exact approved version and satisfy the
+pinned corpus/cutoff. `model-input-manifest/v1` is the server-generated
+canonical input-pin manifest; `input_hash` is its content hash.
+
+New standalone schemas start at `x-fel-version` 1.0.0:
+`model-source-binding/v1`, `model-input-manifest/v1`,
+`model-node-projection/v1`, `model-edge-projection/v1`,
+`model-scenario-override-input/v1`, and `model-scenario-override/v1`. Scenario
+creation accepts the input shape only: target, Decimal value, and provenance;
+the server derives fresh engine scenario and assumption lineage ids. The stored
+override shape returns those derived ids. `model-input-manifest/v1` uses a
+local file reference to `model-source-binding`, so the offline reference-alias
+table below is part of the consumer contract.
