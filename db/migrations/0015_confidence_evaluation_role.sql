@@ -1,4 +1,4 @@
--- Confidence evaluator role (issue #62, ADR-0038 Proposed in
+-- Confidence evaluator role (issue #62, ADR-0038 accepted in
 -- https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/546).
 --
 -- Migration 0014 belongs to #64. This change needs only the calibrator

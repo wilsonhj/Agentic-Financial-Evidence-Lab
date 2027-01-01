@@ -22,7 +22,7 @@ info:
     forecasting paths arrive in later minors. v0.10.0 adds optional
     accepted_at, public_at, public_at_basis and timestamp_precision to
     DocumentMeta (ADR-0034). v0.11.0 adds the owner-only immutable
-    extraction-policy revision/read surface for ADR-0038 (Proposed in
+    extraction-policy revision/read surface for ADR-0038 (accepted in
     https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/546);
     it carries no approval capability.
 servers:

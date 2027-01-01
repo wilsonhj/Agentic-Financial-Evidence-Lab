@@ -34,7 +34,7 @@ OpenAPI paths equal the FastAPI route table in both directions,
 `workers/tests/extraction/test_vendored_contract_schema.py` keeps the worker's
 vendored extraction-payload schema byte-identical to `schemas/`.
 
-## Extraction policies 0.11.0 (ADR-0038, Proposed)
+## Extraction policies 0.11.0 (ADR-0038)
 
 Issue #62 adds `POST /v1/extraction-policies` and
 `GET /v1/extraction-policies/current`, plus `extraction-policy-create/v1` and
