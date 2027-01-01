@@ -43,3 +43,4 @@ The Status column below is abbreviated. Many ADRs qualify their status with a lo
 | [ADR-0035](ADR-0035-vercel-hosting.md) | Host the web app and API on Vercel, with Neon Postgres 18 | Accepted | 2026-11-15 | Supersedes in part [ADR-0002](ADR-0002-mvp-stack.md) (hosting line) |
 | [ADR-0036](ADR-0036-api-process-model.md) | Run the API with one worker process per vCPU | Proposed | 2026-11-20 | — |
 | [ADR-0037](ADR-0037-confidence-evaluation-fast-path.md) | Decouple confidence calibration from the review load gate and the full live cutover, with a budget-capped evaluation credential | Accepted | 2026-12-28 | — |
+| [ADR-0038](ADR-0038-confidence-runtime-contract.md) | Confidence score producer and runtime calibration contract | Accepted | 2026-12-28 | Companion to ADR-0028 |
