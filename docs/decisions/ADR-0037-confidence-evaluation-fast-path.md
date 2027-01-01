@@ -1,8 +1,10 @@
 # ADR-0037: Decouple confidence calibration from the review load gate and the full live cutover, with a budget-capped evaluation credential
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-28
+
+Accepted by the integration lead on 2027-01-01 UTC for [PR #542](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/542).
 
 Issues: #61 (M3-REVIEW), #62 (M3-CONFIDENCE-GATE), #177 (RELEASE-LIVE-CUTOVER), #64 (M4-FACT-SCENARIOS)
 
