@@ -148,14 +148,33 @@ describe("contract schemas", () => {
     const states: string[] = job.properties.status.enum;
     expect(states).toEqual(["queued", "claimed", "running", "succeeded", "failed", "cancelled"]);
   });
+
+  it("extraction policy thresholds are exact bounded decimal strings", () => {
+    const validateCreate = ajv.getSchema(SCHEMA_IDS.extractionPolicyCreate)!;
+    const validatePolicy = ajv.getSchema(SCHEMA_IDS.extractionPolicy)!;
+    const create = load("fixtures/extraction-policy-create.json");
+    const policy = load("fixtures/extraction-policy.json");
+    expect(validateCreate(create), JSON.stringify(validateCreate.errors)).toBe(true);
+    expect(validatePolicy(policy), JSON.stringify(validatePolicy.errors)).toBe(true);
+    for (const value of ["0", "0.000", "0.849", "0.850", "0.999", "1", "1.000"]) {
+      expect(validateCreate({ record_threshold: value, field_threshold: value }), value).toBe(true);
+    }
+    for (const value of ["0.0000", "1.001", "-0.001", "1e-3", 0.5, true, null]) {
+      expect(validateCreate({ record_threshold: value }), String(value)).toBe(false);
+    }
+    expect(validateCreate({})).toBe(true);
+    expect(validateCreate({ ...create, auto_approve: true })).toBe(false);
+    expect(validateCreate({ ...create, max_cost_usd: "2.000000" })).toBe(false);
+    expect(validatePolicy({ ...policy, approval_threshold: "1.000" })).toBe(false);
+  });
 });
 
 describe("contract version identity (VERSIONING.md)", () => {
-  it("openapi, package, and CONTRACT_VERSION agree on the 0.10.0 minor bump", () => {
+  it("openapi, package, and CONTRACT_VERSION agree on the 0.11.0 minor bump", () => {
     const yaml = readFileSync(join(here, "openapi/openapi.yaml"), "utf8");
     const infoVersion = /^ {2}version: (\d+\.\d+\.\d+)$/m.exec(yaml)?.[1];
     expect(infoVersion).toBe(CONTRACT_VERSION);
-    expect(CONTRACT_VERSION).toBe("0.10.0");
+    expect(CONTRACT_VERSION).toBe("0.11.0");
     expect(load("package.json").version).toBe(CONTRACT_VERSION);
   });
 
@@ -260,6 +279,10 @@ describe("generated client drift (check:generated in-suite)", () => {
     expect(api).toContain('"/v1/extractions/{extractionId}"');
     expect(api).toContain('"/v1/extractions/review"');
     expect(api).toContain('"/v1/approved-extractions/{recordId}"');
+    expect(api).toContain('"/v1/extraction-policies"');
+    expect(api).toContain('"/v1/extraction-policies/current"');
+    expect(api).toContain("ExtractionPolicyCreate:");
+    expect(api).toContain("ExtractionPolicy:");
     expect(api).toContain("ExtractionRun:");
     expect(api).toContain("ExtractionEvent:");
     expect(api).toContain("ExtractionProposal:");

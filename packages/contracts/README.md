@@ -34,6 +34,21 @@ OpenAPI paths equal the FastAPI route table in both directions,
 `workers/tests/extraction/test_vendored_contract_schema.py` keeps the worker's
 vendored extraction-payload schema byte-identical to `schemas/`.
 
+## Extraction policies 0.11.0 (ADR-0038)
+
+Issue #62 adds `POST /v1/extraction-policies` and
+`GET /v1/extraction-policies/current`, plus `extraction-policy-create/v1` and
+`extraction-policy/v1` schemas and fixtures. Creation is owner-only,
+idempotency-keyed, audited, and immutable-versioned. Thresholds are exact
+fixed-decimal strings in `[0,1]` with at most three decimal places. Omitted
+thresholds and all budget ceilings copy forward. The API stores owner values
+unchanged. Scoring compares three-place half-even values against the greater
+of the stored setting and 0.850 for records or 0.800 for fields. A lower
+setting never relaxes those floors. Failed validation and conflicts always
+require high priority. Every proposal requires human review.
+See the scoring contract in
+[PR #546](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/546).
+
 ## MCP evidence surface 0.10.0 (ADR-0034)
 
 Issue #392 adds 20 schemas for the read-only MCP server. Each starts at
