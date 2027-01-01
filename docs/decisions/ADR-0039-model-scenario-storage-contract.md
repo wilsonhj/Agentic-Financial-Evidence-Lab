@@ -1,8 +1,10 @@
 # ADR-0039: Model graph and scenario storage contract
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-28
+
+Accepted by the integration lead on 2027-01-01 UTC for [PR #545](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/545).
 
 ## Context
 

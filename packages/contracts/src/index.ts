@@ -25,6 +25,8 @@ export const SCHEMA_IDS = {
   evidenceFeedback: "https://contracts.fel.dev/schemas/evidence-feedback/v1",
   extractionEvent: "https://contracts.fel.dev/schemas/extraction-event/v1",
   extractionPayload: "https://contracts.fel.dev/schemas/extraction-payload/v1",
+  extractionPolicyCreate: "https://contracts.fel.dev/schemas/extraction-policy-create/v1",
+  extractionPolicy: "https://contracts.fel.dev/schemas/extraction-policy/v1",
   mcpEvidenceContext: "https://contracts.fel.dev/schemas/mcp-evidence-context/v1",
   mcpCitation: "https://contracts.fel.dev/schemas/mcp-citation/v1",
   mcpVerificationReport: "https://contracts.fel.dev/schemas/mcp-verification-report/v1",

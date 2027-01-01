@@ -385,6 +385,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/extraction-policies": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create an immutable extraction policy revision
+     * @description Owner-only. Inserts the next immutable extraction_policies version; rows are never updated or deleted. Omitted thresholds copy forward from the current version, or use the schema defaults when version 1 is bootstrapped. Budget ceilings always copy forward (or use schema defaults for version 1) and are not administrable through this API. Effective review priority uses the greater of the stored threshold and 0.850 for records or 0.800 for fields, after half-even rounding of scores to three places. No confidence value, threshold, or policy change can approve or auto-accept anything. Creation is idempotency-keyed and audited.
+     */
+    post: operations["createExtractionPolicy"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/extraction-policies/current": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read the current extraction policy version
+     * @description Owner-only read of the highest immutable policy version for the caller's organization. The current pointer changes only when POST /v1/extraction-policies inserts a new version; the returned row itself is immutable. This read grants no approval capability.
+     */
+    get: operations["getCurrentExtractionPolicy"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/workspaces/{workspaceId}/extraction-runs": {
     parameters: {
       query?: never;
@@ -1407,6 +1447,8 @@ export interface components {
       max_cost_usd?: string;
       max_wall_seconds?: number;
     };
+    ExtractionPolicyCreate: components["schemas"]["extraction-policy-create.schema"];
+    ExtractionPolicy: components["schemas"]["extraction-policy.schema"];
     ExtractionPermissions: {
       /** Format: uuid */
       workspace_id: string;
@@ -1796,6 +1838,46 @@ export interface components {
       document_version_id: string;
       /** Format: uuid */
       document_id: string;
+    };
+    /**
+     * ExtractionPolicyCreate
+     * @description Owner-only immutable extraction-policy revision input. Budget ceilings are never caller-settable here; they copy forward from the current version, or use schema defaults for version 1. An empty object is a valid bootstrap/no-op revision and is deduplicated by Idempotency-Key.
+     */
+    "extraction-policy-create.schema": {
+      /** @description Exact fixed-decimal review-ordering threshold in [0,1], at most three decimal places. Omit to copy the current value, or the schema default when bootstrapping version 1. Never an approval threshold. */
+      record_threshold?: string;
+      /** @description Exact fixed-decimal field-review threshold in [0,1], at most three decimal places. Omit to copy the current value, or the schema default when bootstrapping version 1. Never an approval threshold. */
+      field_threshold?: string;
+    };
+    /**
+     * ExtractionPolicy
+     * @description Immutable extraction policy version. Rows are never updated or deleted; creating a revision inserts the next version.
+     */
+    "extraction-policy.schema": {
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      org_id: string;
+      version: number;
+      /** @description Stored record-review ordering threshold. It never approves or auto-accepts a proposal. */
+      record_threshold: string;
+      /** @description Stored field-review ordering threshold. It never approves or auto-accepts a field. */
+      field_threshold: string;
+      max_calls: number;
+      max_input_tokens: number;
+      max_output_tokens: number;
+      /** @description Fixed decimal USD hard budget ceiling copied forward from the prior immutable policy version; never administered through this API. */
+      max_cost_usd: string;
+      max_wall_seconds: number;
+      /**
+       * Format: uuid
+       * @description Prior immutable version in the same organization chain; null exactly for version 1.
+       */
+      supersedes_id: string | null;
+      /** Format: uuid */
+      created_by: string;
+      /** Format: date-time */
+      created_at: string;
     };
     period: {
       /** @enum {unknown} */
@@ -3069,6 +3151,102 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ExtractionPermissions"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  createExtractionPolicy: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Client-chosen key; retries with the same key return the original result and never duplicate work. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["extraction-policy-create.schema"];
+      };
+    };
+    responses: {
+      /** @description Immutable extraction policy revision created. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["extraction-policy.schema"];
+        };
+      };
+      401: components["responses"]["Error"];
+      /** @description FORBIDDEN. Caller is authenticated but is not an organization owner. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description IDEMPOTENCY_KEY_REUSED. The key belongs to a different request body. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description VALIDATION_ERROR. Unknown field, non-string/imprecise/out-of-range threshold, or malformed decimal text. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getCurrentExtractionPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current extraction policy version. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["extraction-policy.schema"];
+        };
+      };
+      401: components["responses"]["Error"];
+      /** @description FORBIDDEN. Caller is authenticated but is not an organization owner. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description NOT_FOUND. No extraction policy version exists for the organization. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
         };
       };
       default: components["responses"]["Error"];
