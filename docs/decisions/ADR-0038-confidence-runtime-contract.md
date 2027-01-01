@@ -1,12 +1,14 @@
 # ADR-0038: Confidence score producer and runtime calibration contract
 
-Status: Proposed
+Status: Accepted
 
 Date: 2026-12-28
 
+Accepted by the integration lead on 2027-01-01 UTC for [PR #546](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/546).
+
 Issues: #62 (M3-CONFIDENCE-GATE)
 
-Related: [ADR-0007](ADR-0007-agentic-extraction-contract.md), [ADR-0015](ADR-0015-claims-output-contract.md), [ADR-0028](ADR-0028-offline-calibration-primitives.md), [ADR-0037 dependency and credential policy](https://github.com/wilsonhj/Agentic-Financial-Evidence-Lab/pull/542).
+Related: [ADR-0007](ADR-0007-agentic-extraction-contract.md), [ADR-0015](ADR-0015-claims-output-contract.md), [ADR-0028](ADR-0028-offline-calibration-primitives.md), [ADR-0037 dependency and credential policy](ADR-0037-confidence-evaluation-fast-path.md).
 
 ## Context
 

@@ -34,7 +34,6 @@ The Status column below is abbreviated. Many ADRs qualify their status with a lo
 | [ADR-0026](ADR-0026-public-workspaces-and-user-funded-inference.md) | Public private-workspace access and user-funded inference | Accepted (qualified) | 2026-09-16 | — |
 | [ADR-0027](ADR-0027-deployment-modes.md) | Explicit deployment modes and public shared-identity refusal | Accepted (qualified) | 2026-09-16 | — |
 | [ADR-0028](ADR-0028-offline-calibration-primitives.md) | Offline extraction calibration preparation | Accepted (qualified) | 2026-09-16 | — |
-| [ADR-0038](ADR-0038-confidence-runtime-contract.md) | Confidence score producer and runtime calibration contract | Proposed | 2026-12-28 | Companion to ADR-0028 |
 | [ADR-0029](ADR-0029-retrieval-receipts.md) | Retrieval receipts for non-SEC provider fetches | Proposed | 2026-10-24 | — |
 | [ADR-0030](ADR-0030-explicit-fred-missing-values.md) | Explicit FRED missing values | Proposed | 2026-10-24 | — |
 | [ADR-0031](ADR-0031-named-source-clocks.md) | Named source clocks | Proposed | 2026-10-24 | — |
@@ -43,3 +42,5 @@ The Status column below is abbreviated. Many ADRs qualify their status with a lo
 | [ADR-0034](ADR-0034-public-read-only-evidence-surface.md) | Public read-only evidence surface over MCP | Accepted (qualified) | 2026-11-10 | Amends in part [ADR-0004](ADR-0004-public-corpus-tenancy.md) and [ADR-0027](ADR-0027-deployment-modes.md) |
 | [ADR-0035](ADR-0035-vercel-hosting.md) | Host the web app and API on Vercel, with Neon Postgres 18 | Accepted | 2026-11-15 | Supersedes in part [ADR-0002](ADR-0002-mvp-stack.md) (hosting line) |
 | [ADR-0036](ADR-0036-api-process-model.md) | Run the API with one worker process per vCPU | Proposed | 2026-11-20 | — |
+| [ADR-0037](ADR-0037-confidence-evaluation-fast-path.md) | Decouple confidence calibration from the review load gate and the full live cutover, with a budget-capped evaluation credential | Accepted | 2026-12-28 | — |
+| [ADR-0038](ADR-0038-confidence-runtime-contract.md) | Confidence score producer and runtime calibration contract | Accepted | 2026-12-28 | Companion to ADR-0028 |
