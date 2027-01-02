@@ -185,7 +185,10 @@ def test_redaction_strips_prompt_dumps() -> None:
     assert cleaned["run_id"] == "ok"
 
 
-@pytest.mark.parametrize("version", ["extraction-workflow/v1", "extraction-workflow/v2"])
+@pytest.mark.parametrize(
+    "version",
+    ["extraction-workflow/v1", "extraction-workflow/v2", "extraction-workflow/v3"],
+)
 def test_legacy_workflow_is_rejected_before_any_checkpoint_recovery(version) -> None:
     class NoRecovery(MemoryCheckpointStore):
         def load_succeeded(self, **kwargs):
