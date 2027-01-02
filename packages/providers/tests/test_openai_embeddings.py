@@ -217,6 +217,9 @@ def test_rate_limit_error_type_distinguishes_quota_without_provider_text(
     with pytest.raises(OpenAIEmbeddingError) as caught:
         make_provider(handle, usage).embed(["input"])
     assert caught.value.code == code
+    # Both 429s must preserve paid index checkpoints for an explicit resume.
+    assert caught.value.is_transient
+    assert len(usage) == 1
     assert caught.value.retry_after_seconds == 17.0
     assert "hostile provider text" not in str(caught.value)
     assert "private-key-canary" not in str(caught.value)

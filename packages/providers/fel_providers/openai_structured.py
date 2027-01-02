@@ -300,7 +300,10 @@ class OpenAIStructuredProvider:
         code = "invalid_response"
         try:
             data = _json(wire)
-            usage = self._usage(data)
+            # A token-limit response can omit usage. Keep its cost unknown,
+            # but still classify the cutoff after checking response identity.
+            if data.get("usage") is not None:
+                usage = self._usage(data)
             incomplete = data.get("incomplete_details")
             truncated = (
                 data.get("status") == "incomplete"
@@ -311,7 +314,7 @@ class OpenAIStructuredProvider:
                 r"resp_[A-Za-z0-9_]{1,128}", data["id"]
             )
             if (
-                usage[1] > request.max_output_tokens
+                (usage is not None and usage[1] > request.max_output_tokens)
                 or data.get("model") != self.model
                 or data.get("error") is not None
                 or not valid_id
@@ -320,7 +323,7 @@ class OpenAIStructuredProvider:
             if truncated:
                 code = "output_truncated"
                 raise ValueError("output token limit")
-            if data.get("status") != "completed" or data.get("incomplete_details") is not None:
+            if usage is None or data.get("status") != "completed" or incomplete is not None:
                 raise ValueError("invalid response")
             contents = []
             for item in data["output"]:

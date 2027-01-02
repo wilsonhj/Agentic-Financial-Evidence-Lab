@@ -65,7 +65,7 @@ class OpenAIEmbeddingError(RuntimeError):
             "rate_limited",
             "server_error",
         } or (
-            self.code == "http_error"
+            self.code in {"http_error", "quota_exceeded"}
             and status is not None
             and (status in (408, 429) or 500 <= status < 600)
         )

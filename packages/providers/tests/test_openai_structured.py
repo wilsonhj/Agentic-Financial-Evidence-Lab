@@ -173,6 +173,20 @@ def test_incomplete_at_output_token_limit_is_distinct_and_metered():
     assert SECRET not in "".join(traceback.format_exception(caught.value))
 
 
+def test_output_token_limit_without_usage_is_truncated_with_unknown_cost():
+    data = response()
+    data.pop("usage")
+    data["status"] = "incomplete"
+    data["incomplete_details"] = {"reason": "max_output_tokens"}
+    data["output"][0]["status"] = "incomplete"
+    with pytest.raises(OpenAIStructuredError) as caught:
+        provider(lambda _: httpx.Response(200, json=data)).generate_structured(REQUEST)
+    assert caught.value.code == "output_truncated"
+    assert caught.value.input_tokens is None
+    assert caught.value.output_tokens is None
+    assert caught.value.estimated_cost_usd is None
+
+
 def test_network_error_does_not_chain_hostile_diagnostics():
     def handler(request):
         raise httpx.ReadError(SECRET, request=request)
