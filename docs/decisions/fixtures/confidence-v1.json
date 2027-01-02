@@ -1,0 +1,274 @@
+{
+  "manifest": {
+    "confidence_calibration": {
+      "schema_version": "confidence-calibration-pinset/v1",
+      "artifacts": {
+        "kpi": {
+          "output_family": "kpi",
+          "version": "example-v1",
+          "dataset_id": "00000000-0000-4000-8000-000000000099",
+          "dataset_hash": "sha256:b6e084b4593937ef8a525cbe5e75e4e1217fea392bdfbb5154422050edfa7529",
+          "algorithm": "isotonic-v1",
+          "sample_count": 200,
+          "metrics": {
+            "evidence_kind": "synthetic"
+          },
+          "breakpoints": {
+            "identity_scope": {
+              "schema_version": "isotonic-v1",
+              "status": "fitted",
+              "n": 200,
+              "positive": 170,
+              "negative": 30,
+              "blocks": [
+                {
+                  "lower_score": "0.5",
+                  "upper_score": "0.5",
+                  "count": 100,
+                  "positive": 80
+                },
+                {
+                  "lower_score": "1",
+                  "upper_score": "1",
+                  "count": 100,
+                  "positive": 90
+                }
+              ]
+            },
+            "content_value": {
+              "schema_version": "isotonic-v1",
+              "status": "fitted",
+              "n": 200,
+              "positive": 170,
+              "negative": 30,
+              "blocks": [
+                {
+                  "lower_score": "0.5",
+                  "upper_score": "0.5",
+                  "count": 100,
+                  "positive": 80
+                },
+                {
+                  "lower_score": "1",
+                  "upper_score": "1",
+                  "count": 100,
+                  "positive": 90
+                }
+              ]
+            },
+            "period": {
+              "schema_version": "isotonic-v1",
+              "status": "fitted",
+              "n": 200,
+              "positive": 170,
+              "negative": 30,
+              "blocks": [
+                {
+                  "lower_score": "0.5",
+                  "upper_score": "0.5",
+                  "count": 100,
+                  "positive": 80
+                },
+                {
+                  "lower_score": "1",
+                  "upper_score": "1",
+                  "count": 100,
+                  "positive": 90
+                }
+              ]
+            },
+            "evidence_support": {
+              "schema_version": "isotonic-v1",
+              "status": "fitted",
+              "n": 200,
+              "positive": 170,
+              "negative": 30,
+              "blocks": [
+                {
+                  "lower_score": "0.5",
+                  "upper_score": "0.5",
+                  "count": 100,
+                  "positive": 80
+                },
+                {
+                  "lower_score": "1",
+                  "upper_score": "1",
+                  "count": 100,
+                  "positive": 90
+                }
+              ]
+            }
+          },
+          "artifact_hash": "sha256:bd998409baeaaa3a0f18c7371fd20333e985a04467f7a97c4db7d63cb1ded728"
+        }
+      }
+    }
+  },
+  "priority_cases": [
+    {
+      "fields": [
+        "0.799",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0",
+      "field_threshold": "0",
+      "record": "0.799",
+      "expected": "high"
+    },
+    {
+      "fields": [
+        "0.800",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0",
+      "field_threshold": "0",
+      "record": "0.800",
+      "expected": "high"
+    },
+    {
+      "fields": [
+        "0.849",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0",
+      "field_threshold": "0",
+      "record": "0.849",
+      "expected": "high"
+    },
+    {
+      "fields": [
+        "0.850",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0",
+      "field_threshold": "0",
+      "record": "0.850",
+      "expected": "normal"
+    },
+    {
+      "fields": [
+        "0.8495",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0",
+      "field_threshold": "0",
+      "record": "0.850",
+      "expected": "normal"
+    },
+    {
+      "fields": [
+        "0.8505",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0",
+      "field_threshold": "0",
+      "record": "0.850",
+      "expected": "normal"
+    },
+    {
+      "fields": [
+        "0.900",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0.901",
+      "field_threshold": "0.800",
+      "record": "0.900",
+      "expected": "high"
+    },
+    {
+      "fields": [
+        "0.900",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0.850",
+      "field_threshold": "0.901",
+      "record": "0.900",
+      "expected": "high"
+    },
+    {
+      "fields": [
+        "0.900",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": false,
+      "failed": false,
+      "conflict": false,
+      "record_threshold": "0.850",
+      "field_threshold": "0.800",
+      "record": "0.000",
+      "expected": "high"
+    },
+    {
+      "fields": [
+        "0.900",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": true,
+      "conflict": false,
+      "record_threshold": "0.850",
+      "field_threshold": "0.800",
+      "record": "0.900",
+      "expected": "high"
+    },
+    {
+      "fields": [
+        "0.900",
+        "0.950",
+        "0.940",
+        "0.970"
+      ],
+      "citations_ok": true,
+      "failed": false,
+      "conflict": true,
+      "record_threshold": "0.850",
+      "field_threshold": "0.800",
+      "record": "0.900",
+      "expected": "high"
+    }
+  ]
+}
