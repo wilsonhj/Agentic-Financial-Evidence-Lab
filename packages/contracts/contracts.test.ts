@@ -117,6 +117,45 @@ describe("contract schemas", () => {
     }
   });
 
+  it("model projections enforce binding and edge operand shape", () => {
+    const validateNode = ajv.getSchema(SCHEMA_IDS.modelNodeProjection)!;
+    const node = load("fixtures/model-node-projection.json");
+    expect(validateNode(node), JSON.stringify(validateNode.errors)).toBe(true);
+    expect(validateNode({ ...node, approved_extraction_version_id: null })).toBe(false);
+    expect(
+      validateNode({
+        ...node,
+        kind: "formula",
+        provenance: "derived",
+      }),
+    ).toBe(false);
+    expect(
+      validateNode({
+        ...node,
+        kind: "formula",
+        provenance: "derived",
+        approved_extraction_record_id: null,
+        approved_extraction_version_id: null,
+        primary_source_span_id: null,
+      }),
+    ).toBe(true);
+
+    const validateEdge = ajv.getSchema(SCHEMA_IDS.modelEdgeProjection)!;
+    const edge = load("fixtures/model-edge-projection.json");
+    expect(validateEdge(edge), JSON.stringify(validateEdge.errors)).toBe(true);
+    expect(validateEdge({ ...edge, operand_order: null })).toBe(false);
+    expect(validateEdge({ ...edge, role: "seed" })).toBe(false);
+    expect(validateEdge({ ...edge, role: "seed", operand_order: null })).toBe(true);
+  });
+
+  it("scenario override input cannot supply server-derived engine lineage", () => {
+    const validate = ajv.getSchema(SCHEMA_IDS.modelScenarioOverrideInput)!;
+    const input = load("fixtures/model-scenario-override-input.json");
+    expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...input, assumption_id: "caller:invented" })).toBe(false);
+    expect(validate({ ...input, scenario_id: "caller-engine-id" })).toBe(false);
+  });
+
   it("claim status and citation entailment are the closed spec sets", () => {
     const claim = load("schemas/claim.schema.json");
     expect(claim.properties.status.enum).toEqual([
@@ -148,14 +187,33 @@ describe("contract schemas", () => {
     const states: string[] = job.properties.status.enum;
     expect(states).toEqual(["queued", "claimed", "running", "succeeded", "failed", "cancelled"]);
   });
+
+  it("extraction policy thresholds are exact bounded decimal strings", () => {
+    const validateCreate = ajv.getSchema(SCHEMA_IDS.extractionPolicyCreate)!;
+    const validatePolicy = ajv.getSchema(SCHEMA_IDS.extractionPolicy)!;
+    const create = load("fixtures/extraction-policy-create.json");
+    const policy = load("fixtures/extraction-policy.json");
+    expect(validateCreate(create), JSON.stringify(validateCreate.errors)).toBe(true);
+    expect(validatePolicy(policy), JSON.stringify(validatePolicy.errors)).toBe(true);
+    for (const value of ["0", "0.000", "0.849", "0.850", "0.999", "1", "1.000"]) {
+      expect(validateCreate({ record_threshold: value, field_threshold: value }), value).toBe(true);
+    }
+    for (const value of ["0.0000", "1.001", "-0.001", "1e-3", 0.5, true, null]) {
+      expect(validateCreate({ record_threshold: value }), String(value)).toBe(false);
+    }
+    expect(validateCreate({})).toBe(true);
+    expect(validateCreate({ ...create, auto_approve: true })).toBe(false);
+    expect(validateCreate({ ...create, max_cost_usd: "2.000000" })).toBe(false);
+    expect(validatePolicy({ ...policy, approval_threshold: "1.000" })).toBe(false);
+  });
 });
 
 describe("contract version identity (VERSIONING.md)", () => {
-  it("openapi, package, and CONTRACT_VERSION agree on the 0.10.0 minor bump", () => {
+  it("openapi, package, and CONTRACT_VERSION agree on the 0.12.0 minor bump", () => {
     const yaml = readFileSync(join(here, "openapi/openapi.yaml"), "utf8");
     const infoVersion = /^ {2}version: (\d+\.\d+\.\d+)$/m.exec(yaml)?.[1];
     expect(infoVersion).toBe(CONTRACT_VERSION);
-    expect(CONTRACT_VERSION).toBe("0.10.0");
+    expect(CONTRACT_VERSION).toBe("0.12.0");
     expect(load("package.json").version).toBe(CONTRACT_VERSION);
   });
 
@@ -260,6 +318,10 @@ describe("generated client drift (check:generated in-suite)", () => {
     expect(api).toContain('"/v1/extractions/{extractionId}"');
     expect(api).toContain('"/v1/extractions/review"');
     expect(api).toContain('"/v1/approved-extractions/{recordId}"');
+    expect(api).toContain('"/v1/extraction-policies"');
+    expect(api).toContain('"/v1/extraction-policies/current"');
+    expect(api).toContain("ExtractionPolicyCreate:");
+    expect(api).toContain("ExtractionPolicy:");
     expect(api).toContain("ExtractionRun:");
     expect(api).toContain("ExtractionEvent:");
     expect(api).toContain("ExtractionProposal:");

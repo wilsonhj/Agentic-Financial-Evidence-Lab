@@ -276,6 +276,12 @@ once to the currency's ISO 4217 minor unit (USD 2, JPY 0, KWD 3; unknown codes
 raise) or an explicit `quantum` for non-currency outputs. Rounding therefore
 never compounds node-to-node (`test_rounding_happens_once_at_the_reported_edge_and_never_compounds`).
 
+An explicit quantum sets the number of decimal places through its exponent.
+The output node preserves that scale when the canonical encoder would trim
+fractional zeros. For example, it stores `0.010` as `0.001` for three places.
+Positive exponents such as `1E+1` are rejected because the fixed-point
+snapshot format would read `10` back as a whole-unit quantum.
+
 ## Periods
 
 `FiscalQuarter(fiscal_year, quarter)` and `FiscalYear(fiscal_year)` are
