@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fel.invalid/extraction-confidence-eval-case/v1",
+  "title": "Extraction confidence evaluation case",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "case_id",
+    "issuer",
+    "split",
+    "modes",
+    "as_of",
+    "source",
+    "prompt",
+    "model",
+    "ontology",
+    "workflow",
+    "score_definition",
+    "budget",
+    "calibration"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "extraction-confidence-eval-case/v1"
+    },
+    "case_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "issuer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issuer_id",
+        "issuer_label"
+      ],
+      "properties": {
+        "issuer_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "issuer_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "split": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "issuer_disjoint",
+        "time_disjoint",
+        "train_end_date",
+        "calibration_start_date",
+        "calibration_end_date",
+        "evaluation_start_date"
+      ],
+      "properties": {
+        "name": {
+          "enum": [
+            "train",
+            "calibration",
+            "evaluation"
+          ]
+        },
+        "issuer_disjoint": {
+          "const": true
+        },
+        "time_disjoint": {
+          "const": true
+        },
+        "train_end_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "calibration_start_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "calibration_end_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "evaluation_start_date": {
+          "type": "string",
+          "format": "date"
+        }
+      }
+    },
+    "modes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "kpi",
+          "guidance",
+          "revenue_driver"
+        ]
+      }
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "published_at",
+        "form",
+        "source_hash"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000
+        },
+        "published_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "form": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "source_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "template_hash"
+      ],
+      "properties": {
+        "template_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model",
+        "model_hash",
+        "input_price_per_million",
+        "cached_input_price_per_million",
+        "output_price_per_million"
+      ],
+      "properties": {
+        "provider": {
+          "enum": [
+            "mock",
+            "openai"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "model_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "input_price_per_million": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,5})(\\.[0-9]{1,12})?$"
+        },
+        "cached_input_price_per_million": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,5})(\\.[0-9]{1,12})?$"
+        },
+        "output_price_per_million": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,5})(\\.[0-9]{1,12})?$"
+        }
+      }
+    },
+    "score_definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "score_definition_hash"
+      ],
+      "properties": {
+        "version": {
+          "const": "validation-features-v1"
+        },
+        "score_definition_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_calls",
+        "max_input_tokens",
+        "max_output_tokens",
+        "max_cost_usd",
+        "max_wall_seconds"
+      ],
+      "properties": {
+        "max_calls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "max_input_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20000
+        },
+        "max_cost_usd": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]{1,6})?$"
+        },
+        "max_wall_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        }
+      }
+    },
+    "calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pinset"
+      ],
+      "properties": {
+        "pinset": {
+          "type": "object"
+        }
+      }
+    },
+    "ontology": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ontology_hash"
+      ],
+      "properties": {
+        "version": {
+          "const": "saas-metrics/v1"
+        },
+        "ontology_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "workflow_hash"
+      ],
+      "properties": {
+        "version": {
+          "const": "extraction-workflow/v3"
+        },
+        "workflow_hash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

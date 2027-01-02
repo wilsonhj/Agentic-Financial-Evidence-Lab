@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, cast
 
 from fel_ontology import build_comparability_key
 from fel_ontology.models import OntologyDocument
 from fel_ontology.units import UNIT_POLICY_VERSION
+from fel_workers.extraction.confidence.scoring import UNSCORED, apply_confidence_scoring
 from fel_workers.extraction.errors import IntegrityError
 from fel_workers.extraction.hashing import hash_json, proposal_id_for, sha256_hex
 from fel_workers.extraction.types import (
@@ -52,6 +54,8 @@ def validate_proposals(
     payloads: list[dict[str, Any]],
     evidence_by_span: dict[str, dict[str, Any]] | None = None,
     ontology: OntologyDocument | None = None,
+    confidence_pinset: Any = UNSCORED,
+    as_of: datetime | None = None,
 ) -> ValidationResult:
     """Validate normalized payloads; every draft state is needs_review."""
     ontology = ontology or default_ontology()
@@ -114,6 +118,13 @@ def validate_proposals(
     _mark_duplicates(drafts, cleaned_payloads)
     _mark_identity_violations(drafts, cleaned_payloads, normalizer_rejected_indices)
     conflicts = detect_conflicts(drafts)
+    apply_confidence_scoring(
+        drafts,
+        confidence_pinset=confidence_pinset,
+        ontology=ontology,
+        evidence_by_span=evidence_by_span,
+        as_of=as_of,
+    )
     _apply_review_priority(drafts, conflicts)
     return ValidationResult(proposals=drafts, conflicts=conflicts)
 
@@ -150,9 +161,11 @@ def _apply_review_priority(drafts: list[ProposalDraft], conflicts: list[Conflict
     in_conflict = {pid for group in conflicts for pid in group.member_proposal_ids}
     for draft in drafts:
         blockers = [str(b) for b in (draft.validation_summary.get("blockers") or [])]
-        draft.review_priority = _review_priority_for(
-            blockers=blockers, in_conflict=draft.id in in_conflict
-        )
+        derived = _review_priority_for(blockers=blockers, in_conflict=draft.id in in_conflict)
+        # Confidence scoring can fail closed to high priority even when the
+        # validator itself found no blocker. Never let the coarse ordering pass
+        # erase that fail-closed signal.
+        draft.review_priority = "high" if draft.review_priority == "high" else derived
 
 
 def _dedupe(blockers: list[str]) -> list[str]:
