@@ -186,7 +186,14 @@ def _assignment_masks(text: str) -> Iterator[tuple[int, int, str]]:
             key = match.group("quoted_key") or match.group("bare_key")
             # A query string can embed a second, stronger assignment inside
             # the same token; don't expose its suffix or any following words.
-            if match.group("scheme") or "&" in value or _clearly_credential_key(key):
+            # Container openers are tokens of their own. Never stop the
+            # mask at the opening bracket, even for an ambiguous key.
+            if (
+                value in {"[", "{"}
+                or match.group("scheme")
+                or "&" in value
+                or _clearly_credential_key(key)
+            ):
                 line_end = _LINE_END.search(text, end)
                 end = line_end.start() if line_end is not None else len(text)
         yield match.start(), end, "[redacted]"
