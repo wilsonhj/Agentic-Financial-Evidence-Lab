@@ -385,6 +385,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/extraction-policies": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create an immutable extraction policy revision
+     * @description Owner-only. Inserts the next immutable extraction_policies version; rows are never updated or deleted. Omitted thresholds copy forward from the current version, or use the schema defaults when version 1 is bootstrapped. Budget ceilings always copy forward (or use schema defaults for version 1) and are not administrable through this API. Effective review priority uses the greater of the stored threshold and 0.850 for records or 0.800 for fields, after half-even rounding of scores to three places. No confidence value, threshold, or policy change can approve or auto-accept anything. Creation is idempotency-keyed and audited.
+     */
+    post: operations["createExtractionPolicy"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/extraction-policies/current": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read the current extraction policy version
+     * @description Owner-only read of the highest immutable policy version for the caller's organization. The current pointer changes only when POST /v1/extraction-policies inserts a new version; the returned row itself is immutable. This read grants no approval capability.
+     */
+    get: operations["getCurrentExtractionPolicy"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/workspaces/{workspaceId}/extraction-runs": {
     parameters: {
       query?: never;
@@ -670,6 +710,194 @@ export interface paths {
     };
     /** getApprovedExtractionVersion */
     get: operations["getApprovedExtractionVersion"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/workspaces/{workspaceId}/models": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        workspaceId: components["parameters"]["WorkspaceId"];
+      };
+      cookie?: never;
+    };
+    /** List model graphs in a workspace */
+    get: operations["listModelGraphs"];
+    put?: never;
+    /**
+     * Create a model graph and atomically publish its initial version
+     * @description Frozen contract for the #64 storage slice. The server validates the canonical snapshot byte-for-byte with the closed calculation-engine decoder, derives node/edge projections, validates every immutable source binding against the exact approved version, its sole verified supporting span, the pinned corpus version, and the publication cutoff, and publishes the graph head in one transaction. This path is contract-frozen but not implemented while x-fel-status is planned.
+     */
+    post: operations["createModelGraph"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/models/{modelId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelId: components["parameters"]["ModelId"];
+      };
+      cookie?: never;
+    };
+    /** Fetch a model graph */
+    get: operations["getModelGraph"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/models/{modelId}/versions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelId: components["parameters"]["ModelId"];
+      };
+      cookie?: never;
+    };
+    /** List versions of a model graph */
+    get: operations["listModelGraphVersions"];
+    put?: never;
+    /**
+     * Append and atomically publish a model graph version
+     * @description Appends a verified child of the current graph head and moves the head in the same transaction. Source bindings must resolve to exact approved versions whose sole verified supporting span is inside the pinned corpus and publication cutoff. If-Match carries the graph head ETag; a concurrent publication fails 412 and no partial version or projection rows are committed.
+     */
+    post: operations["appendModelGraphVersion"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/model-versions/{modelVersionId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    /** Fetch an exact immutable model graph version */
+    get: operations["getModelGraphVersion"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/model-versions/{modelVersionId}/lineage": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Fetch root-first immutable lineage for a model version
+     * @description Returns one bounded root-first page of the ancestor chain for the selected version; the final page ends at the selected version. Branches are not collapsed by version_number because equal depth values may occur on independent branches.
+     */
+    get: operations["getModelVersionLineage"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/model-versions/{modelVersionId}/restore": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Restore a historical version as a new child of the current head
+     * @description Never rewinds or mutates history. The server copies the selected historical snapshot content into a new child of the current graph head, records restored_from_version_id, verifies the canonical hash and projections, publishes the new head, and writes audit/receipt evidence atomically. If-Match carries the current graph head ETag.
+     */
+    post: operations["restoreModelGraphVersion"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/model-versions/{modelVersionId}/scenarios": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create an immutable base, bull, or bear scenario revision
+     * @description Uses the path version as the pinned base. A base revision references the unchanged base snapshot and must have no overrides. A bull/bear revision supplies a complete sparse replacement override set. The server generates a fresh engine scenario ID, derives every exact engine assumption lineage ID, verifies and stores the resulting immutable child snapshot in the same transaction. Scenario creation never activates the revision in the workspace.
+     */
+    post: operations["createModelScenario"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/models/{modelId}/scenarios": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelId: components["parameters"]["ModelId"];
+      };
+      cookie?: never;
+    };
+    /** List immutable scenario revisions for a model graph */
+    get: operations["listModelScenarios"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/scenarios/{scenarioId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        scenarioId: components["parameters"]["ScenarioId"];
+      };
+      cookie?: never;
+    };
+    /** Fetch an exact immutable scenario revision */
+    get: operations["getModelScenario"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1219,6 +1447,8 @@ export interface components {
       max_cost_usd?: string;
       max_wall_seconds?: number;
     };
+    ExtractionPolicyCreate: components["schemas"]["extraction-policy-create.schema"];
+    ExtractionPolicy: components["schemas"]["extraction-policy.schema"];
     ExtractionPermissions: {
       /** Format: uuid */
       workspace_id: string;
@@ -1420,6 +1650,157 @@ export interface components {
       previous_cursor: string | null;
       limit: number;
     };
+    ModelSourceBinding: components["schemas"]["model-source-binding.schema"];
+    ModelInputManifest: components["schemas"]["model-input-manifest.schema"];
+    ModelNodeProjection: components["schemas"]["model-node-projection.schema"];
+    ModelEdgeProjection: components["schemas"]["model-edge-projection.schema"];
+    ModelScenarioOverride: components["schemas"]["model-scenario-override.schema"];
+    ModelScenarioOverrideInput: components["schemas"]["model-scenario-override-input.schema"];
+    ModelGraphCreate: {
+      name: string;
+      /** Format: uuid */
+      entity_id: string;
+      initial_version: components["schemas"]["ModelGraphVersionCreate"];
+    };
+    ModelGraphVersionCreate: {
+      /** @description Exact ASCII typed canonical JSON accepted by the closed engine decoder; not base64 or a parallel serialization. */
+      canonical_snapshot: string;
+      /** @description Caller-supplied digest of the exact canonical snapshot bytes. On create and append, pass this as expected_snapshot_id to decode_snapshot before writing any rows. */
+      snapshot_id: string;
+      /** Format: date-time */
+      cutoff: string;
+      /** Format: uuid */
+      corpus_version_id: string;
+      /** @description Exact immutable approved-version bindings for every source-fact node; empty when the graph has no source facts. Each primary_source_span_id must be the sole verified supports evidence edge in that approved version and must satisfy the pinned corpus/cutoff. */
+      source_bindings: components["schemas"]["model-source-binding.schema"][];
+    };
+    ModelGraph: {
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      org_id: string;
+      /** Format: uuid */
+      workspace_id: string;
+      /** Format: uuid */
+      entity_id: string;
+      name: string;
+      engine_model_id: string;
+      /** Format: uuid */
+      current_version_id: string | null;
+      version: number;
+      /** Format: uuid */
+      created_by: string;
+      /** Format: date-time */
+      created_at: string;
+    };
+    ModelGraphVersionSummary: {
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      org_id: string;
+      /** Format: uuid */
+      workspace_id: string;
+      /** Format: uuid */
+      graph_id: string;
+      engine_model_id: string;
+      /** Format: uuid */
+      parent_version_id: string | null;
+      /** Format: uuid */
+      restored_from_version_id: string | null;
+      /** @description Depth in the parent chain, not a unique ordering key across branches. */
+      version_number: number;
+      snapshot_id: string;
+      /** @enum {string} */
+      snapshot_schema: "fel-calc-snapshot/v1" | "fel-calc-snapshot/v2";
+      /** @constant */
+      calculation_version: "fel-calculation-engine/v1";
+      /** Format: date-time */
+      cutoff: string;
+      /** Format: uuid */
+      corpus_version_id: string;
+      input_hash: string;
+      /** Format: uuid */
+      created_by: string;
+      /** Format: date-time */
+      created_at: string;
+    };
+    ModelGraphVersionDetail: components["schemas"]["ModelGraphVersionSummary"] & {
+      canonical_snapshot: string;
+      input_manifest: components["schemas"]["model-input-manifest.schema"];
+      nodes: components["schemas"]["model-node-projection.schema"][];
+      edges: components["schemas"]["model-edge-projection.schema"][];
+    };
+    ModelVersionLineage: {
+      /** Format: uuid */
+      graph_id: string;
+      /** @description One root-first ancestor-chain page; the final page ends at the selected version. */
+      items: components["schemas"]["ModelGraphVersionSummary"][];
+      next_cursor: string | null;
+      previous_cursor: string | null;
+      limit: number;
+    };
+    ModelScenarioCreate: {
+      /** @description Stable identity of the logical scenario across immutable revisions. Unique among parentless roots for one graph and pinned base version. */
+      scenario_key: string;
+      /** @enum {string} */
+      label: "base" | "bull" | "bear";
+      /**
+       * Format: uuid
+       * @description Optional prior revision in the same stable scenario_key and label lineage over the same pinned base; lineage/audit only, never merge semantics. Must be absent for base.
+       */
+      parent_scenario_id?: string;
+      /** Format: date-time */
+      as_of: string;
+      /** @description Complete sparse replacement set. Empty exactly for base; non-empty for bull/bear; target_node_id values must be unique. */
+      overrides: components["schemas"]["model-scenario-override-input.schema"][];
+    } & unknown;
+    ModelScenarioSummary: {
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      org_id: string;
+      /** Format: uuid */
+      workspace_id: string;
+      /** Format: uuid */
+      graph_id: string;
+      /** Format: uuid */
+      base_version_id: string;
+      /** Format: uuid */
+      resulting_version_id: string;
+      scenario_key: string;
+      /** @enum {string} */
+      label: "base" | "bull" | "bear";
+      /** Format: uuid */
+      parent_scenario_id: string | null;
+      engine_scenario_id: string | null;
+      /** Format: date-time */
+      as_of: string;
+      /** Format: uuid */
+      created_by: string;
+      /** Format: date-time */
+      created_at: string;
+    };
+    ModelScenario: components["schemas"]["ModelScenarioSummary"] & {
+      overrides: components["schemas"]["model-scenario-override.schema"][];
+    };
+    ModelGraphPage: {
+      items: components["schemas"]["ModelGraph"][];
+      next_cursor: string | null;
+      previous_cursor: string | null;
+      limit: number;
+    };
+    ModelGraphVersionPage: {
+      items: components["schemas"]["ModelGraphVersionSummary"][];
+      next_cursor: string | null;
+      previous_cursor: string | null;
+      limit: number;
+    };
+    ModelScenarioPage: {
+      items: components["schemas"]["ModelScenarioSummary"][];
+      next_cursor: string | null;
+      previous_cursor: string | null;
+      limit: number;
+    };
     /**
      * NormalizedFinancialFact
      * @description Monetary values are decimal strings, never binary floats (spec 11.4).
@@ -1457,6 +1838,46 @@ export interface components {
       document_version_id: string;
       /** Format: uuid */
       document_id: string;
+    };
+    /**
+     * ExtractionPolicyCreate
+     * @description Owner-only immutable extraction-policy revision input. Budget ceilings are never caller-settable here; they copy forward from the current version, or use schema defaults for version 1. An empty object is a valid bootstrap/no-op revision and is deduplicated by Idempotency-Key.
+     */
+    "extraction-policy-create.schema": {
+      /** @description Exact fixed-decimal review-ordering threshold in [0,1], at most three decimal places. Omit to copy the current value, or the schema default when bootstrapping version 1. Never an approval threshold. */
+      record_threshold?: string;
+      /** @description Exact fixed-decimal field-review threshold in [0,1], at most three decimal places. Omit to copy the current value, or the schema default when bootstrapping version 1. Never an approval threshold. */
+      field_threshold?: string;
+    };
+    /**
+     * ExtractionPolicy
+     * @description Immutable extraction policy version. Rows are never updated or deleted; creating a revision inserts the next version.
+     */
+    "extraction-policy.schema": {
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      org_id: string;
+      version: number;
+      /** @description Stored record-review ordering threshold. It never approves or auto-accepts a proposal. */
+      record_threshold: string;
+      /** @description Stored field-review ordering threshold. It never approves or auto-accepts a field. */
+      field_threshold: string;
+      max_calls: number;
+      max_input_tokens: number;
+      max_output_tokens: number;
+      /** @description Fixed decimal USD hard budget ceiling copied forward from the prior immutable policy version; never administered through this API. */
+      max_cost_usd: string;
+      max_wall_seconds: number;
+      /**
+       * Format: uuid
+       * @description Prior immutable version in the same organization chain; null exactly for version 1.
+       */
+      supersedes_id: string | null;
+      /** Format: uuid */
+      created_by: string;
+      /** Format: date-time */
+      created_at: string;
     };
     period: {
       /** @enum {unknown} */
@@ -1874,6 +2295,126 @@ export interface components {
         resolved_at: string;
       } | null;
     };
+    /** ModelSourceBinding */
+    "model-source-binding.schema": {
+      node_id: string;
+      /** Format: uuid */
+      approved_extraction_record_id: string;
+      /** Format: uuid */
+      approved_extraction_version_id: string;
+      /**
+       * Format: uuid
+       * @description The sole verified supports evidence edge in the exact approved extraction version; the full evidence manifest remains anchored by that version.
+       */
+      primary_source_span_id: string;
+    };
+    /** ModelInputManifest */
+    "model-input-manifest.schema": {
+      /** @constant */
+      schema_version: "model-input-manifest/v1";
+      /** Format: uuid */
+      entity_id: string;
+      fiscal_calendar: string;
+      /** Format: date-time */
+      cutoff: string;
+      /** Format: uuid */
+      corpus_version_id: string;
+      /** @description Sorted by node_id by the server before canonical hashing. node_id values must be unique; uniqueItems is only the JSON Schema-visible part of that rule. Each binding must name the sole verified supports evidence edge in its exact approved version and satisfy the model corpus/cutoff pins. */
+      source_bindings: components["schemas"]["model-source-binding.schema"][];
+    };
+    /** ModelNodeProjection */
+    "model-node-projection.schema": {
+      node_order: number;
+      node_id: string;
+      /** @enum {string} */
+      kind:
+        | "source_fact"
+        | "analyst_assumption"
+        | "operational_driver"
+        | "formula"
+        | "aggregation"
+        | "scenario_override"
+        | "forecast_model_output"
+        | "validation_check"
+        | "reported_financial_output";
+      label: string;
+      unit: {
+        /** @constant */
+        $type: "Unit";
+        /** @enum {string} */
+        kind: "currency" | "count" | "percent" | "ratio";
+        currency: string | null;
+        /** @enum {unknown} */
+        per_period: "quarter" | "year" | null;
+      };
+      period:
+        | {
+            /** @constant */
+            $type: "FiscalQuarter";
+            fiscal_year: number;
+            quarter: number;
+          }
+        | {
+            /** @constant */
+            $type: "FiscalYear";
+            fiscal_year: number;
+          };
+      /** @enum {string} */
+      provenance: "reported" | "assumption" | "derived" | "forecast";
+      /** @description Canonical typed engine node object copied from the authoritative canonical snapshot. Exact closed-node validation is performed by the snapshot decoder and content hash, not by this projection envelope. */
+      payload: {
+        [key: string]: unknown;
+      };
+      /**
+       * Format: uuid
+       * @description Required non-null exactly when kind is source_fact; null for every other kind.
+       */
+      approved_extraction_record_id: string | null;
+      /**
+       * Format: uuid
+       * @description Required non-null exactly when kind is source_fact; null for every other kind.
+       */
+      approved_extraction_version_id: string | null;
+      /**
+       * Format: uuid
+       * @description Required non-null exactly when kind is source_fact; null for every other kind.
+       */
+      primary_source_span_id: string | null;
+    } & unknown;
+    /** ModelEdgeProjection */
+    "model-edge-projection.schema": {
+      edge_order: number;
+      source_node_id: string;
+      target_node_id: string;
+      role: string;
+      /** @description Exactly the bracketed index for operand[N]/reference[N]; null for seed, overrides, source and iteration_seed. */
+      operand_order: number | null;
+    } & unknown;
+    /**
+     * ModelScenarioOverrideInput
+     * @description Client input for one sparse override. The server derives the fresh engine scenario ID and exact engine assumption lineage ID; callers cannot supply either one.
+     */
+    "model-scenario-override-input.schema": {
+      target_node_id: string;
+      /** @description Finite Decimal text. Binary floats and non-finite values are invalid. */
+      value: string;
+      /** @description Assumption provenance/evidence metadata. It must not contain source text secrets or credentials. */
+      provenance: {
+        [key: string]: unknown;
+      };
+    };
+    /** ModelScenarioOverride */
+    "model-scenario-override.schema": {
+      target_node_id: string;
+      /** @description Finite Decimal text. Binary floats and non-finite values are invalid. */
+      value: string;
+      /** @description Server-derived engine assumption lineage ID, exactly '<engine_scenario_id>:<target_node_id>' for the revision. */
+      assumption_id: string;
+      /** @description Assumption provenance/evidence metadata. It must not contain source text secrets or credentials. */
+      provenance: {
+        [key: string]: unknown;
+      };
+    };
   };
   responses: {
     /** @description PAGINATION_REQUIRED. Complete legacy response exceeds the ceiling. Restart parameters appear in error.details. */
@@ -1934,6 +2475,9 @@ export interface components {
     QueryId: string;
     RunId: string;
     ExtractionId: string;
+    ModelId: string;
+    ModelVersionId: string;
+    ScenarioId: string;
     /** @description Explicit page mode; default 50 inside page mode. Without limit or cursor, complete legacy results up to 50, otherwise PAGINATION_REQUIRED. Cursor carries the original limit. */
     PageLimit: number;
     /** @description Opaque scope-bound continuation; reauthenticate every request. Not a cross-request MVCC snapshot. */
@@ -2085,6 +2629,15 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Workspace"];
+        };
+      };
+      /** @description Workspace or requested scenario unavailable in this workspace. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
         };
       };
       /** @description ETag precondition failed. */
@@ -2598,6 +3151,102 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ExtractionPermissions"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  createExtractionPolicy: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Client-chosen key; retries with the same key return the original result and never duplicate work. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["extraction-policy-create.schema"];
+      };
+    };
+    responses: {
+      /** @description Immutable extraction policy revision created. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["extraction-policy.schema"];
+        };
+      };
+      401: components["responses"]["Error"];
+      /** @description FORBIDDEN. Caller is authenticated but is not an organization owner. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description IDEMPOTENCY_KEY_REUSED. The key belongs to a different request body. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description VALIDATION_ERROR. Unknown field, non-string/imprecise/out-of-range threshold, or malformed decimal text. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getCurrentExtractionPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current extraction policy version. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["extraction-policy.schema"];
+        };
+      };
+      401: components["responses"]["Error"];
+      /** @description FORBIDDEN. Caller is authenticated but is not an organization owner. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description NOT_FOUND. No extraction policy version exists for the organization. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
         };
       };
       default: components["responses"]["Error"];
@@ -3678,6 +4327,485 @@ export interface operations {
       };
       /** @description VALIDATION_ERROR: malformed closed input/cursor, blocked financial/citation/temporal validation or unavailable validation policy. */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  listModelGraphs: {
+    parameters: {
+      query?: {
+        limit?: number;
+        /** @description Opaque scope-bound continuation; reauthenticate every request. Not a cross-request MVCC snapshot. */
+        cursor?: components["parameters"]["PageCursor"];
+        order?: components["parameters"]["PageOrder"];
+      };
+      header?: never;
+      path: {
+        workspaceId: components["parameters"]["WorkspaceId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Bounded page of model graphs. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelGraphPage"];
+        };
+      };
+      /** @description Hidden or absent workspace. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      422: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  createModelGraph: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Client-chosen key; retries with the same key return the original result and never duplicate work. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        workspaceId: components["parameters"]["WorkspaceId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModelGraphCreate"];
+      };
+    };
+    responses: {
+      /** @description Model graph created and initial version published. */
+      201: {
+        headers: {
+          ETag: components["headers"]["ETag"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelGraph"];
+        };
+      };
+      409: components["responses"]["Error"];
+      /** @description MODEL_TOO_LARGE. Canonical snapshot, source-binding count, or request body exceeds the fixed ceiling. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getModelGraph: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelId: components["parameters"]["ModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The model graph. */
+      200: {
+        headers: {
+          ETag: components["headers"]["ETag"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelGraph"];
+        };
+      };
+      /** @description Hidden or absent model graph. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  listModelGraphVersions: {
+    parameters: {
+      query?: {
+        limit?: number;
+        /** @description Opaque scope-bound continuation; reauthenticate every request. Not a cross-request MVCC snapshot. */
+        cursor?: components["parameters"]["PageCursor"];
+        order?: components["parameters"]["PageOrder"];
+      };
+      header?: never;
+      path: {
+        modelId: components["parameters"]["ModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Bounded page of immutable version summaries. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelGraphVersionPage"];
+        };
+      };
+      /** @description Hidden or absent model graph. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      422: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  appendModelGraphVersion: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Client-chosen key; retries with the same key return the original result and never duplicate work. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+        /** @description ETag of the version being updated. */
+        "If-Match": components["parameters"]["IfMatch"];
+      };
+      path: {
+        modelId: components["parameters"]["ModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModelGraphVersionCreate"];
+      };
+    };
+    responses: {
+      /** @description Version appended and published. */
+      201: {
+        headers: {
+          ETag: components["headers"]["ETag"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelGraphVersionDetail"];
+        };
+      };
+      /** @description Hidden or absent model graph. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      409: components["responses"]["Error"];
+      /** @description PRECONDITION_FAILED. The graph head changed concurrently. */
+      412: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description MODEL_TOO_LARGE. Canonical snapshot, source-binding count, or request body exceeds the fixed ceiling. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description VALIDATION_ERROR. Malformed/non-canonical snapshot, snapshot ID mismatch, parent mismatch, invalid source binding, evidence outside the pinned corpus/cutoff, or inconsistent projection. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getModelGraphVersion: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The exact version, canonical snapshot and projections. */
+      200: {
+        headers: {
+          ETag: components["headers"]["ETag"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelGraphVersionDetail"];
+        };
+      };
+      /** @description Hidden or absent model graph version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  getModelVersionLineage: {
+    parameters: {
+      query?: {
+        limit?: number;
+        /** @description Opaque scope-bound continuation; reauthenticate every request. Not a cross-request MVCC snapshot. */
+        cursor?: components["parameters"]["PageCursor"];
+      };
+      header?: never;
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Bounded root-first lineage page. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelVersionLineage"];
+        };
+      };
+      /** @description Hidden or absent model graph version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      422: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  restoreModelGraphVersion: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Client-chosen key; retries with the same key return the original result and never duplicate work. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+        /** @description ETag of the version being updated. */
+        "If-Match": components["parameters"]["IfMatch"];
+      };
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Historical content restored as a new immutable child version. */
+      201: {
+        headers: {
+          ETag: components["headers"]["ETag"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelGraphVersionDetail"];
+        };
+      };
+      /** @description Hidden or absent model graph version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      409: components["responses"]["Error"];
+      /** @description PRECONDITION_FAILED. The graph head changed concurrently. */
+      412: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  createModelScenario: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Client-chosen key; retries with the same key return the original result and never duplicate work. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        modelVersionId: components["parameters"]["ModelVersionId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ModelScenarioCreate"];
+      };
+    };
+    responses: {
+      /** @description Immutable scenario revision created. */
+      201: {
+        headers: {
+          ETag: components["headers"]["ETag"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelScenario"];
+        };
+      };
+      /** @description Hidden or absent base model graph version. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      409: components["responses"]["Error"];
+      /** @description MODEL_TOO_LARGE. Override count, derived snapshot, or request body exceeds the fixed ceiling. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      /** @description VALIDATION_ERROR. Ineligible target, empty non-base overrides, invalid Decimal, generated override id overflow, or inconsistent derived snapshot. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      default: components["responses"]["Error"];
+    };
+  };
+  listModelScenarios: {
+    parameters: {
+      query?: {
+        scenario_key?: string;
+        label?: "base" | "bull" | "bear";
+        limit?: number;
+        /** @description Opaque scope-bound continuation; reauthenticate every request. Not a cross-request MVCC snapshot. */
+        cursor?: components["parameters"]["PageCursor"];
+        order?: components["parameters"]["PageOrder"];
+      };
+      header?: never;
+      path: {
+        modelId: components["parameters"]["ModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Bounded page of scenario revision summaries. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelScenarioPage"];
+        };
+      };
+      /** @description Hidden or absent model graph. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Error"];
+        };
+      };
+      422: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  getModelScenario: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        scenarioId: components["parameters"]["ScenarioId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The exact scenario revision and complete sparse override set. */
+      200: {
+        headers: {
+          ETag: components["headers"]["ETag"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ModelScenario"];
+        };
+      };
+      /** @description Hidden or absent scenario revision. */
+      404: {
         headers: {
           [name: string]: unknown;
         };

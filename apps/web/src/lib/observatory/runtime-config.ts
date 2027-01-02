@@ -35,7 +35,14 @@ export function loadObservatoryRuntimeConfig(
     );
   }
 
-  const rawBaseUrl = required(env, "FEL_API_BASE_URL");
+  const configuredBaseUrl = env.FEL_API_BASE_URL?.trim();
+  const boundServiceUrl = env.FEL_API_SERVICE_URL?.trim();
+  const rawBaseUrl = configuredBaseUrl || boundServiceUrl;
+  if (!rawBaseUrl) {
+    throw new EvidenceConfigurationError(
+      "HTTP evidence mode requires FEL_API_BASE_URL or FEL_API_SERVICE_URL",
+    );
+  }
   let url: URL;
   try {
     url = new URL(rawBaseUrl);
