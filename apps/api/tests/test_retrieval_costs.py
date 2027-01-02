@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from decimal import Decimal
 from threading import Event
 from typing import Any
@@ -21,6 +22,7 @@ from app import retrieval
 from app.auth import TenantContext
 from app.costs import lock_query_budget, spend_snapshot
 from app.db import tenant_connection
+from app.errors import DatabaseUnavailableError
 from tests.conftest import TEST_DATABASE_URL, ensure_retrieval_database, requires_db
 from tests.test_retrieval_api import _headers, _seed_indexed_workspace
 
@@ -79,6 +81,71 @@ def _metered(db_url: str, org: tuple[str, str]) -> list[tuple[str, Decimal]]:
             (org[0],),
         ).fetchall()
     return [(str(row[0]), Decimal(row[1])) for row in rows]
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+@pytest.mark.parametrize("committed", [False, True])
+def test_admission_disconnect_reconciles_own_receipt(
+    client, org, seeded, db_url, monkeypatch, rerun, committed
+) -> None:
+    url = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    body = {"question": "What was revenue in fiscal 2025?"}
+    if rerun:
+        parent = _create(client, org, seeded["workspace_id"])
+        url = f"/v1/queries/{parent.json()['query_id']}/reruns"
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    disconnect = True
+
+    @contextmanager
+    def lose_ack(*args, **kwargs):
+        nonlocal disconnect
+        with tenant_connection(*args, **kwargs) as conn:
+            yield conn
+            if disconnect and not committed:
+                disconnect = False
+                raise DatabaseUnavailableError("connection_unavailable")
+        if disconnect:
+            disconnect = False
+            raise DatabaseUnavailableError("connection_unavailable")
+
+    monkeypatch.setattr(retrieval, "tenant_connection", lose_ack)
+    response = client.post(url, headers=headers, json=None if rerun else body)
+    if not committed:
+        assert response.status_code == 503
+        assert response.json()["error"]["details"]["retryable"] is True
+        response = client.post(url, headers=headers, json=None if rerun else body)
+    assert response.status_code == 202, response.text
+    replay = client.post(url, headers=headers, json=None if rerun else body)
+    assert replay.json() == response.json()
+    trace = client.get(
+        f"/v1/retrieval-runs/{response.json()['run_id']}", headers=_headers(*org)
+    ).json()
+    assert trace["status"] in {"succeeded", "abstained"}
+    assert len(_metered(db_url, org)) == (2 if rerun else 1)
+
+
+def test_lost_pipeline_commit_ack_does_not_overwrite_success(
+    client, org, seeded, db_url, monkeypatch
+) -> None:
+    commits = 0
+
+    @contextmanager
+    def disconnect_after_pipeline(*args, **kwargs):
+        nonlocal commits
+        with tenant_connection(*args, **kwargs) as conn:
+            yield conn
+        commits += 1
+        if commits == 2:
+            raise DatabaseUnavailableError("connection_unavailable")
+
+    monkeypatch.setattr(retrieval, "tenant_connection", disconnect_after_pipeline)
+    response = _create(client, org, seeded["workspace_id"])
+    assert response.status_code == 202
+    trace = client.get(
+        f"/v1/retrieval-runs/{response.json()['run_id']}", headers=_headers(*org)
+    ).json()
+    assert trace["status"] in {"succeeded", "abstained"}
+    assert len(_metered(db_url, org)) == 1
 
 
 def test_normal_run_is_metered_without_a_cost_warning(
