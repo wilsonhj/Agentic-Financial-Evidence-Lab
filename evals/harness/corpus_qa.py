@@ -1176,7 +1176,14 @@ def _validate_ratio(
     where: str,
 ) -> None:
     rate = entry.get(rate_field)
-    if int(entry[denominator_field]) == 0:
+    numerator, denominator = entry[numerator_field], entry[denominator_field]
+    if (
+        type(numerator) is not int
+        or type(denominator) is not int
+        or not 0 <= numerator <= denominator
+    ):
+        raise HarnessError(f"{where}: invalid counts for {numerator_field}/{denominator_field}")
+    if denominator == 0:
         if rate != RATE_UNAVAILABLE:
             raise HarnessError(
                 f"{where}: {rate_field} must be {RATE_UNAVAILABLE!r} when"
@@ -1186,11 +1193,8 @@ def _validate_ratio(
         raise HarnessError(
             f"{where}: {rate_field} is {RATE_UNAVAILABLE!r} but" f" {denominator_field} is nonzero"
         )
-    elif int(entry[numerator_field]) > int(entry[denominator_field]):
-        raise HarnessError(
-            f"{where}: {numerator_field} exceeds {denominator_field}, so"
-            f" {rate_field} cannot be a rate"
-        )
+    elif rate != _rate(numerator, denominator):
+        raise HarnessError(f"{where}: {rate_field} does not match the recorded counts")
 
 
 def _validate_rate(entry: dict[str, Any], where: str) -> None:
@@ -1205,21 +1209,16 @@ def _validate_rate(entry: dict[str, Any], where: str) -> None:
 
 def _validate_optional_metrics(issuers: list[dict[str, Any]], totals: dict[str, Any]) -> None:
     """Validate additive v1 metrics while accepting historical v1 reports."""
-    for field in _OPTIONAL_SUMMED_FIELDS:
-        issuer_presence = [field in issuer for issuer in issuers]
-        total_present = field in totals
-        if not any(issuer_presence) and not total_present:
-            continue
-        if not all(issuer_presence) or not total_present:
+    fields = (*_OPTIONAL_SUMMED_FIELDS, "quarantine_rate")
+    rows = [*issuers, totals]
+    if not any(field in row for row in rows for field in fields):
+        return
+    for field in fields:
+        if not all(field in row for row in rows):
             raise HarnessError(f"optional metric {field!r} is only partially present")
+    for field in _OPTIONAL_SUMMED_FIELDS:
         if totals[field] != sum(issuer[field] for issuer in issuers):
             raise HarnessError(f"totals[{field!r}] does not equal the issuer sum")
-    rate_presence = ["quarantine_rate" in issuer for issuer in issuers]
-    total_rate_present = "quarantine_rate" in totals
-    if not any(rate_presence) and not total_rate_present:
-        return
-    if not all(rate_presence) or not total_rate_present:
-        raise HarnessError("optional metric 'quarantine_rate' is only partially present")
     for issuer in issuers:
         _validate_ratio(
             issuer,
