@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.fel.dev/schemas/model-node-projection/v1",
+  "x-fel-version": "1.0.0",
+  "title": "ModelNodeProjection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "node_order",
+    "node_id",
+    "kind",
+    "label",
+    "unit",
+    "period",
+    "provenance",
+    "payload",
+    "approved_extraction_record_id",
+    "approved_extraction_version_id",
+    "primary_source_span_id"
+  ],
+  "properties": {
+    "node_order": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "node_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "source_fact",
+        "analyst_assumption",
+        "operational_driver",
+        "formula",
+        "aggregation",
+        "scenario_override",
+        "forecast_model_output",
+        "validation_check",
+        "reported_financial_output"
+      ]
+    },
+    "label": {
+      "type": "string"
+    },
+    "unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["$type", "kind", "currency", "per_period"],
+      "properties": {
+        "$type": {
+          "const": "Unit"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["currency", "count", "percent", "ratio"]
+        },
+        "currency": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Z]{3}$"
+        },
+        "per_period": {
+          "enum": ["quarter", "year", null]
+        }
+      }
+    },
+    "period": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["$type", "fiscal_year", "quarter"],
+          "properties": {
+            "$type": {
+              "const": "FiscalQuarter"
+            },
+            "fiscal_year": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 9999
+            },
+            "quarter": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["$type", "fiscal_year"],
+          "properties": {
+            "$type": {
+              "const": "FiscalYear"
+            },
+            "fiscal_year": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 9999
+            }
+          }
+        }
+      ]
+    },
+    "provenance": {
+      "type": "string",
+      "enum": ["reported", "assumption", "derived", "forecast"]
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Canonical typed engine node object copied from the authoritative canonical snapshot. Exact closed-node validation is performed by the snapshot decoder and content hash, not by this projection envelope."
+    },
+    "approved_extraction_record_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Required non-null exactly when kind is source_fact; null for every other kind."
+    },
+    "approved_extraction_version_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Required non-null exactly when kind is source_fact; null for every other kind."
+    },
+    "primary_source_span_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Required non-null exactly when kind is source_fact; null for every other kind."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "source_fact"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "approved_extraction_record_id": {
+            "type": "string"
+          },
+          "approved_extraction_version_id": {
+            "type": "string"
+          },
+          "primary_source_span_id": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "approved_extraction_record_id": {
+            "const": null
+          },
+          "approved_extraction_version_id": {
+            "const": null
+          },
+          "primary_source_span_id": {
+            "const": null
+          }
+        }
+      }
+    }
+  ]
+}
