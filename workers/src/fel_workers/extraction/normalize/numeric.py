@@ -313,7 +313,8 @@ _RANGE_JOINER_RE = re.compile(
 )
 _AND_JOINER_RE = re.compile(rf"\s*\)?\s*and\s+{_BOUND_LEAD}", re.IGNORECASE)
 _TOLERANCE_RE = re.compile(r"\s*,?\s*(?:plus\s+or\s+minus|±|\+/-)\s*", re.IGNORECASE)
-_NEGATIVE_MIDPOINT_RE = re.compile(r"(?:\bloss(?:\s+of)?|[-\u2212(])\s*$", re.IGNORECASE)
+_NEGATIVE_MIDPOINT_RE = re.compile(r"[-\u2212]\s*$")
+_LOSS_LABEL_RE = re.compile(r"\bloss(?:\s+of)?\s*$", re.IGNORECASE)
 # The other wording that makes two sized figures the two ends of one range, as in
 # '$80 million to a profit of $5 million'. A bare 'to' ('subject to') does not.
 _RESULT_WORDS = r"(?:(?:net|operating)\s+)?(?:loss|profit|income|gain)"
@@ -331,6 +332,7 @@ class StatedAmount(NamedTuple):
     sized: bool  # whether a magnitude word applies to it
     opens_range: bool  # whether a range runs from it to the next number
     signed_midpoint: Decimal | None = None  # only when the next amount is its tolerance
+    loss_label: bool = False
 
 
 def shift_decimal(value: Decimal, places: int) -> Decimal:
@@ -435,10 +437,16 @@ def stated_magnitudes(
             if in_cents and (scale == -2 or currency_prefix):
                 amount = shift_decimal(amount, 2)
             midpoint = None
+            loss_label = False
             if tolerance:
                 prefix = cleaned[matches[i - 1].end() if i else 0 : start].replace("$", "")
-                midpoint = amount.copy_negate() if _NEGATIVE_MIDPOINT_RE.search(prefix) else amount
-            magnitudes.append(StatedAmount(amount, scale > 0, opens_range, midpoint))
+                accounting = prefix.rstrip().endswith("(") and (
+                    match.group("close_bare") or match.group("close_suffixed")
+                )
+                negative = accounting or _NEGATIVE_MIDPOINT_RE.search(prefix)
+                midpoint = amount.copy_negate() if negative else amount
+                loss_label = _LOSS_LABEL_RE.search(prefix) is not None
+            magnitudes.append(StatedAmount(amount, scale > 0, opens_range, midpoint, loss_label))
         following = match
     return magnitudes[::-1] if any(item.sized for item in magnitudes) else []
 

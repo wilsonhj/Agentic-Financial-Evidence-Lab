@@ -416,6 +416,13 @@ def test_nonmonetary_field_is_not_scaled_by_a_dollar_amount(
     assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
 
 
+def test_derived_arr_does_not_compare_annualized_value_to_monthly_input() -> None:
+    row = _kpi(raw_value="MRR of $5 million", value="60", scale=6, reported_or_derived="derived")
+    assert not any(
+        b.startswith("scale ") for b in normalize_payload(row).get(NORMALIZER_BLOCKERS_KEY, [])
+    )
+
+
 def test_guidance_floor_does_not_require_a_ceiling() -> None:
     out = normalize_payload(
         _kpi(kind="guidance", shape="floor", raw_value="at least $2 million", low="2", scale=6)
@@ -518,6 +525,8 @@ def test_dollar_comparator_cannot_substitute_for_a_sized_count(
         ("$120 plus or minus $2 million", "118", "122", 6, []),
         ("$120 ± $2 million", "118", "122", 9, ["low", "high"]),
         ("Net loss of $2 million plus or minus $1.9 million", "-3.9", "-.1", 6, []),
+        ("Net loss of $2 million plus or minus $1.9 million", ".1", "3.9", 6, []),
+        ("Guidance ($2 million ± $1.9 million)", ".1", "3.9", 6, []),
         ("−$1.9 million ± $2 million", "-3.9", ".1", 6, []),
         ("−$1.9 million ± $2 million", "-.1", "3.9", 6, ["low"]),
         ("$5 million ± 5%, versus $4.9 million last year", "4.75", "5.25", 6, []),

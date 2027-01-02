@@ -209,7 +209,10 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
         # A magnitude word beside a rate ("78% of $100 million") sizes
         # some other figure.
         unit = canonical_unit(out["unit"])
-        if str(unit).casefold() not in {
+        # A derived KPI's evidence can name an input (e.g. MRR), not the
+        # output (annualized ARR). Do not compare unlike magnitudes.
+        derived = out["kind"] == "kpi" and out.get("reported_or_derived") == "derived"
+        if not derived and str(unit).casefold() not in {
             "percent",
             "percentage_points",
             "ratio",
@@ -262,11 +265,13 @@ def _magnitude_blockers(
     if is_range:
         for left, right in pairwise(stated):
             midpoint, delta = left.signed_midpoint, right.amount
-            if midpoint is not None and (signed["low"], signed["high"]) == (
-                midpoint - delta,
-                midpoint + delta,
-            ):
-                return []
+            if midpoint is None:
+                continue
+            # ADR-0022: "loss" alone does not dictate a numeric sign.
+            centers = (midpoint, midpoint.copy_negate()) if left.loss_label else (midpoint,)
+            for center in centers:
+                if (signed["low"], signed["high"]) == (center - delta, center + delta):
+                    return []
     if is_range and len(ranges) == 1 and (ranges[0][0].sized or ranges[0][1].sized):
         low, high = ranges[0]
         if _supported(amounts["low"], [high]) and _supported(amounts["high"], [low]):
