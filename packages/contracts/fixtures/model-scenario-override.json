@@ -1,0 +1,9 @@
+{
+  "target_node_id": "revenue_growth",
+  "value": "0.075",
+  "assumption_id": "bull:revenue_growth",
+  "provenance": {
+    "kind": "analyst",
+    "note": "management upside case"
+  }
+}
