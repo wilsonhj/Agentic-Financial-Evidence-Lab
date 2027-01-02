@@ -234,6 +234,7 @@ def fail(
     job: ClaimedJob,
     message: str,
     *,
+    retry_after_seconds: float = 0.0,
     now: datetime | None = None,
     rng: random.Random | None = None,
 ) -> bool:
@@ -242,12 +243,18 @@ def fail(
 
     A requeue is scheduled, not immediate: ``available_at`` moves
     :func:`backoff_seconds` into the future so the next attempt waits out the
-    transient condition. ``now`` and ``rng`` are injection points for tests --
+    transient condition. A provider cooldown is a minimum, never a reason
+    to shorten backoff. Park delays beyond the queue cap for operator review
+    rather than retrying early. ``now`` and ``rng`` are injection points for tests --
     with both supplied the scheduled instant is exactly reproducible; with
     neither, the database clock and the module RNG are used.
     """
+    if not 0 <= retry_after_seconds <= RETRY_BACKOFF_CAP_SECONDS:
+        return dead_letter(conn, job, f"provider delay outside queue retry bounds: {message}")
     terminal = job.attempts >= job.max_attempts
-    delay_seconds = 0.0 if terminal else backoff_seconds(job.attempts, rng=rng)
+    delay_seconds = (
+        0.0 if terminal else max(retry_after_seconds, backoff_seconds(job.attempts, rng=rng))
+    )
     error_body: dict[str, Any] = {
         "code": "JOB_FAILED",
         # Queue-specific sanitization keeps quoted operational identifiers

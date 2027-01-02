@@ -154,8 +154,18 @@ def test_strict_json_and_safe_diagnostics(body):
     assert usage[0].total_tokens is None
 
 
-@pytest.mark.parametrize("status", [301, 401, 403, 429, 500, 503])
-def test_http_errors_never_retry_or_forward_bodies(status):
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (301, "http_error"),
+        (401, "authentication_failed"),
+        (403, "authentication_failed"),
+        (429, "rate_limited"),
+        (500, "server_error"),
+        (503, "server_error"),
+    ],
+)
+def test_http_errors_never_retry_or_forward_bodies(status, code):
     from fel_providers.openai_embeddings import OpenAIEmbeddingError
 
     calls, usage = [], []
@@ -171,9 +181,47 @@ def test_http_errors_never_retry_or_forward_bodies(status):
     with pytest.raises(OpenAIEmbeddingError) as caught:
         make_provider(handle, usage).embed(["input"])
     assert len(calls) == len(usage) == 1
-    assert caught.value.code == "http_error"
+    assert caught.value.code == code
+    if code != "http_error":
+        assert f"{code} (http_error)" in str(caught.value)
     assert caught.value.usage.status_code == status
+    assert caught.value.retry_after_seconds == 0.0
     assert caught.value.__context__ is None
+    assert "private-key-canary" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("error_type", "provider_code", "code"),
+    [
+        ("insufficient_quota", "insufficient_quota", "quota_exceeded"),
+        ("rate_limit_error", "rate_limit_exceeded", "rate_limited"),
+    ],
+)
+def test_rate_limit_error_type_distinguishes_quota_without_provider_text(
+    error_type, provider_code, code
+):
+    from fel_providers.openai_embeddings import OpenAIEmbeddingError
+
+    usage = []
+    body = {
+        "error": {
+            "type": error_type,
+            "code": provider_code,
+            "message": "private-key-canary hostile provider text",
+        }
+    }
+
+    def handle(request):
+        return httpx.Response(429, json=body, headers={"retry-after": "17"})
+
+    with pytest.raises(OpenAIEmbeddingError) as caught:
+        make_provider(handle, usage).embed(["input"])
+    assert caught.value.code == code
+    # Both 429s must preserve paid index checkpoints for an explicit resume.
+    assert caught.value.is_transient
+    assert len(usage) == 1
+    assert caught.value.retry_after_seconds == 17.0
+    assert "hostile provider text" not in str(caught.value)
     assert "private-key-canary" not in str(caught.value)
 
 

@@ -46,10 +46,39 @@ class RunBudget:
 
     def record(self, result: StructuredModelResult) -> None:
         """Post-call hard stop; a single call may overshoot and terminate."""
+        self.record_usage(
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+            estimated_cost_usd=result.estimated_cost_usd,
+        )
+
+    def record_usage(
+        self,
+        *,
+        input_tokens: int,
+        output_tokens: int,
+        estimated_cost_usd: Decimal,
+    ) -> None:
+        """Record provider-reported usage for any completed billable attempt.
+
+        A malformed or token-limited provider response can still be billed. It
+        must count identically to a successful result; unknown usage is the
+        caller's reconciliation problem and is not accepted as zero here.
+        """
+        if (
+            type(input_tokens) is not int
+            or type(output_tokens) is not int
+            or input_tokens < 0
+            or output_tokens < 0
+            or not isinstance(estimated_cost_usd, Decimal)
+            or not estimated_cost_usd.is_finite()
+            or estimated_cost_usd < 0
+        ):
+            raise ValueError("recorded usage must be nonnegative finite metered values")
         self.calls_used += 1
-        self.input_tokens_used += result.input_tokens
-        self.output_tokens_used += result.output_tokens
-        self.cost_usd += result.estimated_cost_usd
+        self.input_tokens_used += input_tokens
+        self.output_tokens_used += output_tokens
+        self.cost_usd += estimated_cost_usd
         if self.cost_usd > self.max_cost_usd:
             raise BudgetExceeded("cost cap crossed by completed call; run stops")
         if self.input_tokens_used > self.max_input_tokens:

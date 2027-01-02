@@ -38,11 +38,14 @@ Adapters may add the clocks the source itself reports (ADR-0031) with
 from __future__ import annotations
 
 import hashlib
+import math
 import re
+import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -50,6 +53,7 @@ RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _BACKOFF_BASE_SECONDS = 0.5
 DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 DEFAULT_DEADLINE_SECONDS = 300.0
+DEFAULT_MAX_RETRY_AFTER_SECONDS = 60.0
 MAX_REDIRECTS = 20  # httpx's own default
 # Describe the stored body, not the wire encoding it was decoded from.
 _WIRE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
@@ -156,6 +160,21 @@ class HttpRequestError(Exception):
     """A request failed after exhausting retries or with a client error."""
 
 
+class RetryLaterError(HttpRequestError):
+    """A retryable response supplied a bounded retry time the caller can use."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after_seconds: float,
+        status_code: int,
+    ) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+        self.status_code = status_code
+
+
 class _DeadlineExceeded(Exception):
     """One attempt ran past its total deadline (retryable)."""
 
@@ -175,6 +194,7 @@ class ThrottledRetryingClient:
         allowed_hosts: Iterable[str] | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
+        max_retry_after_seconds: float = DEFAULT_MAX_RETRY_AFTER_SECONDS,
         secret_query_params: Iterable[str] = (),
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
@@ -184,11 +204,18 @@ class ThrottledRetryingClient:
             raise ValueError("max_response_bytes must be a positive integer")
         if not deadline_seconds > 0:
             raise ValueError("deadline_seconds must be positive")
+        if (
+            type(max_retry_after_seconds) not in (int, float)
+            or not math.isfinite(max_retry_after_seconds)
+            or not 0 <= max_retry_after_seconds <= 86_400
+        ):
+            raise ValueError("max_retry_after_seconds must be between 0 and 86400 seconds")
         self._min_interval = min_interval_seconds
         self._max_retries = max_retries
         self._follow_redirects = follow_redirects
         self._max_response_bytes = max_response_bytes
         self._deadline_seconds = deadline_seconds
+        self._max_retry_after_seconds = float(max_retry_after_seconds)
         self._secret_query_params = frozenset(name.lower() for name in secret_query_params)
         self._sleep = sleep
         self._monotonic = monotonic
@@ -272,6 +299,38 @@ class ThrottledRetryingClient:
 
         return re.sub(r"([?&])([^&=\s]+)=([^&#\s]*)", replace_named, redacted)
 
+    def _retry_after_seconds(self, response: httpx.Response) -> float | None:
+        """Parse Retry-After as a nonnegative delay; malformed values are absent."""
+        value = response.headers.get("retry-after")
+        if value is None:
+            return None
+        text = value.strip()
+        if text.isascii() and text.isdecimal():
+            # Even an overflowing delay is above the cap, not permission to retry.
+            return min(float(text), sys.float_info.max)
+        try:
+            retry_at = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if retry_at is None:
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=UTC)
+        now = self._now()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
+        try:
+            delay = (retry_at.astimezone(UTC) - now.astimezone(UTC)).total_seconds()
+        except OverflowError:
+            return None
+        if not math.isfinite(delay):
+            return None
+        return max(0.0, delay)
+
+    @staticmethod
+    def _seconds_text(seconds: float) -> str:
+        return f"{seconds:g}"
+
     def _open(
         self,
         url: str,
@@ -337,9 +396,21 @@ class ThrottledRetryingClient:
         diagnostic_url = self._diagnostic_url(url, params)
         secrets = self._secret_values(url, params)
         last_error = "unknown error"
+        retry_delay: float | None = None
+        last_retry_after: float | None = None
+        last_retry_status: int | None = None
         for attempt in range(self._max_retries + 1):
             if attempt > 0:
-                self._sleep(_BACKOFF_BASE_SECONDS * 2 ** (attempt - 1))
+                delay = (
+                    retry_delay
+                    if retry_delay is not None
+                    else _BACKOFF_BASE_SECONDS * 2 ** (attempt - 1)
+                )
+                if delay > 0:
+                    self._sleep(delay)
+            retry_delay = None
+            last_retry_after = None
+            last_retry_status = None
             self._throttle()
             started = self._monotonic()
             try:
@@ -348,6 +419,20 @@ class ThrottledRetryingClient:
                     status = response.status_code
                     if status in RETRYABLE_STATUS:
                         last_error = f"retryable status {status}"
+                        retry_after = self._retry_after_seconds(response)
+                        if retry_after is not None:
+                            last_retry_after = retry_after
+                            last_retry_status = status
+                            seconds = self._seconds_text(retry_after)
+                            if retry_after > self._max_retry_after_seconds:
+                                raise RetryLaterError(
+                                    f"GET {diagnostic_url} returned status {status} asking to "
+                                    f"retry after {seconds}s, above the "
+                                    f"{self._seconds_text(self._max_retry_after_seconds)}s cap",
+                                    retry_after_seconds=retry_after,
+                                    status_code=status,
+                                )
+                            retry_delay = retry_after
                         continue
                     if status >= 400:
                         raise HttpRequestError(f"GET {diagnostic_url} failed with status {status}")
@@ -392,6 +477,14 @@ class ThrottledRetryingClient:
             except _DeadlineExceeded:
                 last_error = f"response exceeded the {self._deadline_seconds}s deadline"
                 continue
-        raise HttpRequestError(
+        message = (
             f"GET {diagnostic_url} failed after {self._max_retries + 1} attempts ({last_error})"
         )
+        if last_retry_after is not None and last_retry_status is not None:
+            message += f"; retry after {self._seconds_text(last_retry_after)}s"
+            raise RetryLaterError(
+                message,
+                retry_after_seconds=last_retry_after,
+                status_code=last_retry_status,
+            )
+        raise HttpRequestError(message)

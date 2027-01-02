@@ -103,8 +103,18 @@ def test_request_and_cost():
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("status", [401, 429, 500, 503, 302])
-def test_http_failures_never_retry_or_expose_body(status):
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (401, "authentication_failed"),
+        (403, "authentication_failed"),
+        (429, "rate_limited"),
+        (500, "server_error"),
+        (503, "server_error"),
+        (302, "http_failure"),
+    ],
+)
+def test_http_failures_never_retry_or_expose_body(status, code):
     calls = []
 
     def handler(request):
@@ -114,8 +124,67 @@ def test_http_failures_never_retry_or_expose_body(status):
     with pytest.raises(OpenAIStructuredError) as caught:
         provider(handler).generate_structured(REQUEST)
     assert len(calls) == 1
+    assert caught.value.code == code
+    assert caught.value.status_code == status
     assert caught.value.estimated_cost_usd is None
     assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    ("error_type", "provider_code", "code"),
+    [
+        ("insufficient_quota", "insufficient_quota", "quota_exceeded"),
+        ("rate_limit_error", "rate_limit_exceeded", "rate_limited"),
+    ],
+)
+def test_rate_limit_error_type_distinguishes_quota_without_provider_text(
+    error_type, provider_code, code
+):
+    body = {
+        "error": {
+            "type": error_type,
+            "code": provider_code,
+            "message": f"{SECRET} hostile provider text",
+        }
+    }
+
+    def handler(_):
+        return httpx.Response(429, json=body, headers={"retry-after": "00000000017"})
+
+    with pytest.raises(OpenAIStructuredError) as caught:
+        provider(handler).generate_structured(REQUEST)
+    assert caught.value.code == code
+    assert caught.value.retry_after_seconds == 17.0
+    assert "hostile provider text" not in str(caught.value)
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+def test_incomplete_at_output_token_limit_is_distinct_and_metered():
+    data = response()
+    data["status"] = "incomplete"
+    data["incomplete_details"] = {"reason": "max_output_tokens"}
+    data["output"][0]["status"] = "incomplete"
+    with pytest.raises(OpenAIStructuredError) as caught:
+        provider(lambda _: httpx.Response(200, json=data)).generate_structured(REQUEST)
+    assert caught.value.code == "output_truncated"
+    assert caught.value.input_tokens == 20
+    assert caught.value.output_tokens == 5
+    assert caught.value.estimated_cost_usd == Decimal("0.000070")
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+def test_output_token_limit_without_usage_is_truncated_with_unknown_cost():
+    data = response()
+    data.pop("usage")
+    data["status"] = "incomplete"
+    data["incomplete_details"] = {"reason": "max_output_tokens"}
+    data["output"][0]["status"] = "incomplete"
+    with pytest.raises(OpenAIStructuredError) as caught:
+        provider(lambda _: httpx.Response(200, json=data)).generate_structured(REQUEST)
+    assert caught.value.code == "output_truncated"
+    assert caught.value.input_tokens is None
+    assert caught.value.output_tokens is None
+    assert caught.value.estimated_cost_usd is None
 
 
 def test_network_error_does_not_chain_hostile_diagnostics():
@@ -219,6 +288,14 @@ def test_duplicate_envelope_is_rejected():
         ("input_price_per_million", 2.0),
         ("max_response_bytes", True),
         ("max_response_bytes", 0),
+        ("timeout_seconds", 0),
+        ("timeout_seconds", True),
+        ("timeout_seconds", float("inf")),
+        ("timeout_seconds", 601),
+        ("deadline_seconds", 0),
+        ("deadline_seconds", True),
+        ("deadline_seconds", float("inf")),
+        ("deadline_seconds", 601),
     ],
 )
 def test_constructor_rejects_invalid_configuration(field, value):
@@ -309,6 +386,20 @@ def test_cost_ignores_ambient_decimal_precision():
             REQUEST
         )
     assert result.estimated_cost_usd == Decimal("0.000070")
+
+
+def test_http_timeout_is_configurable(monkeypatch):
+    calls = []
+    original = httpx.Client
+
+    def client(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    result = provider(lambda _: httpx.Response(200, json=response()), timeout_seconds=7.5)
+    assert result.generate_structured(REQUEST).parsed == {"value": "ok"}
+    assert calls[0]["timeout"] == httpx.Timeout(7.5, connect=5.0)
 
 
 def test_elapsed_body_deadline(monkeypatch):
