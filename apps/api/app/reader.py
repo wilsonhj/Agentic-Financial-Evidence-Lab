@@ -33,6 +33,7 @@ router = APIRouter(prefix="/v1", tags=["corpus"])
 _TARGET_DOCUMENT_SQL = """
     SELECT id, entity_id, form, accession, source_url, content_hash,
            published_at, filed_at, period_start, period_end, ingested_at,
+           accepted_at, public_at, public_at_basis, timestamp_precision,
            valid_from, valid_to
     FROM documents
     WHERE id = %s AND GREATEST(COALESCE(public_at, published_at), published_at) <= %s
