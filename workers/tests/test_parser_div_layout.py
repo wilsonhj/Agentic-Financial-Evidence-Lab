@@ -2616,6 +2616,23 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
         ("zoom:calc(0.01)", True),
         ("overflow:hidden;display:grid;grid-template:0 / 1fr", True),
         ("overflow:hidden;display:grid;grid-template-columns:1px 1px", True),
+        ("column-width:1px", True),
+        ("column-width:0", True),
+        ("column-width:0px", True),
+        ("columns:0", True),
+        ("column-count:0", False),
+        ("column-count:99", True),
+        ("columns:1px", True),
+        ("columns:99", True),
+        ("width:100px;columns:3", True),
+        ("columns:3", False),
+        ("columns:1px 3", False),
+        ("columns:99 200px", False),
+        ("column-width:1px;columns:3", False),
+        ("columns:99!important;column-count:3", True),
+        ("width:120px;column-count:3;column-gap:0", False),
+        ("width:120px;column-count:3;column-gap:normal", True),
+        ("width:120px;column-count:3;column-gap:20px", True),
         ("overflow:hidden;height:0.01in", True),
         ("overflow:hidden;height:1in", False),
         ("position:absolute;top:100dvh", True),
@@ -2835,6 +2852,15 @@ def test_the_first_of_two_equal_attributes_counts() -> None:
 def test_a_style_hides_when_it_does_or_may_hide(style: str, hidden: bool) -> None:
     html = f'<div style="{style}">Text.</div><p>Seen.</p>'
     assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
+
+
+def test_columns_need_room_for_words_after_the_gaps() -> None:
+    text = "Draft figure was 12 million."
+    for columns in ("column-width:1px", "column-count:99"):
+        assert _texts(_parse(f'<div style="{columns}">{text}</div>')) == []
+    body = f'<div style="columns:3">{text}</div>'
+    assert _texts(_parse(body)) == [text]
+    assert _texts(_parse(f'<div style="width:100px">{body}</div>')) == []
 
 
 def test_text_that_may_lie_over_other_text_is_not_cited() -> None:

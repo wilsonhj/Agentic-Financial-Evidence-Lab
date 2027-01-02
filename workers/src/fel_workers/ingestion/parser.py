@@ -1011,6 +1011,7 @@ class _Style:
     columns_wide: float = 0.0  # How wide its columns are together that tell,
     columns_told: bool = False  # and whether all do.
     balanced: int = 0  # Number of equal columns in an otherwise unstyled block.
+    text_columns: tuple[float, str, bool] | None = None  # Count, width, and a default gap.
     table_part: str = ""  # What part of a table it is shown as, unless something moves it.
     stretches: bool = False  # It gets wider for a long word.
     rigid: bool = False  # Its cells do not, or may not.
@@ -1670,6 +1671,31 @@ _UNITS_OF = {"%": _SHARE} | {
 def _unit_of(value: str) -> int:
     size = _SIZE.fullmatch(value)
     return _UNITS_OF.get(size[2], 0) if size else _INHERITED if value == "inherit" else 0
+
+
+def _column_sizes(name: str, value: str) -> dict[str, str]:
+    """The shorthand resets whichever of the count and width it omits."""
+    sizes: dict[str, str] = {}
+    parts = value.split(" ")
+    if len(parts) > (2 if name == "columns" else 1):
+        return {}
+    for part in parts:
+        if part in ("auto", "initial", "unset", "revert", "revert-layer"):
+            continue
+        if re.fullmatch(r"[+]?0*[1-9][0-9]*", part):
+            key = "column-count"
+        elif (size := _SIZE.fullmatch(part)) and size[2] in _PIXELS and size[2] != "%":
+            if not size[2] and float(size[1]):
+                return {}  # Only zero is a width without a unit.
+            key = "column-width"
+        else:
+            return {}
+        if key in sizes or name not in ("columns", key) or part.startswith("-"):
+            return {}
+        sizes[key] = part
+    for key in ("column-count", "column-width") if name == "columns" else (name,):
+        sizes.setdefault(key, "")
+    return sizes
 
 
 def _gap(value: str, gaps: list[str], most: int, at: int) -> float | None:
@@ -2890,6 +2916,11 @@ def _style(
                 if mark or not wins.get(part, (False, ""))[0]:
                     wins[part] = (bool(mark), setting)
             continue
+        if name in ("columns", "column-count", "column-width"):
+            style.doubtful |= "(" in value
+            for part, setting in _column_sizes(name, value).items():
+                if mark or not wins.get(part, (False, ""))[0]:
+                    wins[part] = (bool(mark), setting)
         ignored = name == "font" and not _font_size(name, value, unitless)[0]
         if name in ("font", "font-family") and not ignored and (mark or not faces[0]):
             if name == "font-family" and _UNTOLD.search(value):
@@ -3114,7 +3145,9 @@ def _style(
                 if for_two or name in (f"{way}-gap", f"grid-{way}-gap"):
                     far = _gap(value, gaps, 2 if for_two else 1, at)
                     if far is not None:
-                        apart_by.take(far, bool(mark), "(" not in value)
+                        # A normal gap between text columns is one em, not zero.
+                        normal = way == "column" and gaps[at] in _NO_GAP
+                        apart_by.take(None if normal else far, bool(mark), "(" not in value)
                         gap_units[way].take(_unit_of(gaps[at]), bool(mark), "(" not in value)
         if name == "border-spacing":
             gaps = value.split(" ")
@@ -3299,6 +3332,12 @@ def _style(
     style.papers = frozenset(papers) if painted else None
     style.veils = frozenset(veils)
     won = {name: value for name, (_, value) in wins.items()}
+    if won.get("column-count") or won.get("column-width"):
+        style.text_columns = (
+            float(won.get("column-count") or "inf"),
+            won.get("column-width", ""),
+            column_gap.total() is None,
+        )
     style.widths = {limit: width for limit, (_, width) in widths.items()}
     if tag in ("table", *_CELLS) and "" not in style.widths and "nowrap" not in attrs:
         told_wide = _told_width(attrs)
@@ -4336,6 +4375,21 @@ class _FilingHTMLParser(HTMLParser):
                 size and (size[2] in _ABSOLUTE_UNITS or not size[2]) for size in sizes
             )
             element.line_width = min(usual, 1e6 if told else max(800, line_width))
+            if style.text_columns and not style.lays:
+                count, measure, normal = style.text_columns
+                gap, unit = style.column_gap
+                if normal:
+                    gap = element.font_pixels
+                elif unit == _SHARE:
+                    gap *= element.line_width / 1000
+                room = element.line_width + gap
+                if measure:
+                    width = _line_width(
+                        measure, element.line_width, letter, unknown=_offset(measure, False)
+                    )
+                    count = min(count, max(1, room // (max(1, width) + gap)))
+                # At less than a short word per column, the words may overlap.
+                element.boxed |= count > 1 and room / count - gap < 2 * element.font_pixels
         if tag in _PLAIN_TAGS and tag != "table" and not (style.detached or host.style.grid):
             narrowed = style.widths or style.bases or style.cuts or style.beyond[_SHARE]
             element.spreads |= host.spreads and not (narrowed or style.bends)
