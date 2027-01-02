@@ -1122,6 +1122,7 @@ html:has(.demo-notice) {
 .fact-card h3 {
   font-size: 0.92rem;
   margin: 0 0 0.3rem;
+  overflow-wrap: anywhere;
 }
 
 .fact-card dl {
@@ -1139,13 +1140,11 @@ html:has(.demo-notice) {
 .fact-card dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
-  /* XBRL concept names (us-gaap:RevenueFrom...) carry no break opportunity.
-     Without this, one such token sets the panel's min-content width, and
-     because .evidence-panel declares overflow-y: auto, CSS promotes the
-     horizontal axis to auto as well — turning the sticky panel into an
-     unintended horizontal scroller that slices every heading and quote.
-     Same guard as .obs-meta dd. */
-  word-break: break-word;
+  /* XBRL concept, dimension, and value strings can be long tokens with no
+     natural break opportunity. `anywhere` (unlike legacy `word-break: break-word`)
+     also counts those breaks in min-content sizing, so one token cannot widen
+     the sticky panel or the whole mobile page. */
+  overflow-wrap: anywhere;
 }
 
 .fact-source {
