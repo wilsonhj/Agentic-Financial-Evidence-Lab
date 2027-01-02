@@ -15,9 +15,12 @@ import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
+import psycopg
 import pytest
 
+from fel_retrieval import LaneQuery, lanes
 from fel_retrieval_evals.metrics import QuestionOutcome
 from harness import retrieval_gate
 
@@ -185,3 +188,59 @@ def test_cli_end_to_end_is_deterministic_and_matches_golden(tmp_path: Path) -> N
 
     golden = json.loads(GOLDEN.read_text())
     assert _graded(report1) == _graded(golden)
+
+
+@pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
+def test_temporal_gate_detects_a_same_day_publication_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lane that filters on ``published_at`` alone must fail the temporal gate (#482).
+
+    The seed has questions whose cutoff falls on a filing's date but before the
+    filing was public. The old lane predicate admits those filings.
+    """
+    assert TEST_DATABASE_URL is not None
+    records = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)
+    plans = retrieval_gate._accession_plans(records)
+    quoted = {evidence["accession"] for record in records for evidence in record["evidence"]}
+    public_at = [plans[accession].public_at for accession in quoted]
+    traps = {
+        record["id"]
+        for record in records
+        for cutoff in [retrieval_gate._parse_dt(record["as_of"])]
+        if any(p.date() == cutoff.date() and cutoff < p for p in public_at)
+    }
+    # The revisions these questions list as future ones, 12 hours after the cutoff.
+    assert traps >= {"BM-0046", "BM-0047", "BM-0048", "BM-0049", "BM-0050"}
+    url = retrieval_gate.ensure_retrieval_gate_database(TEST_DATABASE_URL)
+    with psycopg.connect(url, autocommit=True) as conn:
+        built = retrieval_gate.build_and_index_corpus(
+            conn,
+            records,
+            questions_sha256=retrieval_gate._file_sha256(retrieval_gate.DEFAULT_QUESTIONS),
+        )
+
+        def leaking_questions() -> set[str]:
+            results = [
+                retrieval_gate.run_question(
+                    conn,
+                    entry,
+                    index_version_id=built.index_version_id,
+                    corpus_version_id=built.corpus_version_id,
+                )
+                for entry in built.manifest_entries
+            ]
+            return {r.diagnostic["id"] for r in results if r.outcome and not r.outcome.temporal_ok}
+
+        assert leaking_questions() == set()
+
+        correct = lanes._filter_clauses
+
+        def published_at_only(query: LaneQuery, *, kind: str | None) -> tuple[list[str], list[Any]]:
+            clauses, params = correct(query, kind=kind)
+            guard = "GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= %s"
+            assert clauses.count(guard) == 1
+            return ["d.published_at <= %s" if c == guard else c for c in clauses], params
+
+        monkeypatch.setattr(lanes, "_filter_clauses", published_at_only)
+        assert leaking_questions() == traps
