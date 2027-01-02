@@ -218,9 +218,10 @@ issue, a `workstreams.yaml` branch and allowed paths.
 #61 load gate on a dedicated database (independent of #324, blocked on a host)
 #108 hosted reader smoke (independent of #324, blocked on Railway + shared storage)
 
-#61 load accepted --+--> #62 wire isotonic-v1 + human labels (T0306, T0307, T0310)
-#177 live cutover --+    (needs both: M3-CONFIDENCE-GATE depends on M3-REVIEW and
-                         RELEASE-LIVE-CUTOVER, hosted credentials; never #61 alone)
+#61 functional review (#290/#306/#313)
+        +--> #62 offline scoring (#544) + policy contract (#547)
+             --> API pins, worker replay and review controls (mock-only)
+             --> #62 acceptance (two-reviewer labels and evaluation-only key)
         |
         +--> #362 hosted extraction worker service
         +--> #64 approved facts to model nodes, sparse scenarios (T0404, T0405)
@@ -232,6 +233,8 @@ issue, a `workstreams.yaml` branch and allowed paths.
                                 |
                                 +--> #68 audit, export, 300-question gate, release artifact
                                      (T0509–T0513, T0214b)
+
+#61 load acceptance + #65 model UI + #177 live cutover --> #68 release
 ```
 
 ### Known blockers
@@ -241,10 +244,11 @@ issue, a `workstreams.yaml` branch and allowed paths.
 | No per-user web session | Public business routes return 503 | Lead freezes #324, then an agent implements it |
 | ADR-0012 Proposed | Substituting for ADR-0002's model baseline | Benchmark evidence and an accepted substitution ADR. The OpenAI baseline remains accepted; user-bound authorization, durable usage wiring and live acceptance are still required (#324, #195, #177). |
 | No user-owned credential store | Billable provider calls | #324 custody, then #191 accounting |
-| #61 load gate unmet | Checking T0308/T0309, starting #62 | Dedicated database target, same workload, no threshold change |
+| #61 load gate unmet | Closing #61 and release performance evidence; no longer blocks #62 dispatch (ADR-0037) | Dedicated database target, same workload, no threshold change |
 | #108 hosted smoke not run | Closing the production reader path | Railway target, shared storage, lead-provisioned credentials |
 | Live corpus and retrieval gates | T0112, T0215, release section 19.6 | #177 after credentials and the embeddings choice |
-| Human labels for calibration | T0306/T0310 | #62 after #61 and a real adjudication set; synthetic fixtures are not that set |
+| Evaluation key pending | #62 live smoke only | Owner provisions `FEL_EVAL_OPENAI_API_KEY` under ADR-0037 |
+| Human labels for calibration | T0306/T0310 | A real adjudication set inside #62; synthetic fixtures are not that set |
 | No live model bound for extraction | Hosted extraction runs (#362) | #62, then the #362 Railway service |
 | Calculation engine not integrated | M4/M5 product | #64 after #62; do not import the engine from a UI mock and call it done |
 

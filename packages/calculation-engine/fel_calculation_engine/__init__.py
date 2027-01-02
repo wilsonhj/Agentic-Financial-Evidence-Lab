@@ -66,9 +66,16 @@ from fel_calculation_engine.periods import (
     PeriodKind,
     parse_period,
 )
+from fel_calculation_engine.persistence import (
+    CALCULATION_VERSION,
+    edge_projection_rows,
+    node_projection_rows,
+    verify_projection_rows,
+)
 from fel_calculation_engine.rounding import minor_unit_quantum
 from fel_calculation_engine.scenario import Scenario, apply_scenario
 from fel_calculation_engine.snapshot import GraphSnapshot
+from fel_calculation_engine.snapshot_codec import decode_snapshot
 from fel_calculation_engine.store import InMemorySnapshotStore, SnapshotStore
 from fel_calculation_engine.synthetic import build_synthetic_model
 from fel_calculation_engine.telemetry import LoggingSink, RecordingSink, TelemetrySink
@@ -96,6 +103,7 @@ __all__ = [
     "evaluate_formula",
     "rewrite_formula_references",
     "ExpressionFormulaNode",
+    "CALCULATION_VERSION",
     "CALC_CONTEXT",
     "COUNT",
     "PERCENT",
@@ -155,8 +163,12 @@ __all__ = [
     "canonical_json",
     "content_hash",
     "currency",
+    "decode_snapshot",
+    "edge_projection_rows",
     "evaluate",
     "minor_unit_quantum",
+    "node_projection_rows",
     "parse_period",
     "require_decimal",
+    "verify_projection_rows",
 ]
