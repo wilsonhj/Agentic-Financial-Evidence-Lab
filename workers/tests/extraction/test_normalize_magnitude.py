@@ -355,6 +355,7 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("Revenue of $45,200 (in thousands), including $1.2 million from acquisitions", "45200", 6),
         ("a $100 million percentage-of-completion contract", "100", 9),
         ("$100 million BP investment", "100", 9),
+        ("FY2025 (in millions), sales $3 million", "2025", 6),
     ],
 )
 def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:
@@ -368,12 +369,14 @@ def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: i
     ("raw", "value", "scale"),
     [
         ("$100 million", "100", 6),
+        ("FY2026 (in millions): 100", "100", 6),
         ("$100 million", "100000000", 0),
         ("$4.2 million", "4200", 3),
         ("$(4.2) million", "-4.2", 6),
         ("$4,200", "4200", 3),
         ("Revenue of $45,200 (in thousands), including $1.2 million from acquisitions", "45200", 3),
         ("12,500 customers generating $5 million", "12500", 0),
+        ("Net loss (45,200) (in thousands), including $1.2 million in costs", "-45200", 3),
         ("no number here", "100", 9),
     ],
 )
@@ -387,6 +390,10 @@ def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, sc
     ("raw", "unit", "value"),
     [
         ("Ten customers with ARR above $100k", "count", "10"),
+        ("Ten subscribers with ARR above $100k", "subscribers", "10"),
+        ("Two customers, each with more than 1 million users", "count", "2"),
+        ("Up 150 bps on 5 million subscriptions", "BPS", "150"),
+        ("Up 150 bps on 5 million subscriptions", "basis points", "150"),
         ("Ten customers with ARR above 100k USD", "count", "10"),
         ("Ten customers with ARR above 100k USD.", "count", "10"),
         ("Ten customers with ARR of $50-100k", "count", "10"),
@@ -403,6 +410,38 @@ def test_nonmonetary_field_is_not_scaled_by_a_dollar_amount(
 ) -> None:
     out = normalize_payload(_kpi(raw_value=raw, unit=unit, value=value, scale=0, currency=None))
     assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+def test_guidance_floor_does_not_require_a_ceiling() -> None:
+    out = normalize_payload(
+        _kpi(kind="guidance", shape="floor", raw_value="at least $2 million", low="2", scale=6)
+    )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+def test_eps_in_cents_is_not_contradicted_by_revenue() -> None:
+    out = normalize_payload(
+        _kpi(
+            raw_value="EPS 85 cents on revenue of $100 million",
+            unit="USD/share",
+            value="0.85",
+            scale=0,
+        )
+    )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+def test_separate_dollar_metric_does_not_hide_sized_count() -> None:
+    out = normalize_payload(
+        _kpi(
+            raw_value="Customers: 2 million — $100 million revenue",
+            unit="count",
+            value="2",
+            scale=9,
+            currency=None,
+        )
+    )
+    assert any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
 
 
 @pytest.mark.parametrize("scale", [0, 3, 6])
@@ -425,6 +464,7 @@ def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int, compa
     ("raw", "low", "high", "scale", "blocked"),
     [
         ("$120 million to $125 million", "120", "125", 6, []),
+        ("Revenue $100 million to $120 million and EPS $0.50 to $0.60", "0.50", "0.60", 0, []),
         ("$120 to $125 million", "120", "125", 6, []),
         ("$120-$125 million", "120", "125", 6, []),
         ("between $120 and $125 million", "120", "125", 6, []),
@@ -440,6 +480,9 @@ def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int, compa
         ("Revenue $120M ± $2M with capex $3M–$5M", "118", "122", 6, []),
         ("Revenue $120M ± $2M with capex $3M–$5M", "118", "122", 9, ["low", "high"]),
         ("$50,000 to $1.2 million", "0.5", "1.2", 6, ["low"]),
+        ("$500 to $1 million", "500", "1 million", 0, []),
+        ("$500 to $1 million", "500", "1", 6, ["low"]),
+        ("a loss of $500 to $1 million", "-500", "-1", 6, []),
         ("$50,000 to $1.2 million", "0.05", "1.2", 6, []),
         ("$0 to $5 million", "0", "5", 6, []),
         ("$900,000 to $1.2 million", "900", "1200", 3, []),

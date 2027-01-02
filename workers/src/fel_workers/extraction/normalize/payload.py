@@ -8,7 +8,7 @@ from decimal import Decimal
 from itertools import pairwise
 from typing import Any
 
-from fel_ontology.units import canonical_unit
+from fel_ontology.units import canonical_unit, is_monetary_unit
 from fel_workers.extraction.normalize.currency import normalize_currency
 from fel_workers.extraction.normalize.dimensions import normalize_dimensions
 from fel_workers.extraction.normalize.numeric import (
@@ -210,7 +210,16 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
         # A magnitude word beside a rate ("78% of $100 million") sizes
         # some other figure.
         unit = canonical_unit(out["unit"])
-        if unit not in {"percent", "percentage_points", "ratio", "pure", "bps"}:
+        if str(unit).casefold() not in {
+            "percent",
+            "percentage_points",
+            "ratio",
+            "pure",
+            "bp",
+            "bps",
+            "basis point",
+            "basis points",
+        }:
             blockers = _magnitude_blockers(out["raw_value"], restated, common_scale, unit)
 
     # Re-normalizing a normalized payload is a no-op: the mantissa carries no
@@ -236,7 +245,8 @@ def _magnitude_blockers(
     """
     stated = stated_magnitudes(
         raw_value,
-        exclude_currency=unit in {"count", "customers", "shares"},
+        exclude_currency=not is_monetary_unit(unit),
+        positive_range=list(mantissas) == ["low", "high"] and min(mantissas.values()) >= 0,
     )
     if not stated:
         return []
@@ -246,14 +256,11 @@ def _magnitude_blockers(
     candidates = {key: stated for key in mantissas}
     # The first end can be in full units ("$50,000 to $1.2 million").
     # A midpoint and tolerance can describe a different range in the same text.
-    ranges = [
-        (left, right)
-        for left, right in pairwise(stated)
-        if left.opens_range and (left.sized or right.sized)
-    ]
+    ranges = [(left, right) for left, right in pairwise(stated) if left.opens_range]
     if (
         list(mantissas) == ["low", "high"]
         and len(ranges) == 1
+        and (ranges[0][0].sized or ranges[0][1].sized)
         and not _TOLERANCE_RE.search(raw_value)
     ):
         low, high = ranges[0]

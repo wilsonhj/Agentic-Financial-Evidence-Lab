@@ -92,9 +92,27 @@ _WHITESPACE_RUN_RE = re.compile(r"\s+")
 _PERCENT_LABEL_RE = re.compile(
     r"[\s-]*(?:percent(?:age)?|pct|bps?|basis[\s-]+points?)\b", re.IGNORECASE
 )
-_FISCAL_YEAR_RE = re.compile(r"\b(?:fiscal(?:\s+year)?|fy)\s+\d{4}\b", re.IGNORECASE)
+_FISCAL_YEAR_RE = re.compile(r"\b(?:fiscal(?:\s+year)?|fy)\s*\d{4}\b", re.IGNORECASE)
+_CENTS_RE = re.compile(r"\s*cents?\b", re.IGNORECASE)
+_COUNT_WORDS = (
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+)
+_COUNT_WORD_RE = re.compile(
+    r"\b(" + "|".join(_COUNT_WORDS) + r")(?=\s+(?:customers?|subscribers?|shares?|users?)\b)",
+    re.IGNORECASE,
+)
 _TABLE_SCALE_RE = re.compile(
-    r"(?<=\d)\s*\(\s*in\s+(thousand|million|billion|trillion)s?\s*\)", re.IGNORECASE
+    r"(?<=\d)\)?\s*\(\s*in\s+(thousand|million|billion|trillion)s?\s*\)", re.IGNORECASE
 )
 _TRAILING_CURRENCY_RE = re.compile(r"\s*\$(?!\s*[-+(]?\s*\.?\d)")
 
@@ -332,12 +350,18 @@ def _currency_bounds(text: str, matches: list[re.Match[str]], between: bool) -> 
     for i, (left, right) in enumerate(pairwise(matches)):
         if i in marked or i + 1 in marked:
             gap = text[left.end() : right.start("body")].replace("$", "")
+            # "Customers: 2 million — $100 million revenue" is not a
+            # currency range. The first figure already has its own scale.
+            if i not in marked and left.group("suffix") and gap.strip() in {"-", "–", "—"}:
+                continue
             if _joined_bounds(gap, between):
                 marked.update((i, i + 1))
     return marked
 
 
-def stated_magnitudes(raw_value: str, *, exclude_currency: bool = False) -> list[StatedAmount]:
+def stated_magnitudes(
+    raw_value: str, *, exclude_currency: bool = False, positive_range: bool = False
+) -> list[StatedAmount]:
     """Unsigned full amounts in ``raw_value``, in text order.
 
     Numbers glued to a letter ('FY2026', 'Q3') are period labels, not amounts.
@@ -350,6 +374,8 @@ def stated_magnitudes(raw_value: str, *, exclude_currency: bool = False) -> list
     text = raw_value.replace("%", " percent ").replace("％", " percent ")
     # A fiscal year before a dash is a label, not a bound sharing a suffix.
     text = _FISCAL_YEAR_RE.sub("fiscal", text)
+    if exclude_currency:
+        text = _COUNT_WORD_RE.sub(lambda m: str(_COUNT_WORDS.index(m[1].lower())), text)
     # Retain currency markers for nonmonetary rows so "$100k" cannot
     # substantiate (or contradict) a customer count in the same sentence.
     cleaned = _CURRENCY_MARKER_RE.sub("$" if exclude_currency else _remove_currency_markers, text)
@@ -381,11 +407,16 @@ def stated_magnitudes(raw_value: str, *, exclude_currency: bool = False) -> list
             bound = Decimal(following.group("body").replace(",", ""))
             # '$900,000 to $1.2 million': the first figure is already in full.
             # Zero says nothing about that: '($20) to $0 million' shares the word.
-            if bound and Decimal(match.group("body").replace(",", "")) >= shift_decimal(bound, 3):
+            first = Decimal(match.group("body").replace(",", ""))
+            # Sharing the suffix in "$500 to $1 million" would invert a
+            # positive range. Losses can legitimately decrease in magnitude.
+            if bound and (first >= shift_decimal(bound, 3) or (positive_range and first > bound)):
                 scale = 0
         start = match.start("body")
         if suffix or not cleaned[start - 1 : start].isalpha():
             amount = shift_decimal(Decimal(match.group("body").replace(",", "")), scale)
+            if not scale and _CENTS_RE.match(cleaned, match.end()):
+                amount = shift_decimal(amount, -2)
             magnitudes.append(StatedAmount(amount, bool(scale), opens_range))
         following = match
     return magnitudes[::-1] if any(item.sized for item in magnitudes) else []
