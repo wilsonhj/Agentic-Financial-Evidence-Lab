@@ -980,7 +980,7 @@ def test_parallel_columns_consume_one_row_per_group(layout: str) -> None:
         assert "Later." not in _texts(_parse(vertical.format(column * 3)))
 
 
-@pytest.mark.parametrize("columns", ["columns:3", "column-count: 3;"])
+@pytest.mark.parametrize("columns", ["columns:3", "column-count: 3;", "-webkit-columns:3"])
 def test_balanced_columns_share_the_height_of_plain_lines(columns: str) -> None:
     page = (
         '<div style="height:200px;overflow:hidden"><div style="{}">{}</div>'
@@ -2854,13 +2854,25 @@ def test_a_style_hides_when_it_does_or_may_hide(style: str, hidden: bool) -> Non
     assert _texts(_parse(html)) == (["Seen."] if hidden else ["Text.", "Seen."])
 
 
-def test_columns_need_room_for_words_after_the_gaps() -> None:
+@pytest.mark.parametrize("prefix", ["", "-webkit-"])
+def test_columns_need_room_for_words_after_the_gaps(prefix: str) -> None:
     text = "Draft figure was 12 million."
-    for columns in ("column-width:1px", "column-count:99"):
-        assert _texts(_parse(f'<div style="{columns}">{text}</div>')) == []
-    body = f'<div style="columns:3">{text}</div>'
+    for columns in ("column-width:1px", "column-count:99", "columns:99"):
+        assert _texts(_parse(f'<div style="{prefix}{columns}">{text}</div>')) == []
+    body = f'<div style="{prefix}columns:3">{text}</div>'
     assert _texts(_parse(body)) == [text]
     assert _texts(_parse(f'<div style="width:100px">{body}</div>')) == []
+    for gap, expected in ((0, [text]), (20, [])):
+        style = f"width:120px;columns:3;{prefix}column-gap:{gap}px"
+        assert _texts(_parse(f'<div style="{style}">{text}</div>')) == expected
+
+
+def test_nested_columns_use_the_width_of_one_outer_column() -> None:
+    text = "Draft figure was 12 million."
+    body = f'<div style="columns:8">{text}</div>'
+    assert _texts(_parse(body)) == [text]
+    assert _texts(_parse(f'<div style="columns:8">{body}</div>')) == []
+    assert _texts(_parse(f'<div style="columns:2">{body}</div>')) == [text]
 
 
 def test_text_that_may_lie_over_other_text_is_not_cited() -> None:

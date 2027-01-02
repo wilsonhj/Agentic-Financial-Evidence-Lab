@@ -510,7 +510,9 @@ _VALID = {
         r"|initial|inherit|unset|revert(?:-layer)?|\?"
     ),
 }
-_PREFIXED = re.compile("^-webkit-(?=(?:flex-(?:direction|flow|wrap)|order)$)")
+_PREFIXED = re.compile(
+    "^-webkit-(?=(?:flex-(?:direction|flow|wrap)|order|columns|column-(?:count|width|gap))$)"
+)
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _SIDE = re.compile(rf"0|auto|{_NUMBER}(?:p[txc]|in|cm|mm|q|r?em|ex|ch|%)")
 # The CSS properties that move text to the left or right, by what they move.
@@ -605,7 +607,7 @@ _NEVER_SHRINKS = re.compile(rf"none|[0-9.]+ {_NO_SHRINK}(?: .+)?")
 # The width of a box with one of these is not worked out from what it holds.
 _BENDS = re.compile(r"all|aspect-ratio|contain(?:er(?:-type)?)?|.*(?:column(?:s|-.+)|writing-mode)")
 _PLAIN_COLUMNS = re.compile(
-    r"\s*(?:columns|column-count)\s*:\s*([2-9]|[1-9][0-9])\s*(?:;\s*)?", re.ASCII
+    r"\s*(?:-webkit-)?(?:columns|column-count)\s*:\s*([2-9]|[1-9][0-9])\s*(?:;\s*)?", re.ASCII
 )
 # What a browser surely takes as a flex shorthand, if it knows the unit.
 _SURE_FLEX = re.compile(
@@ -1258,6 +1260,7 @@ class _OpenElement:
     rough: bool = False  # Its text may have any height.
     line_width: float = 800  # How many pixels its lines may be wide,
     letter: float = 1.0  # and how large its letters, next to the usual ones.
+    column_width: float | None = None  # Inside one text column, not the whole box.
     white_space: str = "normal"
     splits: dict[str, bool] = field(default_factory=dict)  # As above, with those around it.
     starts_line: bool = False  # What follows it stands on a new line.
@@ -4346,7 +4349,8 @@ class _FilingHTMLParser(HTMLParser):
                 told_gap = _told_width(dict(element.attrs), "cellspacing") or "2"
                 style.cells_apart = min(float(told_gap.rstrip("%px")), 1e6)
             style.cells_join &= style.joined is not None
-        element.line_width = line_width = host.line_width
+        line_width = host.column_width if host.column_width is not None else host.line_width
+        element.line_width = line_width
         if in_box:
             sides = style.inset
             if tag in _SIDE_SPACE and host.limited_at >= 0:
@@ -4389,7 +4393,9 @@ class _FilingHTMLParser(HTMLParser):
                     )
                     count = min(count, max(1, room // (max(1, width) + gap)))
                 # At less than a short word per column, the words may overlap.
-                element.boxed |= count > 1 and room / count - gap < 2 * element.font_pixels
+                if count > 1:
+                    element.column_width = max(0, room / count - gap)
+                    element.boxed |= element.column_width < 2 * element.font_pixels
         if tag in _PLAIN_TAGS and tag != "table" and not (style.detached or host.style.grid):
             narrowed = style.widths or style.bases or style.cuts or style.beyond[_SHARE]
             element.spreads |= host.spreads and not (narrowed or style.bends)
