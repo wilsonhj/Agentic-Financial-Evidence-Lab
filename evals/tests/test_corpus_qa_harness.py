@@ -35,7 +35,11 @@ from psycopg import conninfo
 
 from fel_providers.mocks import MockStorageProvider
 from fel_workers import queue
-from fel_workers.consumer import entity_id_for_cik, run_worker
+from fel_workers.consumer import (
+    INGESTION_QUARANTINED_JOB_CODE,
+    entity_id_for_cik,
+    run_worker,
+)
 from fel_workers.ingestion.discovery import (
     JOB_KIND_SEC_DISCOVERY,
     JOB_KIND_SEC_FILING_FETCH,
@@ -48,6 +52,7 @@ from harness.corpus_qa import (
     DEFAULT_COHORT_PATH,
     RATE_UNAVAILABLE,
     HarnessError,
+    JobsSummary,
     collect_job_outcomes,
     ensure_disposable_reset_target,
     evaluate_acceptance,
@@ -73,6 +78,7 @@ EXPECTED_RESTATED = 8
 EXPECTED_QUARANTINE_DISTRIBUTION = {"UNKNOWN_CONTEXT": 3, "UNKNOWN_FORMAT": 3}
 EXPECTED_INLINE_FACT_TAGS = EXPECTED_PARSED * 6
 EXPECTED_JOBS = 70  # 20 discovery + 50 fetch
+EXPECTED_SUCCEEDED_JOBS = EXPECTED_JOBS - EXPECTED_QUARANTINED
 
 
 def _cohort_tickers() -> list[str]:
@@ -257,14 +263,20 @@ def test_synthetic_run_records_per_job_terminal_outcomes(
     jobs = synthetic_report["pipeline"]["jobs"]
     assert jobs["discovery_expected"] == EXPECTED_ISSUERS
     assert jobs["fetch_expected"] == EXPECTED_DOCUMENTS
-    assert jobs["terminal_counts"] == {"succeeded": EXPECTED_JOBS}
+    assert jobs["terminal_counts"] == {
+        "failed": EXPECTED_QUARANTINED,
+        "succeeded": EXPECTED_SUCCEEDED_JOBS,
+    }
     assert jobs["pending"] == 0
     assert jobs["missing_fetch_jobs"] == []
     assert jobs["backlog_after_run"] == 0
-    assert jobs["failures"] == []
+    assert len(jobs["failures"]) == EXPECTED_QUARANTINED
+    for failure in jobs["failures"]:
+        assert failure["status"] == "failed"
+        assert failure["error_code"] == INGESTION_QUARANTINED_JOB_CODE
     assert jobs["surplus_fetch_jobs"] == []
     assert jobs["stale_fetch_jobs"] == []
-    assert synthetic_report["pipeline"]["jobs_completed"] == EXPECTED_JOBS
+    assert synthetic_report["pipeline"]["jobs_completed"] == EXPECTED_SUCCEEDED_JOBS
 
 
 def test_synthetic_run_is_never_acceptance_grade(synthetic_report: dict[str, Any]) -> None:
@@ -388,8 +400,11 @@ def test_reset_rerun_reproduces_identical_metrics(
     assert first["cohort"] == second["cohort"]
     assert first["run"]["run_id"] != second["run"]["run_id"]
     # Each pass starts from an empty queue, so both fully re-execute.
-    assert second["pipeline"]["jobs_completed"] == EXPECTED_JOBS
-    assert second["pipeline"]["jobs"]["terminal_counts"] == {"succeeded": EXPECTED_JOBS}
+    assert second["pipeline"]["jobs_completed"] == EXPECTED_SUCCEEDED_JOBS
+    assert second["pipeline"]["jobs"]["terminal_counts"] == {
+        "failed": EXPECTED_QUARANTINED,
+        "succeeded": EXPECTED_SUCCEEDED_JOBS,
+    }
 
 
 def test_cohort_file_is_never_modified(qa_database_url: str, tmp_path: pathlib.Path) -> None:
@@ -670,6 +685,40 @@ def test_failed_fetch_jobs_are_a_run_failure_with_recorded_errors(
         assert "synthetic outage" in str(failure["error"])
         assert failure["accession"]
     assert report["cohort"]["path"] == str(cohort_path)
+
+
+def test_terminal_quarantine_run_failure_classification() -> None:
+    """Issue #479 meets issue #481: an expected terminal quarantine is a
+    measured corpus outcome, while the same outcome on a surplus accession is
+    outside the metrics scope and therefore still a run failure."""
+    quarantined = {
+        "job_id": "job-1",
+        "kind": JOB_KIND_SEC_FILING_FETCH,
+        "status": "failed",
+        "accession": "0000000000-26-000001",
+        "cik": "0000000000",
+        "error": "ingestion quarantined",
+        "error_code": INGESTION_QUARANTINED_JOB_CODE,
+    }
+
+    def summary(
+        *, failures: tuple[dict[str, Any], ...], surplus: tuple[dict[str, Any], ...]
+    ) -> JobsSummary:
+        return JobsSummary(
+            discovery_expected=1,
+            fetch_expected=1,
+            terminal_counts={"failed": 1},
+            pending=0,
+            missing_accessions=(),
+            backlog_after_run=0,
+            failures=failures,
+            surplus=surplus,
+            stale_accessions=(),
+        )
+
+    assert run_failure_reasons(summary(failures=(quarantined,), surplus=())) == []
+    surplus_reasons = run_failure_reasons(summary(failures=(), surplus=(quarantined,)))
+    assert any("surplus fetch job" in reason for reason in surplus_reasons)
 
 
 # ---------------------------------------------------------------------------

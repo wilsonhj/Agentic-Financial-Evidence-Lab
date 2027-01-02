@@ -63,6 +63,7 @@ from fel_workers.ingestion.discovery import (
     JOB_KIND_SEC_FILING_FETCH,
     run_discovery_job,
 )
+from fel_workers.ingestion.errors import ReasonCode
 from fel_workers.ingestion.pin_guard import PublishedPinMutationError
 from fel_workers.ingestion.pipeline import IngestionOutcome, ingest_filing
 from fel_workers.ingestion.publication import UNKNOWN_PUBLICATION, derive_publication
@@ -70,6 +71,7 @@ from fel_workers.storage import apply_worker_db_role
 
 __all__ = [
     "DEFAULT_QUEUE",
+    "INGESTION_QUARANTINED_JOB_CODE",
     "LeaseHeartbeat",
     "entity_id_for_cik",
     "handle_sec_filing_fetch",
@@ -79,6 +81,12 @@ __all__ = [
 log = logging.getLogger("fel_workers.consumer")
 
 DEFAULT_QUEUE = "ingestion"
+
+# Queue status has no ingestion-specific terminal value, so a filing
+# quarantine is a dead-lettered failure with this bounded cause. The failure is
+# permanent only for the job's parser/normalizer versions; a versioned fetch key
+# is the supported recovery path after either version changes.
+INGESTION_QUARANTINED_JOB_CODE = "INGESTION_QUARANTINED"
 
 # Beat well under queue.HEARTBEAT_STALE_SECONDS (60s) so a healthy worker's
 # claim is always fresh when a reaper looks at it.
@@ -352,6 +360,27 @@ def _extraction_job_reason(
     )
 
 
+def _ingestion_quarantine_job_reason(outcome: IngestionOutcome) -> str | None:
+    """Bounded queue reason for an ingestion outcome that represents quarantine.
+
+    A replayed quarantine is reported by the pipeline as ``noop`` with the
+    recorded reason code, so the reason code — not only the outcome status —
+    selects the terminal failure. The diagnostic can contain filing text and
+    stays inside ``ingestion_quarantine``, which is not tenant-readable.
+    """
+    if outcome.status != "quarantined" and outcome.reason_code is None:
+        return None
+    try:
+        reason_code = ReasonCode(outcome.reason_code or "").value
+    except ValueError:
+        reason_code = "UNKNOWN_QUARANTINE_REASON"
+    return (
+        f"ingestion quarantined; reason_code={reason_code}; "
+        "not retried under unchanged parser/normalizer versions; "
+        "diagnostic retained in ingestion_quarantine"
+    )
+
+
 def run_worker(
     conn: psycopg.Connection[Any],
     storage: StorageProvider,
@@ -500,6 +529,7 @@ def run_worker(
         # A terminal write other than `complete`, decided by the handler result:
         # ("dead_letter" | "cancel", redacted-at-the-sink reason).
         verdict: tuple[str, str] | None = None
+        verdict_error_code: str | None = None
         heartbeat = LeaseHeartbeat(
             connection_factory,
             job,
@@ -635,6 +665,10 @@ def run_worker(
                     outcome.status,
                     outcome.reason_code or "ok",
                 )
+                quarantine_reason = _ingestion_quarantine_job_reason(outcome)
+                if quarantine_reason is not None:
+                    verdict = ("dead_letter", quarantine_reason)
+                    verdict_error_code = INGESTION_QUARANTINED_JOB_CODE
         except queue.PermanentFailure as exc:
             # The handler says this job can never succeed, so the remaining
             # attempts would only repeat the failure. Ordered before the
@@ -698,7 +732,12 @@ def run_worker(
             written = (
                 queue.cancel(conn, job, reason)
                 if write == "cancel"
-                else queue.dead_letter(conn, job, reason)
+                else queue.dead_letter(
+                    conn,
+                    job,
+                    reason,
+                    code=verdict_error_code or "JOB_DEAD_LETTERED",
+                )
             )
             if not written:
                 log.warning("lease lost during job %s; result discarded", job.id)
