@@ -1263,6 +1263,7 @@ class _OpenElement:
     line_width: float = 800  # How many pixels its lines may be wide,
     letter: float = 1.0  # and how large its letters, next to the usual ones.
     column_width: float | None = None  # Inside one text column, not the whole box.
+    span_width: float | None = None  # That of the box around it whose columns one may span.
     white_space: str = "normal"
     splits: dict[str, bool] = field(default_factory=dict)  # As above, with those around it.
     starts_line: bool = False  # What follows it stands on a new line.
@@ -4356,7 +4357,12 @@ class _FilingHTMLParser(HTMLParser):
                 told_gap = _told_width(dict(element.attrs), "cellspacing") or "2"
                 style.cells_apart = min(float(told_gap.rstrip("%px")), 1e6)
             style.cells_join &= style.joined is not None
-        line_width = host.line_width if style.spans_columns else host.text_width
+        line_width = host.text_width
+        if host.span_width is not None:
+            if style.spans_columns:
+                line_width = host.span_width
+            if tag in _PLAIN_TAGS and not any(name == "style" for name, _ in element.attrs):
+                element.span_width = host.span_width  # A style may keep what is inside apart.
         element.line_width = line_width
         if in_box:
             sides = style.inset
@@ -4387,6 +4393,7 @@ class _FilingHTMLParser(HTMLParser):
             )
             element.line_width = min(usual, 1e6 if told else max(800, line_width))
             if style.text_columns and not style.lays:
+                element.span_width = element.line_width
                 count, measure, normal = style.text_columns
                 gap, unit = style.column_gap
                 if normal:

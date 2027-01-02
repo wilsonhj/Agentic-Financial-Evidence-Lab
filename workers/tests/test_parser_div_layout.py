@@ -6299,6 +6299,25 @@ def test_leading_inline_fact_is_part_of_the_same_overlapping_line() -> None:
     assert _texts(_parse(f"{low}{other}<div>Next.</div>")) == ["Next."]
 
 
+@pytest.mark.parametrize(
+    ("between", "shows"),
+    [
+        ("<div>{}</div>", True),
+        ("<div><section>{}</section></div>", True),
+        ('<div style="overflow:hidden">{}</div>', False),
+        ('<div style="float:left">{}</div>', False),
+        ('<div style="display:flow-root"><div>{}</div></div>', False),
+        ('<div style="columns:2"><div>{}</div></div>', False),
+    ],
+)
+def test_a_deeper_spanner_has_the_whole_width_through_plain_blocks(
+    between: str, shows: bool
+) -> None:
+    spanner = '<div style="column-span:all;columns:8">Revenue grew.</div>'
+    page = f'<div style="columns:8">{between.format(spanner)}</div>'
+    assert _texts(_parse(page)) == (["Revenue grew."] if shows else [])
+
+
 def test_zero_line_height_directly_inside_columns_uses_one_column_width() -> None:
     text = "Revenue grew and costs fell in the quarter."
     page = '<div style="{};line-height:0">{}</div>'
