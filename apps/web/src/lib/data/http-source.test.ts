@@ -438,10 +438,18 @@ describe("HttpEvidenceSource document listing", () => {
       public_at_basis: "acceptance",
       timestamp_precision: "second",
     } satisfies DocumentMeta;
-    const fetchImpl = vi.fn(async () => jsonResponse([document]));
-    await expect(
-      makeSource(fetchImpl as unknown as typeof fetch, { asOf: AS_OF }).listDocuments(ENTITY_A),
-    ).rejects.toBeInstanceOf(EvidenceContractError);
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify([document]), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-FEL-Page-Limit": "50" },
+        }),
+    );
+    const request = makeSource(fetchImpl as unknown as typeof fetch, {
+      asOf: AS_OF,
+    }).listDocuments(ENTITY_A);
+    await expect(request).rejects.toBeInstanceOf(EvidenceContractError);
+    await expect(request).rejects.toThrow(/cutoff scope/);
   });
 
   it("falls back to published_at when public_at is unknown", async () => {
