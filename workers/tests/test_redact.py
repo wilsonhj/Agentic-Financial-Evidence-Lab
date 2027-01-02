@@ -77,7 +77,15 @@ def test_masked_closer_does_not_expose_the_next_model_literal(quote: str) -> Non
 @pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
 @pytest.mark.parametrize(
     "assignment",
-    ["api_keys=['FAKE']", "tokens=[FAKE]", "passwords=[FAKE, OTHER]", "secrets=[FAKE]"],
+    [
+        "api_keys=['FAKE']",
+        "tokens=[FAKE]",
+        "passwords=[FAKE, OTHER]",
+        "secrets=[FAKE]",
+        "secrets_list=[FAKE]",
+        "passwords_list=[FAKE]",
+        "secretValues=[FAKE, OTHER]",
+    ],
 )
 def test_plural_credential_lists_are_masked_through_line_end(redact, assignment: str) -> None:
     assert redact(f"{assignment}\nnext line kept") == "[redacted] next line kept"
