@@ -34,7 +34,7 @@ citation generation (that is `apps/api`'s generation stage). Of the five
 | Gate | Status | Basis |
 |---|---|---|
 | `recall_at_10` | **computed** | Gold ids are the deterministic item ids (`fel_retrieval.ids.item_id`) of the passages built from each answerable question's own evidence quotes. Unanswerable (negative) questions vacuously pass — there is no gold to find. |
-| `temporal_validity` | **computed** | True for a question when every one of its fused candidates carries `published_at <= as_of` — the same cutoff guard `fel_retrieval.lanes` enforces in SQL, checked here from the pipeline's actual output. |
+| `temporal_validity` | **computed** | True for a question when every one of its fused candidates was public at or before `as_of`. The publication instant is `GREATEST(COALESCE(public_at, published_at), published_at)` (ADR-0034), the cutoff `fel_retrieval.lanes` enforces in SQL, read back here from the documents behind the pipeline's actual output. |
 | `numeric_accuracy` | not evaluable | Requires a generated numeric claim; none exists without a generation stage. |
 | `entailment_precision` | not evaluable | Requires generated claims + citations to grade for entailment; none exist. |
 | `citation_completeness` | not evaluable | Requires rendered claims to check for citations; none exist. |

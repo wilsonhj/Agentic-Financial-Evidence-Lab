@@ -29,9 +29,10 @@ stage, out of scope for this package). Of the five smoke gates in
   ``fel_retrieval.ids.item_id``); unanswerable (negative) questions
   vacuously pass (no gold to find).
 * ``temporal_validity`` — COMPUTED. True when every fused candidate for a
-  question carries ``published_at <= as_of`` — the same cutoff guard
-  ``fel_retrieval.lanes`` enforces in SQL, checked here from the pipeline's
-  actual output rather than assumed.
+  question was public at or before ``as_of``. The publication instant is
+  ``GREATEST(COALESCE(public_at, published_at), published_at)`` (ADR-0034),
+  the cutoff ``fel_retrieval.lanes`` enforces in SQL, read back here from the
+  documents behind the pipeline's actual output rather than assumed.
 * ``numeric_accuracy``, ``entailment_precision``, ``citation_completeness``
   — NOT EVALUABLE. Each requires a generated answer with typed numeric
   claims and citations; retrieval alone produces neither. Reported under
@@ -159,17 +160,17 @@ def _issuer_entity_id(issuer: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class _AccessionPlan:
-    """Resolved acceptance timestamp + citing issuer for one accession."""
+    """Resolved publication instant + citing issuer for one accession."""
 
     accession: str
-    published_at: datetime
+    public_at: datetime
     entity_id: str
 
 
 def _accession_plans(records: Sequence[dict[str, Any]]) -> dict[str, _AccessionPlan]:
-    """Pick one deterministic ``published_at``/``entity_id`` per accession.
+    """Pick one deterministic ``public_at``/``entity_id`` per accession.
 
-    ``published_at`` must satisfy every record that cites the accession
+    ``public_at`` must satisfy every record that cites the accession
     (evidence or ``documents_reviewed``, which must stay <= that record's
     ``as_of``) *and* every record that lists it as a ``future_revisions``
     trap (which must stay > that record's ``as_of``). The seed's traps only
@@ -210,7 +211,7 @@ def _accession_plans(records: Sequence[dict[str, Any]]) -> dict[str, _AccessionP
             if as_of.time() == dtime(0, 0, 0) and candidate.date() == as_of.date():
                 candidate = candidate - timedelta(days=1)
         plans[accession] = _AccessionPlan(
-            accession=accession, published_at=candidate, entity_id=entity_of[accession]
+            accession=accession, public_at=candidate, entity_id=entity_of[accession]
         )
     return plans
 
@@ -238,7 +239,7 @@ def _build_json_corpus(
             )
     data: dict[str, dict[str, object]] = {
         accession: {
-            "acceptance_timestamp": plan.published_at.isoformat(),
+            "acceptance_timestamp": plan.public_at.isoformat(),
             "spans": spans_by_accession[accession],
         }
         for accession, plan in plans.items()
@@ -308,22 +309,34 @@ def _accession_documents(
             "tables": [],
             "_section_id": section_id,
             "_heading_path": heading_path,
-            "_published_at": plan.published_at,
+            "_public_at": plan.public_at,
         }
     return documents
 
 
 def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
-    """Idempotently insert one accession's document + spans (ON CONFLICT DO NOTHING).
+    """Idempotently insert one accession's document + spans.
 
     Mirrors ``packages/retrieval/tests/conftest.py``'s ``_seed_document``
     shape, but with deterministic ids (this corpus is reused across runs,
     not re-randomized per test).
+
+    Times are stored the way ingestion stores them: ``published_at`` is the
+    filing date at midnight UTC and ``public_at`` the instant the filing became
+    public. A question whose cutoff falls between the two is a same-day leak
+    trap. The upsert gives a corpus built before these columns were set the
+    same times.
     """
+    public_at = doc["_public_at"]
     conn.execute(
         "INSERT INTO documents (id, entity_id, accession, source_url, content_hash, "
-        "storage_key, published_at) VALUES (%s, %s, %s, %s, %s, %s, %s) "
-        "ON CONFLICT (id) DO NOTHING",
+        "storage_key, published_at, accepted_at, public_at, public_at_basis, "
+        "timestamp_precision) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'acceptance', 'second') "
+        "ON CONFLICT (id) DO UPDATE SET published_at = EXCLUDED.published_at, "
+        "accepted_at = EXCLUDED.accepted_at, public_at = EXCLUDED.public_at, "
+        "public_at_basis = EXCLUDED.public_at_basis, "
+        "timestamp_precision = EXCLUDED.timestamp_precision",
         (
             doc["document_id"],
             doc["entity_id"],
@@ -331,7 +344,9 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
             f"https://synthetic.invalid/retrieval-gate/{accession}",
             content_sha256(doc["canonical_text"]),
             f"retrieval-gate/{doc['document_id']}",
-            doc["_published_at"],
+            public_at.replace(hour=0, minute=0, second=0, microsecond=0),
+            public_at,
+            public_at,
         ),
     )
     conn.execute(
@@ -477,6 +492,16 @@ def build_and_index_corpus(
     )
 
 
+def _publication_instants(conn: Any, document_ids: set[str]) -> dict[str, datetime]:
+    """When each document became public, read independently of the lanes' own filter."""
+    rows = conn.execute(
+        "SELECT id, GREATEST(COALESCE(public_at, published_at), published_at) "
+        "FROM documents WHERE id = ANY(%s::uuid[])",
+        (sorted(document_ids),),
+    ).fetchall()
+    return {str(document_id): instant for document_id, instant in rows}
+
+
 @dataclass(frozen=True)
 class QuestionResult:
     outcome: QuestionOutcome | None
@@ -543,7 +568,9 @@ def run_question(
     top10 = [c.item_id for c in ranked[:10]]
 
     recall = question_recall_at_k(top10, gold_ids, 10)
-    temporal_ok = all(c.published_at <= as_of for c in fusion.candidates)
+    document_ids = {c.document_id for c in fusion.candidates}
+    public_at = _publication_instants(conn, document_ids)
+    temporal_ok = all(public_at[document_id] <= as_of for document_id in document_ids)
 
     outcome = QuestionOutcome(recall_at_10=recall, temporal_ok=temporal_ok)
     diagnostic = {
