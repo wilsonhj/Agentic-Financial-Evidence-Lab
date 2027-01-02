@@ -14,6 +14,8 @@ import json
 import os
 import subprocess
 import sys
+import uuid
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -214,7 +216,17 @@ def test_cli_end_to_end_is_deterministic_and_matches_golden(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
-def test_building_a_revised_seed_preserves_the_original_index_cutoff(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "cutoffs",
+    [
+        ("2026-05-28T20:06:39Z", "2026-06-27T20:06:39Z"),
+        ("2026-06-27T20:06:40Z", "2026-05-28T20:06:40Z"),
+    ],
+    ids=["earlier-first", "later-first"],
+)
+def test_building_a_revised_seed_preserves_the_original_index_cutoff(
+    tmp_path: Path, cutoffs: tuple[str, str]
+) -> None:
     assert TEST_DATABASE_URL is not None
     record = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)[0]
     url = retrieval_gate.ensure_retrieval_gate_database(TEST_DATABASE_URL)
@@ -229,9 +241,7 @@ def test_building_a_revised_seed_preserves_the_original_index_cutoff(tmp_path: P
                 questions_sha256=retrieval_gate._file_sha256(seed),
             )
 
-        first = build("2026-05-28T20:06:39Z")
-        revised = build("2026-06-27T20:06:39Z")
-        for built in (first, revised):
+        for built in [build(as_of) for as_of in cutoffs]:
             result = retrieval_gate.run_question(
                 conn,
                 built.manifest_entries[0],
@@ -239,6 +249,27 @@ def test_building_a_revised_seed_preserves_the_original_index_cutoff(tmp_path: P
                 corpus_version_id=built.corpus_version_id,
             )
             assert result.outcome == QuestionOutcome(recall_at_10=Decimal(1), temporal_ok=True)
+
+
+@pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
+def test_conflicting_stored_publication_instant_is_refused() -> None:
+    """Rows an older gate stored for another seed must not be graded silently."""
+    assert TEST_DATABASE_URL is not None
+    records = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)[:1]
+    corpus_id = str(uuid.uuid4())
+    plans = retrieval_gate._accession_plans(records, corpus_version_id=corpus_id)
+    _, spans = retrieval_gate._build_json_corpus(records, plans)
+    accession, doc = next(iter(retrieval_gate._accession_documents(records, plans, spans).items()))
+    url = retrieval_gate.ensure_retrieval_gate_database(TEST_DATABASE_URL)
+    with psycopg.connect(url) as conn, conn.transaction(force_rollback=True):
+        retrieval_gate._insert_document(conn, accession, doc)
+        retrieval_gate._insert_document(conn, accession, doc)
+        moved = {**doc, "_public_at": doc["_public_at"] + timedelta(days=30)}
+        with pytest.raises(retrieval_gate.GateBuildError, match="already stored"):
+            retrieval_gate._insert_document(conn, accession, moved)
+        changed = {**doc, "canonical_text": doc["canonical_text"] + " changed quote"}
+        with pytest.raises(retrieval_gate.GateBuildError, match="content"):
+            retrieval_gate._insert_document(conn, accession, changed)
 
 
 @pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
