@@ -2,8 +2,20 @@ import { NextResponse, type NextRequest } from "next/server";
 import { assertDeploymentMode } from "./lib/deployment-mode";
 import { checkRuntime } from "./lib/deployment-check";
 
-export function proxy(request: NextRequest): Response {
+export async function proxy(request: NextRequest): Promise<Response> {
   checkRuntime("proxy");
+  const host = process.env.VERCEL_URL;
+  if (host && /^[a-z0-9-]+\.vercel\.app$/.test(host)) {
+    const response = await fetch("https://" + host + "/api/health", {
+      method: "GET",
+      redirect: "manual",
+      cache: "no-store",
+      signal: AbortSignal.timeout(7000),
+    }).catch(() => undefined);
+    console.info("fel-ready-428", response?.status ?? 0, (await response?.text())?.includes("fel-web") === true);
+  } else {
+    console.info("fel-ready-428 no-deployment-host");
+  }
   try {
     assertDeploymentMode();
     return NextResponse.next();
