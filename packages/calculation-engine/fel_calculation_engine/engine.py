@@ -169,7 +169,7 @@ def _check(node: ValidationCheckNode, inputs: list[CalcResult]) -> tuple[Decimal
     residual = left - inputs[1].quantity
     if node.check is CheckOp.EQUALS:
         tolerance = node.tolerance if node.tolerance is not None else _ZERO
-        return residual.value, abs(residual.value) <= tolerance
+        return residual.value, residual.value.copy_abs() <= tolerance
     if node.check is CheckOp.LESS_OR_EQUAL:
         return residual.value, residual.value <= _ZERO
     return residual.value, residual.value >= _ZERO
