@@ -252,6 +252,29 @@ def test_duplicate_detection_collapses_identical_values() -> None:
     assert canonical.value == duplicates[0].value == "1250000000"
 
 
+@pytest.mark.parametrize(("first", "second"), [("0", "-0.00"), ("-0.00", "0"), ("0", "0")])
+def test_zero_revenue_duplicates_link(first: str, second: str) -> None:
+    raw = fixture_bytes("synthetic_10q.html")
+    for amount in (first, second):
+        raw = raw.replace(b">1,250</ix:nonFraction>", f">{amount}</ix:nonFraction>".encode(), 1)
+    doc = parse_filing(raw)
+    facts = normalize_facts(doc, entity_id=ENTITY, document_version_id=VERSION)
+    revenue = [f for f in facts if f.concept.startswith("us-gaap:Revenue") and not f.dimensions]
+    canonical, duplicate = revenue
+    assert canonical.value == duplicate.value == "0"
+    assert canonical.duplicate_of is None
+    assert duplicate.duplicate_of == canonical.id
+    assert duplicate.source_span_id != canonical.source_span_id
+
+
+def test_prior_signed_zero_is_not_restated() -> None:
+    doc = _document([_fact("0")], {"c1": DURATION_CTX})
+    key = normalize_facts(doc, entity_id=ENTITY, document_version_id=VERSION)[0].fact_key
+    prior = {key: PriorFact(fact_id="earlier", value="-0")}
+    facts = normalize_facts(doc, entity_id=ENTITY, document_version_id=VERSION, prior_facts=prior)
+    assert facts[0].restates is None
+
+
 def test_conflicting_duplicate_fails_closed() -> None:
     facts = [_fact("100"), _fact("200")]
     doc = _document(facts, {"c1": DURATION_CTX})
@@ -641,6 +664,7 @@ def test_duplicate_accuracy_scaling_overflow_is_quarantined() -> None:
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        (_fact("0", decimals="0"), _fact("1", decimals="0")),
         (_fact("1818", decimals="0"), _fact("1900", decimals="-2")),  # not a rounding of it
         (_fact("1818", decimals="0"), _fact("1800", decimals="INF")),
         (_fact("1818", decimals="0"), _fact("1800")),  # no stated accuracy

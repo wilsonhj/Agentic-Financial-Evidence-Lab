@@ -50,7 +50,7 @@ __all__ = [
     "normalize_facts",
 ]
 
-NORMALIZER_VERSION = "fel-xbrl/1.1.1"
+NORMALIZER_VERSION = "fel-xbrl/1.1.2"
 
 _UNIT_MEASURES = {
     "iso4217:usd": "USD",
@@ -500,7 +500,7 @@ def normalize_facts(
             document_version_id=document_version_id,
             concept=fact.concept,
             label=None,
-            value=decimal_str(value),
+            value="0" if value.is_zero() else decimal_str(value),
             unit=unit,
             scale=0,
             period_type=period_type,
@@ -528,7 +528,7 @@ def normalize_facts(
                 duplicate_of=None if normalized is chosen else chosen.id,
                 restates=(
                     earlier.fact_id
-                    if earlier is not None and earlier.value != chosen.value
+                    if earlier is not None and Decimal(earlier.value) != Decimal(chosen.value)
                     else None
                 ),
             )
