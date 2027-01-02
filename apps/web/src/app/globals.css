@@ -1141,7 +1141,7 @@ html:has(.demo-notice) {
   margin: 0;
   font-variant-numeric: tabular-nums;
   /* XBRL concept, dimension, and value strings can be long tokens with no
-     natural break opportunity. `anywhere` (unlike legacy `word-break: break-word`)
+     natural break opportunity. `anywhere` (unlike `overflow-wrap: break-word`)
      also counts those breaks in min-content sizing, so one token cannot widen
      the sticky panel or the whole mobile page. */
   overflow-wrap: anywhere;
