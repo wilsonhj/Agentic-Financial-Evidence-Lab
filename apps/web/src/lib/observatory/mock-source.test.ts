@@ -3,7 +3,13 @@ import { describe, expect, it } from "vitest";
 import { MockObservatorySource } from "./mock-source";
 import type { ObservatoryQuerySource } from "./query-source";
 import { consumeRetrievalRun } from "./sse";
-import { MOCK_EVENTS, MOCK_QUERY_ID, MOCK_RUN_ID } from "./fixtures/synthetic-trace";
+import {
+  MOCK_ABSTAINED_RUN_ID,
+  MOCK_EVENTS,
+  MOCK_QUERY_ID,
+  MOCK_RERUN_ID,
+  MOCK_RUN_ID,
+} from "./fixtures/synthetic-trace";
 
 describe("MockObservatorySource", () => {
   const source: ObservatoryQuerySource = new MockObservatorySource();
@@ -15,6 +21,20 @@ describe("MockObservatorySource", () => {
     expect(trace.run_id).toBe(MOCK_RUN_ID);
     expect(trace.candidates.length).toBeGreaterThan(0);
   });
+
+  it.each([MOCK_RUN_ID, MOCK_RERUN_ID, MOCK_ABSTAINED_RUN_ID])(
+    "pages the stored replay for run %s",
+    async (runId) => {
+      const trace = await source.getRun(runId);
+      const first = await source.getEventHistory(runId, { limit: 10 });
+      expect(first.next_cursor).toBeTruthy();
+      const last = await source.getEventHistory(runId, { cursor: first.next_cursor! });
+      const stored = [...first.items, ...last.items];
+      expect(stored).toEqual(trace.events);
+      expect(stored.every((event) => event.run_id === runId)).toBe(true);
+      expect(last.next_cursor).toBeNull();
+    },
+  );
 
   it("rejects unknown query and run ids as unavailable", async () => {
     await expect(source.getQuery("00000000-0000-4000-8000-000000000000")).rejects.toMatchObject({
