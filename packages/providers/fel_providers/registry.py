@@ -43,6 +43,7 @@ _STRUCTURED_ROLES = frozenset(
 )
 _EMBEDDING_ROLES = frozenset({"retrieval_embedding", "index_embedding"})
 _SCOPES = frozenset({"user", "evaluation"})
+_MOCK_MAX_OUTPUT_TOKENS = 100000
 
 
 class ProviderRegistryError(RuntimeError):
@@ -220,7 +221,7 @@ DEFAULT_PROVIDER_CATALOG: tuple[ProviderCatalogEntry, ...] = (
         deadline_seconds=1.0,
         max_response_bytes=1024,
         max_input_bytes=2 * 1024 * 1024,
-        max_output_tokens=100000,
+        max_output_tokens=_MOCK_MAX_OUTPUT_TOKENS,
         privacy_policy_version=MOCK_PRIVACY_POLICY_VERSION,
     ),
     _entry(
@@ -237,7 +238,7 @@ DEFAULT_PROVIDER_CATALOG: tuple[ProviderCatalogEntry, ...] = (
         deadline_seconds=1.0,
         max_response_bytes=1024,
         max_input_bytes=2 * 1024 * 1024,
-        max_output_tokens=100000,
+        max_output_tokens=_MOCK_MAX_OUTPUT_TOKENS,
         privacy_policy_version=MOCK_PRIVACY_POLICY_VERSION,
     ),
     _entry(
@@ -348,6 +349,12 @@ class ProviderRegistry:
         if not callable(validate_output):
             raise ProviderRegistryError("invalid_validator")
         if route.provider == "mock":
+            # The fixed mock cannot reproduce a different model or output policy.
+            if (
+                route.model != MockStructuredLLMProvider.model
+                or entry.max_output_tokens != _MOCK_MAX_OUTPUT_TOKENS
+            ):
+                raise ProviderRegistryError("invalid_route")
             return MockStructuredLLMProvider()
         if route.provider != "openai":
             raise ProviderRegistryError("route_not_registered")

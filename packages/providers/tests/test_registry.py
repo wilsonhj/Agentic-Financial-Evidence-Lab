@@ -557,6 +557,30 @@ def test_custom_mock_catalog_cannot_grant_a_forbidden_scope() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("model", "limit"), [("mock-structured-v0", 100000), ("mock-structured-v1", 1)]
+)
+def test_historical_mock_cannot_mislabel_the_fixed_model_or_limit(model: str, limit: int) -> None:
+    entry = next(e for e in DEFAULT_PROVIDER_CATALOG if e.route == mock_structured_route())
+    route = replace(entry.route, model=model, pricebook_version="mock-history-v0")
+    historical = replace(entry, route=route, max_output_tokens=limit)
+    registry = ProviderRegistry([historical], allow_mock=True)
+    with pytest.raises(ProviderRegistryError, match="invalid_route"):
+        registry.build_structured(
+            route, None, expected_scope="evaluation", validate_output=validate
+        )
+
+
+def test_compatible_historical_mock_pricebook_replays_the_pinned_model() -> None:
+    entry = next(e for e in DEFAULT_PROVIDER_CATALOG if e.route == mock_structured_route())
+    route = replace(entry.route, pricebook_version="mock-history-v0")
+    registry = ProviderRegistry([replace(entry, route=route)], allow_mock=True)
+    provider = registry.build_structured(
+        route, None, expected_scope="evaluation", validate_output=validate
+    )
+    assert provider.generate_structured(REQUEST).model == "mock-structured-v1"
+
+
 def test_custom_catalog_cannot_mislabel_fixed_embedding_dimensions() -> None:
     entry = next(e for e in DEFAULT_PROVIDER_CATALOG if e.route == embedding_route())
     route = replace(entry.route, dimensions=256)
