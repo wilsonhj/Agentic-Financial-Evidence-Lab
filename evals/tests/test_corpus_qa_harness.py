@@ -1408,6 +1408,29 @@ def test_validate_report_rejects_mixed_or_ambiguous_provenance() -> None:
         validate_report(accepted_synthetic)
 
 
+def test_validate_report_rejects_partial_metric_group() -> None:
+    report = _committed_synthetic_report()
+    for row in [*report["issuers"], report["totals"]]:
+        row["inline_fact_tags"] = 0
+        row.pop("quarantine_rate", None)
+    with pytest.raises(HarnessError, match="partially present"):
+        validate_report(report)
+
+
+@pytest.mark.parametrize("rate", [None, "invalid", "0.000000"])
+def test_validate_report_checks_quarantine_rate_against_counts(rate: str | None) -> None:
+    report = _committed_synthetic_report()
+    for row in [*report["issuers"], report["totals"]]:
+        row.update(
+            inline_fact_tags=0,
+            fact_bearing_documents=0,
+            fact_bearing_documents_without_facts=0,
+            quarantine_rate=rate,
+        )
+    with pytest.raises(HarnessError, match="quarantine_rate"):
+        validate_report(report)
+
+
 def test_validate_report_rejects_fail_open_rates() -> None:
     base = _committed_synthetic_report()
     tampered = copy.deepcopy(base)
