@@ -110,6 +110,14 @@ export const DOC_10QA_CANONICAL_COVER_LENGTH = 128;
 
 type SectionSeed = Omit<SectionRecord, "start_char" | "end_char">;
 
+const notesPrefix =
+  "Note 3. Revenue disaggregation.\n\n" +
+  Array.from(
+    { length: 16 },
+    (_, index) =>
+      `Disclosure ${index + 1}. The Company recognizes revenue when control of the promised instruments or services transfers to the customer. Management reviews segment performance using the same accounting policies applied in the consolidated financial statements.\n\n`,
+  ).join("");
+
 /**
  * Lays out sections CUMULATIVELY against the canonical document text of one
  * parsed version (ingestion emission semantics: sections tile the canonical
@@ -163,7 +171,8 @@ const sections10q: SectionSeed[] = [
     level: 3,
     title: "Notes to Condensed Consolidated Financial Statements",
     content:
-      "Note 3. Revenue disaggregation. Revenue from the Instruments segment was $812.0 million for the three months ended March 31, 2026, and revenue from the Services segment was $438.0 million. Segment results are reviewed quarterly by the chief operating decision maker.",
+      notesPrefix +
+      "Revenue from the Instruments segment was $812.0 million for the three months ended March 31, 2026, and revenue from the Services segment was $438.0 million. Segment results are reviewed quarterly by the chief operating decision maker.",
   },
   {
     id: SEC_MDA,
@@ -285,8 +294,8 @@ export const fixtureSpans: SourceSpanRecord[] = [
       document_version_id: DOC_10Q_VERSION_ID,
       section_id: SEC_NOTES,
       page: 9,
-      start_char: canonicalOffset(SEC_NOTES, 32),
-      end_char: canonicalOffset(SEC_NOTES, 129),
+      start_char: canonicalOffset(SEC_NOTES, codePointLength(notesPrefix)),
+      end_char: canonicalOffset(SEC_NOTES, codePointLength(notesPrefix) + 97),
       text_hash: "sha256:af97a10ce99fcd5be0f68ef9b61187104cac6f119a6b46b033efda8aa4f1d04c",
     },
   },
