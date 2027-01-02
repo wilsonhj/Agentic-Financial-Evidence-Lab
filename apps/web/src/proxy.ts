@@ -5,9 +5,10 @@ import { checkRuntime } from "./lib/deployment-check";
 export async function proxy(request: NextRequest): Promise<Response> {
   checkRuntime("proxy");
   const host = process.env.VERCEL_URL;
-  if (host && /^[a-z0-9-]+\.vercel\.app$/.test(host)) {
+  if (host && /^[a-z0-9-]+\.vercel\.app$/.test(host) && request.nextUrl.origin === "https://" + host) {
     const response = await fetch("https://" + host + "/api/health", {
       method: "GET",
+      headers: { cookie: request.headers.get("cookie") ?? "" },
       redirect: "manual",
       cache: "no-store",
       signal: AbortSignal.timeout(7000),
