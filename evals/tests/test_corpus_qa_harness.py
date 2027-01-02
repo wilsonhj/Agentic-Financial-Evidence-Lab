@@ -132,6 +132,71 @@ def test_inline_fact_probe_counts_real_filing_div_and_table_layout() -> None:
     assert inline_fact_tag_count(raw) == 2
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (
+            b"<ix:header><ix:nonFraction>100</ix:nonFraction></ix:header>",
+            0,
+        ),
+        (
+            b"<ix:hidden><ix:nonFraction>100</ix:nonFraction></ix:hidden>",
+            0,
+        ),
+        (
+            b"<IX:HEADER><IX:HIDDEN><IX:NONFRACTION>1</IX:NONFRACTION></IX:HIDDEN>"
+            b"<ix:nonFraction>2</ix:nonFraction></IX:HEADER>"
+            b"<ix:nonFraction>3</ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:header><ix:header></ix:header>"
+            b"<ix:nonFraction>1</ix:nonFraction></ix:header>"
+            b"<ix:nonFraction>2</ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:header/><ix:hidden/><ix:nonFraction>100</ix:nonFraction>",
+            1,
+        ),
+        (b"<ix:nonFraction></ix:nonFraction>", 0),
+        (b"<ix:nonFraction>   \n\t  </ix:nonFraction>", 0),
+        (b"<ix:nonFraction>&nbsp;</ix:nonFraction>", 0),
+        (b"<ix:nonFraction/>", 0),
+        (b'<ix:nonFraction xsi:nil="true">100</ix:nonFraction>', 0),
+        (b'<ix:nonFraction XSI:NIL="1">100</ix:nonFraction>', 0),
+        (b"<ix:nonFraction>100</ix:nonFraction>", 1),
+        (b"<ix:nonFraction><span>100</span></ix:nonFraction>", 1),
+        (b"<ix:nonFraction><span>   </span></ix:nonFraction>", 0),
+        (
+            b"<ix:nonFraction>100<ix:nonFraction></ix:nonFraction></ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:nonFraction><ix:nonFraction>100</ix:nonFraction></ix:nonFraction>",
+            2,
+        ),
+        (
+            b"<ix:nonFraction><ix:hidden>100</ix:hidden></ix:nonFraction>",
+            0,
+        ),
+        (
+            b"<ix:nonFraction>100</ix:nonFraction>"
+            b"<ix:header><ix:nonFraction>200</ix:nonFraction></ix:header>"
+            b"<ix:hidden><ix:nonFraction>300</ix:nonFraction></ix:hidden>"
+            b"<ix:nonFraction>   </ix:nonFraction>"
+            b"<ix:nonFraction/>"
+            b"<ix:nonFraction><span>400</span></ix:nonFraction>",
+            2,
+        ),
+    ],
+)
+def test_inline_fact_probe_ignores_header_hidden_nil_and_empty_facts(
+    html: bytes, expected: int
+) -> None:
+    assert inline_fact_tag_count(html) == expected
+
+
 def test_synthetic_identities_are_namespaced_and_disjoint_from_cohort() -> None:
     """Finding 3a: synthetic DB identities can never collide with the real
     cohort CIKs/entity ids (or with each other), and are deterministic."""
@@ -1428,6 +1493,7 @@ def test_committed_synthetic_report_is_schema_valid_and_labeled() -> None:
 def _acceptance_totals(**overrides: Any) -> dict[str, Any]:
     totals: dict[str, Any] = {
         "spans_total": 10,
+        "spans_verified": 10,
         "span_hash_verification_rate": "1.000000",
         "documents_parsed": 1,
         "facts_total": 5,
@@ -1453,6 +1519,14 @@ def test_partial_span_hash_rate_blocks_acceptance() -> None:
     assert perfect["accepted"] is True
     assert partial["accepted"] is False
     assert any("1.000000" in r for r in partial["reasons"])
+
+
+def test_one_unverified_span_blocks_acceptance_even_when_the_rate_rounds_to_one() -> None:
+    rows = [{"ticker": "X", "documents_parsed": 1}]
+    totals = _acceptance_totals(
+        spans_total=2_000_000, spans_verified=1_999_999, span_hash_verification_rate="1.000000"
+    )
+    assert evaluate_acceptance("live", rows, totals, [])["accepted"] is False
 
 
 def test_zero_fact_corpus_blocks_acceptance() -> None:

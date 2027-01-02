@@ -24,6 +24,7 @@ COPY packages/retrieval/ packages/retrieval/
 COPY packages/mcp-server/ packages/mcp-server/
 COPY workers/ workers/
 COPY apps/api/ apps/api/
+COPY infra/docker/api-entrypoint.sh /usr/local/bin/fel-api-entrypoint
 
 # Install, verify, then drop the sources: the app runs from the installed
 # wheels, so nothing under /srv/fel is needed at runtime. The base image's
@@ -47,4 +48,4 @@ WORKDIR /
 ENV PORT=8080
 EXPOSE 8080
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"${PORT}\" --proxy-headers --no-server-header"]
+CMD ["sh", "/usr/local/bin/fel-api-entrypoint", "--proxy-headers", "--no-server-header"]

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.fel.dev/schemas/extraction-policy/v1",
+  "x-fel-version": "1.0.0",
+  "title": "ExtractionPolicy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "org_id",
+    "version",
+    "record_threshold",
+    "field_threshold",
+    "max_calls",
+    "max_input_tokens",
+    "max_output_tokens",
+    "max_cost_usd",
+    "max_wall_seconds",
+    "supersedes_id",
+    "created_by",
+    "created_at"
+  ],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "org_id": { "type": "string", "format": "uuid" },
+    "version": { "type": "integer", "minimum": 1 },
+    "record_threshold": {
+      "type": "string",
+      "pattern": "^(0(?:\\.[0-9]{1,3})?|1(?:\\.0{1,3})?)$",
+      "description": "Stored record-review ordering threshold. It never approves or auto-accepts a proposal."
+    },
+    "field_threshold": {
+      "type": "string",
+      "pattern": "^(0(?:\\.[0-9]{1,3})?|1(?:\\.0{1,3})?)$",
+      "description": "Stored field-review ordering threshold. It never approves or auto-accepts a field."
+    },
+    "max_calls": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "max_input_tokens": { "type": "integer", "minimum": 1, "maximum": 100000 },
+    "max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 20000 },
+    "max_cost_usd": {
+      "type": "string",
+      "pattern": "^(0(\\.[0-9]{1,6})?|1(\\.[0-9]{1,6})?|2(\\.0{1,6})?)$",
+      "description": "Fixed decimal USD hard budget ceiling copied forward from the prior immutable policy version; never administered through this API."
+    },
+    "max_wall_seconds": { "type": "integer", "minimum": 1, "maximum": 600 },
+    "supersedes_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "Prior immutable version in the same organization chain; null exactly for version 1."
+    },
+    "created_by": { "type": "string", "format": "uuid" },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "description": "Immutable extraction policy version. Rows are never updated or deleted; creating a revision inserts the next version."
+}
