@@ -37,7 +37,15 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import (
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from typing import Any, Protocol
 
 from fel_retrieval.lanes import LANE_DENSE, LANE_FACTS, LANE_LEXICAL, LANE_TABLES, LaneCandidate
@@ -58,6 +66,11 @@ RERANK_TOP_N = 100
 # RRF terms are summed as fixed-precision decimals so the fused score is
 # order-independent and byte-stable (float addition is neither).
 _RRF_QUANT = Decimal("0.000000000001")
+_RRF_CONTEXT = Context(
+    prec=28,
+    rounding=ROUND_HALF_EVEN,
+    traps=[DivisionByZero, InvalidOperation, Overflow],
+)
 
 
 class LaneExecutionError(RuntimeError):
@@ -473,7 +486,9 @@ def fuse(
 
     by_item = _group_by_item(lane_results)
     survivors, dedupe_decisions = _dedupe(by_item)
-    fused = _fuse_survivors(survivors)
+    # Isolate term rounding, accumulation and sort-key negation, not the reranker.
+    with localcontext(_RRF_CONTEXT):
+        fused = _fuse_survivors(survivors)
 
     decisions: list[RetrievalDecision] = list(dedupe_decisions)
     decisions.append(
