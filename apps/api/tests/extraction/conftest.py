@@ -147,10 +147,14 @@ def source_fixture(extraction_url, extraction_tenant, tmp_path, monkeypatch):
     ids = {name: str(uuid.uuid4()) for name in ("document", "version", "section", "span", "corpus")}
     text = "Annual recurring revenue was $100 million at December 31, 2025."
     digest = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
-    storage_key = "canonical/" + ids["version"]
-    path = tmp_path / storage_key
-    path.parent.mkdir(parents=True)
-    path.write_text(text)
+    hex_digest = digest.removeprefix("sha256:")
+    storage_key = "raw/sha256/" + hex_digest
+    canonical_key = "text/sha256/" + hex_digest
+    for object_key in (storage_key, canonical_key):
+        object_path = tmp_path / object_key
+        object_path.parent.mkdir(parents=True, exist_ok=True)
+        object_path.write_text(text)
+    path = tmp_path / canonical_key
     monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
     monkeypatch.setenv("FEL_ALLOW_MOCK_LLM", "1")
     with psycopg.connect(extraction_url) as conn:
@@ -163,7 +167,7 @@ def source_fixture(extraction_url, extraction_tenant, tmp_path, monkeypatch):
         conn.execute(
             "INSERT INTO document_versions(id,document_id,parser_version,normalizer_version,status,"
             "canonical_text_key) VALUES (%s,%s,'parser/v1','normalizer/v1','parsed',%s)",
-            (ids["version"], ids["document"], storage_key),
+            (ids["version"], ids["document"], canonical_key),
         )
         conn.execute(
             "INSERT INTO sections(id,document_version_id,heading,heading_path,ord,"
