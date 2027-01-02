@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { assertDeploymentMode } from "./lib/deployment-mode";
+import { checkRuntime } from "./lib/deployment-check";
 
 export function proxy(request: NextRequest): Response {
+  checkRuntime("proxy");
   try {
     assertDeploymentMode();
     return NextResponse.next();
