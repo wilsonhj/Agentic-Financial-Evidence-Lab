@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
+from psycopg_pool import PoolTimeout
 
 from fel_mcp import runtime
 from fel_retrieval.evidence import interfaces as i
@@ -56,6 +57,7 @@ def backend_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FEL_MCP_RPM", "12")
     monkeypatch.setenv("FEL_MCP_PER_IP_RPM", "3")
     monkeypatch.setenv("FEL_MCP_HOSTS", "localhost")
+    monkeypatch.setattr(runtime, "check_login", Mock())  # test_login.py runs the real one
     return factory
 
 
@@ -97,6 +99,7 @@ async def test_stdio_opens_its_own_runtime(backend_env, monkeypatch):
 
     async def run(adapter, *, admission):
         pool.return_value.__enter__.assert_called_once()
+        runtime.check_login.assert_called_once()
         seen.append(adapter.tools)
 
     monkeypatch.setattr(runtime, "run_stdio", run)
@@ -114,7 +117,34 @@ async def test_http_app_owns_the_pool_for_its_lifetime(backend_env, monkeypatch)
     async with app.router.lifespan_context(app):
         pool.return_value.__enter__.assert_called_once()
         pool.return_value.__exit__.assert_not_called()
+        conn = pool.return_value.connection.return_value.__enter__.return_value
+        runtime.check_login.assert_called_once_with(conn)
     pool.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_neither_entry_point_serves_on_a_refused_login(backend_env, monkeypatch):
+    pool, serve = MagicMock(), Mock()
+    pool.return_value.__exit__.return_value = False
+    pool.return_value.connection.return_value.__exit__.return_value = False
+    monkeypatch.setattr(runtime, "ConnectionPool", pool)
+    monkeypatch.setattr(runtime, "run_stdio", serve)
+    monkeypatch.setattr(runtime, "check_login", Mock(side_effect=ValueError("refused")))
+    with pytest.raises(ValueError, match="refused"):
+        await runtime.stdio()
+    serve.assert_not_called()
+    app = runtime.http_app()
+    with pytest.raises(ValueError, match="refused"):
+        async with app.router.lifespan_context(app):
+            pytest.fail("served on a refused login")
+    assert pool.return_value.__exit__.call_count == 2
+
+
+def test_an_unreachable_database_stops_startup(backend_env, monkeypatch):
+    monkeypatch.setenv("FEL_MCP_DATABASE_URL", "postgresql://127.0.0.1:1/none")
+    monkeypatch.setattr(runtime, "_STARTUP_WAIT_SECONDS", 0.2)
+    with pytest.raises(PoolTimeout), runtime.Backend().running():
+        pytest.fail("served without checking the login")
 
 
 def test_http_needs_a_client_budget_below_the_server_budget(backend_env, monkeypatch):

@@ -2,7 +2,9 @@
 
 Operator settings. Startup fails if a required one is missing or invalid.
 
-- ``FEL_MCP_DATABASE_URL``: a read-only login role, separate from the tenant API's.
+- ``FEL_MCP_DATABASE_URL``: a login that can only read public evidence, separate from
+  the tenant API's: ``CREATE ROLE <name> LOGIN PASSWORD '...' IN ROLE fel_public_read``.
+  Startup connects with it, and fails if it can do more or cannot connect.
 - ``FEL_STORAGE_DIR``: the root of the canonical text objects.
 - ``FEL_MCP_COHORT_FILE``: a JSON list of the served companies, each with ``entity_id``,
   ``cik`` (10 digits), ``ticker`` (or null) and ``name``. The ID must be the one
@@ -39,12 +41,14 @@ from starlette.applications import Starlette
 
 from fel_mcp.adapter import Adapter
 from fel_mcp.admission import Admission
+from fel_mcp.login import check_login
 from fel_mcp.transport import create_app, run_stdio
 from fel_retrieval.evidence import interfaces as i
 from fel_retrieval.evidence.cursors import CursorCodec
 from fel_retrieval.verification_report import DeterministicReportBuilder
 
 _POOL_WAIT_SECONDS = 2.0
+_STARTUP_WAIT_SECONDS = 10.0
 # How ingestion derives an entity ID (fel_workers.ingestion.company_facts). A test keeps
 # the two equal; this server does not import the workers.
 _INGESTION = uuid5(NAMESPACE_URL, "https://financial-evidence-lab.dev/ingestion")
@@ -128,6 +132,14 @@ class Backend:
         )
 
     @contextmanager
+    def running(self) -> Iterator[None]:
+        """Keep the pool open, once its login has proved to be only a public reader."""
+        with self.pool:
+            with self.pool.connection(timeout=_STARTUP_WAIT_SECONDS) as conn:
+                check_login(conn)
+            yield
+
+    @contextmanager
     def session(
         self, deadline: float
     ) -> Iterator[tuple[i.EvidenceReadService, i.VerificationReportBuilder]]:
@@ -182,7 +194,7 @@ def http_app() -> Starlette:
 
     @asynccontextmanager
     async def public_lifespan(application: Starlette) -> AsyncIterator[None]:
-        with backend.pool:
+        with backend.running():
             async with lifespan(application):
                 yield
 
@@ -193,5 +205,5 @@ def http_app() -> Starlette:
 async def stdio() -> None:
     backend = Backend()
     admission = Admission(rpm=int(os.environ["FEL_MCP_RPM"]))
-    with backend.pool:
+    with backend.running():
         await run_stdio(Adapter(backend.session), admission=admission)
