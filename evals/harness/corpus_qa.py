@@ -1183,6 +1183,15 @@ def _validate_optional_metrics(issuers: list[dict[str, Any]], totals: dict[str, 
     for field in fields:
         if not all(field in row for row in rows):
             raise HarnessError(f"optional metric {field!r} is only partially present")
+    for row in rows:
+        bearing = row["fact_bearing_documents"]
+        if (
+            any(type(row[field]) is not int for field in _OPTIONAL_SUMMED_FIELDS)
+            or not 0 <= row["fact_bearing_documents_without_facts"] <= bearing
+            or bearing > row["inline_fact_tags"]
+            or bearing > row["documents_parsed"]
+        ):
+            raise HarnessError("invalid fact counts for parsed documents")
     for field in _OPTIONAL_SUMMED_FIELDS:
         if totals[field] != sum(issuer[field] for issuer in issuers):
             raise HarnessError(f"totals[{field!r}] does not equal the issuer sum")
