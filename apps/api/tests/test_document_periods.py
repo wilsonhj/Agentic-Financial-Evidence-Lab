@@ -91,6 +91,19 @@ def test_new_or_unknown_parser_cannot_restore_a_rejected_period() -> None:
         assert infer_period_from_fact_rows("10-K", facts, parser_version=version) is None
 
 
+def test_more_comparative_facts_cannot_move_an_amendment_to_last_year() -> None:
+    period = infer_reporting_period(
+        "10-Q/A",
+        {
+            (date(2026, 7, 1), date(2026, 9, 30)): 10,
+            (date(2025, 7, 1), date(2025, 9, 30)): 11,
+        },
+        period_end_limit=date(2026, 11, 15),
+    )
+    assert period is not None
+    assert (period.start, period.end) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
 def test_apply_inferred_period_never_overrides_stored_metadata() -> None:
     row = {"period_start": date(2026, 1, 1), "period_end": None}
     inferred = infer_reporting_period("10-K", {(date(2025, 7, 1), date(2026, 6, 30)): 1})

@@ -55,7 +55,8 @@ def infer_reporting_period(
 ) -> InferredPeriod | None:
     """Infer the current period from weighted dimensionless fact durations.
 
-    The modal end date is the current end; ties resolve to the latest date.
+    Use the latest eligible end. More comparative facts must not move a
+    filing into a prior year; weights only distinguish starts at that end.
     10-Q inference admits only quarter-shaped durations, which is essential for
     issuers whose cover-page DEI context is year-to-date. 10-K inference admits
     only annual durations. Anything less certain is treated as unavailable.
@@ -74,16 +75,10 @@ def infer_reporting_period(
     }
     if not usable:
         return None
-    end_weights: Counter[date] = Counter()
-    for (_, end), weight in usable.items():
-        end_weights[end] += weight
-    highest = max(end_weights.values())
-    period_end = max(end for end, weight in end_weights.items() if weight == highest)
+    period_end = max(end for _, end in usable)
     candidates = [
         (duration, weight) for duration, weight in usable.items() if duration[1] == period_end
     ]
-    if not candidates:
-        return None
     if _base_form(form) == "10-Q":
         (start, end), _ = max(
             candidates,

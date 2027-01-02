@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from fel_workers.ingestion.reporting_period import extract_reporting_period, infer_reporting_period
 
 
@@ -93,7 +95,7 @@ def test_extracts_calendar_quarter_for_amended_form() -> None:
 
 def test_infers_current_quarter_from_numeric_contexts_when_dei_is_absent() -> None:
     """The same duration evidence is the compatibility path for filings whose
-    cover metadata is incomplete: the latest modal quarter end wins."""
+    cover metadata is incomplete: extra comparative facts cannot move the end."""
     raw = (
         _header(
             _context("current", "2026-08-01", "2026-10-31")
@@ -101,6 +103,7 @@ def test_infers_current_quarter_from_numeric_contexts_when_dei_is_absent() -> No
         )
         + _fact("current", "us-gaap:CurrentRevenue")
         + _fact("prior", "us-gaap:PriorRevenue")
+        + _fact("prior", "us-gaap:PriorExpense")
         + "</body></html>"
     ).encode()
 
@@ -108,6 +111,50 @@ def test_infers_current_quarter_from_numeric_contexts_when_dei_is_absent() -> No
 
     assert period is not None
     assert (period.start, period.end) == (date(2026, 8, 1), date(2026, 10, 31))
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        '<ix:nonFraction contextRef="empty" xsi:nil="true">-</ix:nonFraction>',
+        '<ix:nonFraction contextRef="empty" xsi:nil="1">0</ix:nonFraction>',
+        '<ix:nonFraction contextRef="empty"/>',
+        '<ix:nonFraction contextRef="empty"><span>&nbsp; </span></ix:nonFraction>',
+        '<ix:hidden><ix:nonFraction contextRef="empty">1</ix:nonFraction></ix:hidden>',
+    ],
+)
+def test_missing_numeric_values_do_not_supply_a_reporting_period(missing: str) -> None:
+    raw = (_header(_context("empty", "2026-07-01", "2026-09-30")) + missing).encode()
+    assert extract_reporting_period(raw, form="10-Q") is None
+
+
+@pytest.mark.parametrize(
+    "transform,display",
+    [
+        ("ixt:date-month-day-year", "09/30/2026"),
+        ("ixt:date-day-month-year", "30/09/2026"),
+    ],
+)
+def test_numeric_cover_date_alone_can_date_an_amendment(transform: str, display: str) -> None:
+    raw = (
+        _header(_context("q", "2026-07-01", "2026-09-30"))
+        + '<ix:nonNumeric contextRef="q" name="dei:DocumentPeriodEndDate" '
+        + f'format="{transform}">{display}</ix:nonNumeric></body></html>'
+    ).encode()
+    period = extract_reporting_period(raw, form="10-Q/A")
+    assert period is not None
+    assert (period.start, period.end) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+def test_numeric_cover_date_must_agree_with_context_in_declared_order() -> None:
+    raw = (
+        _header(_context("q", "2026-06-11", "2026-09-10"))
+        + '<ix:nonNumeric contextRef="q" name="dei:DocumentPeriodEndDate" '
+        + 'format="ixt:date-day-month-year">09/10/2026</ix:nonNumeric>'
+        + _fact("q")
+        + "</body></html>"
+    ).encode()
+    assert extract_reporting_period(raw, form="10-Q") is None
 
 
 def test_inconsistent_dei_end_and_context_end_is_not_usable() -> None:

@@ -81,6 +81,9 @@ class _PeriodHTMLParser(HTMLParser):
         self._capture_kind: str | None = None
         self._capture_parts: list[str] = []
         self._nonnumeric_stack: list[_NonNumericFrame | None] = []
+        self._hidden_depth = 0
+        self._numeric_stack: list[tuple[str | None, int]] = []
+        self._numeric_text_count = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._start(tag, attrs)
@@ -93,6 +96,8 @@ class _PeriodHTMLParser(HTMLParser):
         self._end(tag)
 
     def handle_data(self, data: str) -> None:
+        if self._numeric_stack and not self._hidden_depth and data.strip():
+            self._numeric_text_count += 1
         if self._capture_kind is not None:
             self._capture_parts.append(data)
         for frame in self._nonnumeric_stack:
@@ -112,10 +117,14 @@ class _PeriodHTMLParser(HTMLParser):
                 self._capture_parts = []
             elif tag in _DIMENSION_TAGS:
                 self._context_dimensional = True
-        if tag == "ix:nonfraction":
-            context_ref = attr_map.get("contextref")
-            if context_ref:
-                self.numeric_context_uses[context_ref] += 1
+        if tag in {"ix:header", "ix:hidden"}:
+            self._hidden_depth += 1
+        elif tag == "ix:nonfraction":
+            # Like parse_filing, count non-nil facts only if visible text
+            # occurs inside them, including text from nested elements.
+            nil = (attr_map.get("xsi:nil") or "").strip().lower() in {"true", "1"}
+            context_ref = None if nil or self._hidden_depth else attr_map.get("contextref")
+            self._numeric_stack.append((context_ref, self._numeric_text_count))
         elif tag == "ix:nonnumeric":
             name = (attr_map.get("name") or "").lower()
             frame = None
@@ -144,6 +153,12 @@ class _PeriodHTMLParser(HTMLParser):
             self._context_id = None
             self._context_period = {}
             self._context_dimensional = False
+        elif tag in {"ix:header", "ix:hidden"} and self._hidden_depth:
+            self._hidden_depth -= 1
+        elif tag == "ix:nonfraction" and self._numeric_stack:
+            context_ref, start = self._numeric_stack.pop()
+            if context_ref and self._numeric_text_count > start:
+                self.numeric_context_uses[context_ref] += 1
         elif tag == "ix:nonnumeric" and self._nonnumeric_stack:
             frame = self._nonnumeric_stack.pop()
             if frame is not None:
@@ -205,9 +220,21 @@ _DAY_MONTH_YEAR = re.compile(
 )
 
 
-def _display_date(text: str) -> date | None:
-    """Parse the ISO or English-month iXBRL date renderings used by DEI facts."""
+def _display_date(text: str, transform: str | None) -> date | None:
+    """Parse ISO and English dates, or numeric dates with declared field order."""
     normalized = " ".join(text.replace("\xa0", " ").split())
+    order = (transform or "").strip().lower().split(":")[-1]
+    if order in {"date-month-day-year", "date-day-month-year"}:
+        numeric = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", normalized)
+        if not numeric:
+            return None
+        first, second, year_number = map(int, numeric.groups())
+        if order == "date-day-month-year":
+            first, second = second, first
+        try:
+            return date(year_number, first, second)
+        except ValueError:
+            return None
     match = _ISO_DATE.search(normalized)
     if match:
         try:
@@ -262,7 +289,8 @@ def infer_reporting_period(
 
     ``duration_weights`` maps dimensionless ``(start, end)`` durations to the
     number of times numeric facts use them. When ``period_end`` is absent, the
-    modal end date is the current period end; ties resolve to the latest date.
+    latest eligible end wins. Counts distinguish starts at the same end, not
+    current and comparative periods.
     ``period_end_limit`` is a sanity bound such as the filing date, not a
     replacement for the filing's own period metadata. A form outside 10-K/10-Q,
     or a filing with no suitably shaped duration, has no usable reporting period.
@@ -282,13 +310,7 @@ def infer_reporting_period(
     if not usable:
         return None
     if period_end is None:
-        end_weights: Counter[date] = Counter()
-        for (_, end), weight in usable.items():
-            end_weights[end] += weight
-        if not end_weights:
-            return None
-        highest = max(end_weights.values())
-        period_end = max(end for end, weight in end_weights.items() if weight == highest)
+        period_end = max(end for _, end in usable)
     candidates = [
         (duration, weight) for duration, weight in usable.items() if duration[1] == period_end
     ]
@@ -364,7 +386,7 @@ def extract_reporting_period(
     period_end: date | None = None
     direct_context_ref: str | None = None
     for fact in parser.dei_facts.get(_DEI_PERIOD_END, []):
-        parsed_end = _display_date(fact.text)
+        parsed_end = _display_date(fact.text, fact.format)
         if parsed_end is None:
             continue
         context = parser.contexts.get(fact.context_ref or "")
