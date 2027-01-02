@@ -51,6 +51,7 @@ from harness.corpus_qa import (
     collect_job_outcomes,
     ensure_disposable_reset_target,
     evaluate_acceptance,
+    inline_fact_tag_count,
     load_cohort,
     main,
     run_corpus_qa,
@@ -70,6 +71,7 @@ EXPECTED_QUARANTINED = 6
 EXPECTED_DUPLICATES = 44
 EXPECTED_RESTATED = 8
 EXPECTED_QUARANTINE_DISTRIBUTION = {"UNKNOWN_CONTEXT": 3, "UNKNOWN_FORMAT": 3}
+EXPECTED_INLINE_FACT_TAGS = EXPECTED_PARSED * 6
 EXPECTED_JOBS = 70  # 20 discovery + 50 fetch
 
 
@@ -110,6 +112,83 @@ def test_synthetic_plan_matches_documented_expectations() -> None:
     assert len(amendments) == 4
     for amendment in amendments:
         assert amendment.revenue_offset != 0, "amendments must change the revenue"
+
+
+def test_inline_fact_probe_counts_real_filing_div_and_table_layout() -> None:
+    """Issue #481: the QA expectation probe sees facts in a real filing's
+    modern <div> prose layout and its tabular presentation."""
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    raw = (
+        repo_root / "workers" / "tests" / "fixtures" / "sec_excerpt_crm_20250131.html"
+    ).read_bytes()
+    assert b"<div>" in raw
+    assert b"<table>" in raw
+    assert inline_fact_tag_count(raw) == 2
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (
+            b"<ix:header><ix:nonFraction>100</ix:nonFraction></ix:header>",
+            0,
+        ),
+        (
+            b"<ix:hidden><ix:nonFraction>100</ix:nonFraction></ix:hidden>",
+            0,
+        ),
+        (
+            b"<IX:HEADER><IX:HIDDEN><IX:NONFRACTION>1</IX:NONFRACTION></IX:HIDDEN>"
+            b"<ix:nonFraction>2</ix:nonFraction></IX:HEADER>"
+            b"<ix:nonFraction>3</ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:header><ix:header></ix:header>"
+            b"<ix:nonFraction>1</ix:nonFraction></ix:header>"
+            b"<ix:nonFraction>2</ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:header/><ix:hidden/><ix:nonFraction>100</ix:nonFraction>",
+            1,
+        ),
+        (b"<ix:nonFraction></ix:nonFraction>", 0),
+        (b"<ix:nonFraction>   \n\t  </ix:nonFraction>", 0),
+        (b"<ix:nonFraction>&nbsp;</ix:nonFraction>", 0),
+        (b"<ix:nonFraction/>", 0),
+        (b'<ix:nonFraction xsi:nil="true">100</ix:nonFraction>', 0),
+        (b'<ix:nonFraction XSI:NIL="1">100</ix:nonFraction>', 0),
+        (b"<ix:nonFraction>100</ix:nonFraction>", 1),
+        (b"<ix:nonFraction><span>100</span></ix:nonFraction>", 1),
+        (b"<ix:nonFraction><span>   </span></ix:nonFraction>", 0),
+        (
+            b"<ix:nonFraction>100<ix:nonFraction></ix:nonFraction></ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:nonFraction><ix:nonFraction>100</ix:nonFraction></ix:nonFraction>",
+            2,
+        ),
+        (
+            b"<ix:nonFraction><ix:hidden>100</ix:hidden></ix:nonFraction>",
+            0,
+        ),
+        (
+            b"<ix:nonFraction>100</ix:nonFraction>"
+            b"<ix:header><ix:nonFraction>200</ix:nonFraction></ix:header>"
+            b"<ix:hidden><ix:nonFraction>300</ix:nonFraction></ix:hidden>"
+            b"<ix:nonFraction>   </ix:nonFraction>"
+            b"<ix:nonFraction/>"
+            b"<ix:nonFraction><span>400</span></ix:nonFraction>",
+            2,
+        ),
+    ],
+)
+def test_inline_fact_probe_ignores_header_hidden_nil_and_empty_facts(
+    html: bytes, expected: int
+) -> None:
+    assert inline_fact_tag_count(html) == expected
 
 
 def test_synthetic_identities_are_namespaced_and_disjoint_from_cohort() -> None:
@@ -164,6 +243,10 @@ def test_synthetic_run_records_expected_corpus_quality_metrics(
     assert totals["facts_restated"] == EXPECTED_RESTATED
     assert totals["quarantine_reason_distribution"] == EXPECTED_QUARANTINE_DISTRIBUTION
     assert totals["facts_total"] > 0
+    assert totals["inline_fact_tags"] == EXPECTED_INLINE_FACT_TAGS
+    assert totals["fact_bearing_documents"] == EXPECTED_PARSED
+    assert totals["fact_bearing_documents_without_facts"] == 0
+    assert totals["quarantine_rate"] == "0.120000"
 
 
 def test_synthetic_run_records_per_job_terminal_outcomes(
@@ -586,6 +669,7 @@ def test_failed_fetch_jobs_are_a_run_failure_with_recorded_errors(
         assert failure["status"] == "failed"
         assert "synthetic outage" in str(failure["error"])
         assert failure["accession"]
+    assert report["cohort"]["path"] == str(cohort_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1357,19 +1441,98 @@ def test_committed_synthetic_report_is_schema_valid_and_labeled() -> None:
         assert report["cohort"]["sha256"] == cohort.sha256
 
 
+def _acceptance_totals(**overrides: Any) -> dict[str, Any]:
+    totals: dict[str, Any] = {
+        "spans_total": 10,
+        "spans_verified": 10,
+        "span_hash_verification_rate": "1.000000",
+        "documents_parsed": 1,
+        "facts_total": 5,
+        "documents_ingested": 10,
+        "documents_quarantined": 0,
+        "quarantine_rate": "0.000000",
+    }
+    totals.update(overrides)
+    return totals
+
+
 def test_partial_span_hash_rate_blocks_acceptance() -> None:
     """Re-review nit (Important): a live run with any span-hash mismatch
     must not be acceptance-grade — the rate must be exactly 1.000000."""
     rows = [{"ticker": "X", "documents_parsed": 1}]
-    perfect = evaluate_acceptance(
-        "live", rows, {"spans_total": 10, "span_hash_verification_rate": "1.000000"}, []
-    )
+    perfect = evaluate_acceptance("live", rows, _acceptance_totals(), [])
     partial = evaluate_acceptance(
-        "live", rows, {"spans_total": 10, "span_hash_verification_rate": "0.998252"}, []
+        "live",
+        rows,
+        _acceptance_totals(span_hash_verification_rate="0.998252"),
+        [],
     )
     assert perfect["accepted"] is True
     assert partial["accepted"] is False
     assert any("1.000000" in r for r in partial["reasons"])
+
+
+def test_one_unverified_span_blocks_acceptance_even_when_the_rate_rounds_to_one() -> None:
+    rows = [{"ticker": "X", "documents_parsed": 1}]
+    totals = _acceptance_totals(
+        spans_total=2_000_000, spans_verified=1_999_999, span_hash_verification_rate="1.000000"
+    )
+    assert evaluate_acceptance("live", rows, totals, [])["accepted"] is False
+
+
+def test_zero_fact_corpus_blocks_acceptance() -> None:
+    """Issue #481: a corpus that parses prose but stores no facts is not
+    acceptance-grade."""
+    rows = [{"ticker": "X", "documents_parsed": 1}]
+    result = evaluate_acceptance("live", rows, _acceptance_totals(facts_total=0), [])
+    assert result["accepted"] is False
+    assert any("zero-fact corpus" in reason for reason in result["reasons"])
+
+
+def test_factless_inline_xbrl_document_blocks_acceptance() -> None:
+    """Issue #481: facts in another filing cannot hide a fact-bearing
+    filing whose own extraction produced zero rows."""
+    rows = [
+        {
+            "ticker": "BAD",
+            "documents_parsed": 1,
+            "fact_bearing_documents_without_facts": 1,
+        },
+        {"ticker": "GOOD", "documents_parsed": 1},
+    ]
+    result = evaluate_acceptance("live", rows, _acceptance_totals(), [])
+    assert result["accepted"] is False
+    assert any("zero persisted facts" in reason for reason in result["reasons"])
+    assert any("BAD" in reason for reason in result["reasons"])
+
+
+def test_high_quarantine_rate_blocks_acceptance_at_threshold() -> None:
+    """Issue #481: more than 10% quarantined is a corpus-quality failure;
+    exactly 10% remains inside the explicit threshold."""
+    rows = [{"ticker": "X", "documents_parsed": 1}]
+    boundary = evaluate_acceptance(
+        "live",
+        rows,
+        _acceptance_totals(
+            documents_ingested=20,
+            documents_quarantined=2,
+            quarantine_rate="0.100000",
+        ),
+        [],
+    )
+    high = evaluate_acceptance(
+        "live",
+        rows,
+        _acceptance_totals(
+            documents_ingested=20,
+            documents_quarantined=3,
+            quarantine_rate="0.150000",
+        ),
+        [],
+    )
+    assert boundary["accepted"] is True
+    assert high["accepted"] is False
+    assert any("quarantine rate is 0.150000" in reason for reason in high["reasons"])
 
 
 def test_preexisting_documents_are_refused_fail_closed(

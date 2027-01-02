@@ -45,7 +45,7 @@ dedicated-DB gate; rerun on a fresh dedicated DB, or ``--reset-corpus``
 on a disposable one:
 
     TEST_DATABASE_URL="postgresql://..." \\
-    PYTHONPATH=evals:workers/src:packages/providers:apps/api \\
+    PYTHONPATH=evals:workers/src:packages/providers:packages/ontology:apps/api \\
     .venv/bin/python -m harness.corpus_qa \\
         --mode synthetic --reset-corpus --i-know-this-destroys-data \\
         --reports-dir evals/reports/corpus-qa --label <date>-synthetic-cohort
@@ -61,7 +61,7 @@ with exit 2 BEFORE any network access when it is absent or malformed:
 
     FEL_DATABASE_URL="postgresql://.../<fresh-dedicated-db>" \\
     FEL_SEC_USER_AGENT="org-or-app name (contact@example.com)" \\
-    PYTHONPATH=evals:workers/src:packages/providers:apps/api \\
+    PYTHONPATH=evals:workers/src:packages/providers:packages/ontology:apps/api \\
     .venv/bin/python -m harness.corpus_qa \\
         --mode live --storage-dir /var/fel/storage \\
         --forms 10-K,10-Q,10-Q/A \\
@@ -103,6 +103,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from html.parser import HTMLParser
 from typing import Any
 
 import psycopg
@@ -133,12 +134,21 @@ REPORT_SCHEMA = "corpus-qa-report/v1"
 # report — validate_report rejects it by schema).
 FAILURE_SCHEMA = "corpus-qa-failure/v1"
 REPORT_SCHEMA_VERSION = 1
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_COHORT_PATH = (
     pathlib.Path(__file__).resolve().parent.parent / "datasets" / "issuer-cohort.json"
 )
 DEFAULT_QUEUE = "ingestion"
 DEFAULT_LIVE_FORMS = ("10-K", "10-Q", "10-Q/A")
 DEFAULT_MAX_ITERATIONS = 10_000
+
+# Acceptance thresholds for the LIVE corpus-quality gate. A benchmark cohort
+# is not acceptance-grade when malformed filings are a material share of the
+# corpus, and every filing whose raw bytes carry non-nil inline numeric facts
+# must produce at least one stored financial fact.
+MAX_QUARANTINE_RATE = Decimal("0.10")
+MAX_QUARANTINE_RATE_TEXT = "0.100000"
+MIN_FACTS_PER_FACT_BEARING_DOCUMENT = 1
 
 # Synthetic identity namespace: synthetic runs NEVER key database rows by
 # the real cohort CIKs/entity ids. Each cohort slot gets a deterministic
@@ -225,6 +235,18 @@ _ISSUER_QUARANTINE_REASONS_SQL = """
     SELECT reason_code, count(*) AS n FROM ingestion_quarantine
     WHERE accession = ANY(%s::text[])
     GROUP BY reason_code ORDER BY reason_code
+"""
+# One row per parsed document in this run's accession set, with facts counted
+# across that document's parsed versions. A fresh harness database normally
+# has one parsed version per document; counting across versions keeps the
+# zero-fact check correct if a bounded reparse ever lands in the same run.
+_PARSED_DOCUMENT_FACTS_SQL = """
+    SELECT d.accession, d.storage_key, count(f.id) AS facts
+    FROM documents d
+    JOIN document_versions dv ON dv.document_id = d.id AND dv.status = 'parsed'
+    LEFT JOIN financial_facts f ON f.document_version_id = dv.id
+    WHERE d.entity_id = %s AND d.accession = ANY(%s::text[])
+    GROUP BY d.accession, d.storage_key
 """
 _ISSUER_TEXT_KEYS_SQL = """
     SELECT dv.id::text AS version_id, dv.canonical_text_key
@@ -515,6 +537,15 @@ def load_cohort(path: pathlib.Path) -> Cohort:
     )
 
 
+def _report_path(path: pathlib.Path) -> str:
+    """Stable report display path: repository-relative when possible."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(resolved)
+
+
 def reset_corpus(conn: psycopg.Connection[Any]) -> None:
     """Empty the corpus + job tables (DISPOSABLE databases only; the guards
     in :func:`resolve_database_url` / :func:`run_corpus_qa` run first)."""
@@ -787,6 +818,115 @@ def _count(conn: psycopg.Connection[Any], sql: str, params: tuple[Any, ...]) -> 
     return int(row["n"]) if row is not None else 0
 
 
+class _InlineFactTagProbe(HTMLParser):
+    """HTMLParser probe for visible, non-nil inline numeric facts."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.count = 0
+        self._header_depth = 0
+        self._hidden_depth = 0
+        # Stack of (is_nil, has_text) for open ix:nonFraction elements.
+        self._fact_stack: list[tuple[bool, bool]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        normalized = tag.lower()
+        if normalized == "ix:header":
+            self._header_depth += 1
+            return
+        if normalized == "ix:hidden":
+            self._hidden_depth += 1
+            return
+        if self._header_depth or self._hidden_depth or normalized != "ix:nonfraction":
+            return
+        attr_map = {name.lower(): value for name, value in attrs}
+        nil = (attr_map.get("xsi:nil") or "").strip().lower() in ("true", "1")
+        self._fact_stack.append((nil, False))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # Self-closing <ix:header/>, <ix:hidden/>, and <ix:nonFraction/> do not
+        # change nesting depth and have no visible body text, so none of them
+        # create an expectation of a stored fact.
+        return
+
+    def handle_data(self, data: str) -> None:
+        if self._header_depth or self._hidden_depth or not self._fact_stack:
+            return
+        if data.strip():
+            # Non-whitespace descendant text populates every enclosing fact,
+            # matching parser.py where a fact range spans nested elements.
+            self._fact_stack = [(nil, True) for nil, _has_text in self._fact_stack]
+
+    def handle_endtag(self, tag: str) -> None:
+        normalized = tag.lower()
+        if normalized == "ix:header":
+            if self._header_depth:
+                self._header_depth -= 1
+            return
+        if normalized == "ix:hidden":
+            if self._hidden_depth:
+                self._hidden_depth -= 1
+            return
+        if self._header_depth or self._hidden_depth:
+            return
+        if normalized == "ix:nonfraction" and self._fact_stack:
+            nil, has_text = self._fact_stack.pop()
+            if not nil and has_text:
+                self.count += 1
+
+
+def inline_fact_tag_count(raw: bytes) -> int:
+    """Count visible, non-nil inline numeric facts with text in raw filing bytes.
+
+    Ignores facts inside ``<ix:header>`` or ``<ix:hidden>``, self-closing
+    elements, ``xsi:nil="true"|"1"`` facts, and elements whose body contains
+    only whitespace. This deliberately does not reuse the ingestion parser: the
+    corpus-QA gate needs an independent expectation signal when the parser
+    itself is the component under test. Parsed filings are already known to be
+    UTF-8.
+    """
+    probe = _InlineFactTagProbe()
+    probe.feed(raw.decode("utf-8"))
+    probe.close()
+    return probe.count
+
+
+def _fact_expectation_metrics(
+    conn: psycopg.Connection[Any],
+    storage: StorageProvider,
+    entity_id: str,
+    accessions: Sequence[str],
+) -> dict[str, int]:
+    """Compare parsed documents' raw inline-fact tags with stored fact rows."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        rows = list(
+            cur.execute(_PARSED_DOCUMENT_FACTS_SQL, (entity_id, list(accessions))).fetchall()
+        )
+    metrics = {
+        "inline_fact_tags": 0,
+        "fact_bearing_documents": 0,
+        "fact_bearing_documents_without_facts": 0,
+    }
+    for row in rows:
+        key = str(row["storage_key"])
+        try:
+            raw = storage.get(key)
+        except (KeyError, OSError) as exc:
+            raise HarnessError(
+                "corpus rows reference raw blobs absent from this run's"
+                f" storage (missing {key!r}) — use a fresh database,"
+                " --reset-corpus on a disposable one, or the original"
+                " --storage-dir"
+            ) from exc
+        tags = inline_fact_tag_count(raw)
+        metrics["inline_fact_tags"] += tags
+        if tags:
+            metrics["fact_bearing_documents"] += 1
+            if int(row["facts"]) < MIN_FACTS_PER_FACT_BEARING_DOCUMENT:
+                metrics["fact_bearing_documents_without_facts"] += 1
+    return metrics
+
+
 def issuer_metrics(
     conn: psycopg.Connection[Any],
     storage: StorageProvider,
@@ -802,19 +942,28 @@ def issuer_metrics(
     if facts is None:  # pragma: no cover — count() always returns a row
         raise HarnessError(f"fact metrics query returned no row for {entity_id}")
     spans_total, spans_verified = _verify_spans(conn, storage, entity_id, accessions)
+    documents_ingested = _count(conn, _ISSUER_DOCUMENTS_SQL, scoped)
+    documents_quarantined = _count(conn, _ISSUER_QUARANTINED_SQL, (list(accessions),))
+    fact_expectations = _fact_expectation_metrics(conn, storage, entity_id, accessions)
     return {
         "ticker": issuer.ticker,
         "cik": issuer.cik,
         "entity_id": entity_id,
         "expected_documents": len(accessions),
-        "documents_ingested": _count(conn, _ISSUER_DOCUMENTS_SQL, scoped),
+        "documents_ingested": documents_ingested,
         "documents_parsed": _count(conn, _ISSUER_PARSED_SQL, scoped),
-        "documents_quarantined": _count(conn, _ISSUER_QUARANTINED_SQL, (list(accessions),)),
+        "documents_quarantined": documents_quarantined,
         "document_versions_parsed": _count(conn, _ISSUER_VERSIONS_SQL, scoped),
         "facts_total": int(facts["total"]),
         "facts_canonical": int(facts["canonical"]),
         "facts_duplicate": int(facts["duplicate"]),
         "facts_restated": int(facts["restated"]),
+        "inline_fact_tags": fact_expectations["inline_fact_tags"],
+        "fact_bearing_documents": fact_expectations["fact_bearing_documents"],
+        "fact_bearing_documents_without_facts": fact_expectations[
+            "fact_bearing_documents_without_facts"
+        ],
+        "quarantine_rate": _rate(documents_quarantined, documents_ingested),
         "spans_total": spans_total,
         "spans_verified": spans_verified,
         "span_hash_verification_rate": _rate(spans_verified, spans_total),
@@ -836,6 +985,15 @@ _SUMMED_FIELDS = (
     "spans_verified",
 )
 
+# Additive v1 metrics introduced after the first committed synthetic report.
+# They are required in newly generated reports, but validation accepts the
+# historical v1 artifact that predates them.
+_OPTIONAL_SUMMED_FIELDS = (
+    "inline_fact_tags",
+    "fact_bearing_documents",
+    "fact_bearing_documents_without_facts",
+)
+
 
 def evaluate_acceptance(
     mode: str,
@@ -844,8 +1002,10 @@ def evaluate_acceptance(
     failure_reasons: Sequence[str],
 ) -> dict[str, Any]:
     """Acceptance gate: `accepted` is True only for a LIVE run in which
-    every job succeeded, every expected issuer has at least one
-    successfully parsed document, and evidence (spans) was produced."""
+    every job succeeded, every expected issuer has at least one successfully
+    parsed document, evidence (spans) was produced and verified, facts were
+    persisted for inline-XBRL fact-bearing filings, and the quarantine rate
+    stays at or below the corpus-quality threshold."""
     reasons = []
     if mode == "synthetic":
         reasons.append(ACCEPTANCE_DEFERRED_LIVE_REASON)
@@ -858,12 +1018,44 @@ def evaluate_acceptance(
             "zero-evidence run: no source spans were persisted;"
             " span_hash_verification_rate is unavailable"
         )
-    elif totals.get("span_hash_verification_rate") != "1.000000":
+    elif (
+        int(totals["spans_verified"]) != int(totals["spans_total"])
+        or totals.get("span_hash_verification_rate") != "1.000000"
+    ):
         reasons.append(
-            "span_hash_verification_rate is"
+            f"{totals['spans_verified']} of {totals['spans_total']} spans verified;"
+            " span_hash_verification_rate is"
             f" {totals.get('span_hash_verification_rate')!r};"
             " acceptance requires 1.000000 (every persisted span must"
             " re-verify against the canonical text)"
+        )
+    if int(totals["documents_parsed"]) > 0 and int(totals["facts_total"]) == 0:
+        reasons.append(
+            "zero-fact corpus: no financial facts were persisted from parsed"
+            " filings; acceptance requires facts when the corpus parses"
+        )
+    factless = [
+        str(row["ticker"])
+        for row in issuer_rows
+        if int(row.get("fact_bearing_documents_without_facts", 0)) > 0
+    ]
+    if factless:
+        reasons.append(
+            "inline-XBRL fact-bearing filing(s) with zero persisted facts in"
+            " issuer(s): " + ", ".join(factless) + "; acceptance requires at least"
+            f" {MIN_FACTS_PER_FACT_BEARING_DOCUMENT} fact per fact-bearing filing"
+        )
+    documents_ingested = int(totals["documents_ingested"])
+    documents_quarantined = int(totals["documents_quarantined"])
+    if documents_ingested and (
+        Decimal(documents_quarantined) / Decimal(documents_ingested) > MAX_QUARANTINE_RATE
+    ):
+        quarantine_rate = totals.get("quarantine_rate") or _rate(
+            documents_quarantined, documents_ingested
+        )
+        reasons.append(
+            f"quarantine rate is {quarantine_rate}; acceptance requires at most"
+            f" {MAX_QUARANTINE_RATE_TEXT} (10%) of ingested documents quarantined"
         )
     return {"accepted": not reasons, "reasons": reasons}
 
@@ -888,8 +1080,13 @@ def build_report(
         for issuer in issuers
     ]
     totals: dict[str, Any] = {field: sum(r[field] for r in rows) for field in _SUMMED_FIELDS}
+    for field in _OPTIONAL_SUMMED_FIELDS:
+        totals[field] = sum(int(r[field]) for r in rows)
     totals["span_hash_verification_rate"] = _rate(
         int(totals["spans_verified"]), int(totals["spans_total"])
+    )
+    totals["quarantine_rate"] = _rate(
+        int(totals["documents_quarantined"]), int(totals["documents_ingested"])
     )
     distribution: dict[str, int] = {}
     for row in rows:
@@ -915,7 +1112,7 @@ def build_report(
         },
         "acceptance": evaluate_acceptance(mode, rows, totals, failure_reasons),
         "cohort": {
-            "path": "evals/datasets/issuer-cohort.json",
+            "path": _report_path(cohort.path),
             "sha256": cohort.sha256,
             "as_of": cohort.as_of,
             "issuer_count": len(cohort.issuers),
@@ -937,16 +1134,74 @@ def build_report(
 # ---------------------------------------------------------------------------
 
 
-def _validate_rate(entry: dict[str, Any], where: str) -> None:
-    rate = entry.get("span_hash_verification_rate")
-    if int(entry["spans_total"]) == 0:
+def _validate_ratio(
+    entry: dict[str, Any],
+    *,
+    numerator_field: str,
+    denominator_field: str,
+    rate_field: str,
+    where: str,
+) -> None:
+    rate = entry.get(rate_field)
+    if int(entry[denominator_field]) == 0:
         if rate != RATE_UNAVAILABLE:
             raise HarnessError(
-                f"{where}: span_hash_verification_rate must be"
-                f" {RATE_UNAVAILABLE!r} when spans_total is 0, got {rate!r}"
+                f"{where}: {rate_field} must be {RATE_UNAVAILABLE!r} when"
+                f" {denominator_field} is 0, got {rate!r}"
             )
     elif rate == RATE_UNAVAILABLE:
-        raise HarnessError(f"{where}: rate is {RATE_UNAVAILABLE!r} but spans_total is nonzero")
+        raise HarnessError(
+            f"{where}: {rate_field} is {RATE_UNAVAILABLE!r} but" f" {denominator_field} is nonzero"
+        )
+    elif int(entry[numerator_field]) > int(entry[denominator_field]):
+        raise HarnessError(
+            f"{where}: {numerator_field} exceeds {denominator_field}, so"
+            f" {rate_field} cannot be a rate"
+        )
+
+
+def _validate_rate(entry: dict[str, Any], where: str) -> None:
+    _validate_ratio(
+        entry,
+        numerator_field="spans_verified",
+        denominator_field="spans_total",
+        rate_field="span_hash_verification_rate",
+        where=where,
+    )
+
+
+def _validate_optional_metrics(issuers: list[dict[str, Any]], totals: dict[str, Any]) -> None:
+    """Validate additive v1 metrics while accepting historical v1 reports."""
+    for field in _OPTIONAL_SUMMED_FIELDS:
+        issuer_presence = [field in issuer for issuer in issuers]
+        total_present = field in totals
+        if not any(issuer_presence) and not total_present:
+            continue
+        if not all(issuer_presence) or not total_present:
+            raise HarnessError(f"optional metric {field!r} is only partially present")
+        if totals[field] != sum(issuer[field] for issuer in issuers):
+            raise HarnessError(f"totals[{field!r}] does not equal the issuer sum")
+    rate_presence = ["quarantine_rate" in issuer for issuer in issuers]
+    total_rate_present = "quarantine_rate" in totals
+    if not any(rate_presence) and not total_rate_present:
+        return
+    if not all(rate_presence) or not total_rate_present:
+        raise HarnessError("optional metric 'quarantine_rate' is only partially present")
+    for issuer in issuers:
+        _validate_ratio(
+            issuer,
+            numerator_field="documents_quarantined",
+            denominator_field="documents_ingested",
+            rate_field="quarantine_rate",
+            where=f"issuer {issuer['ticker']}",
+        )
+    _validate_ratio(
+        totals,
+        numerator_field="documents_quarantined",
+        denominator_field="documents_ingested",
+        rate_field="quarantine_rate",
+        where="totals",
+    )
 
 
 def _validate_issuer_provenance(mode: str, issuer: dict[str, Any]) -> None:
@@ -1052,6 +1307,7 @@ def validate_report(report: dict[str, Any]) -> None:
         if totals[field] != sum(issuer[field] for issuer in issuers):
             raise HarnessError(f"totals[{field!r}] does not equal the issuer sum")
     _validate_rate(totals, "totals")
+    _validate_optional_metrics(issuers, totals)
     if mode == "synthetic" and "SYNTHETIC" not in str(report["provenance_note"]):
         raise HarnessError("synthetic reports must carry the synthetic provenance note")
 
@@ -1111,7 +1367,7 @@ def build_failure_report(
             "jobs": jobs.as_report_field() if jobs is not None else None,
         },
         "cohort": {
-            "path": "evals/datasets/issuer-cohort.json",
+            "path": _report_path(cohort.path),
             "sha256": cohort.sha256,
             "as_of": cohort.as_of,
             "issuer_count": len(cohort.issuers),
