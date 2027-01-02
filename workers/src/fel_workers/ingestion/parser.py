@@ -607,6 +607,11 @@ _STIFF = re.compile(rf"none|[+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+) {_NO_SHRINK} (?
 _NEVER_SHRINKS = re.compile(rf"none|[0-9.]+ {_NO_SHRINK}(?: .+)?")
 # The width of a box with one of these is not worked out from what it holds.
 _BENDS = re.compile(r"all|aspect-ratio|contain(?:er(?:-type)?)?|.*(?:column(?:s|-.+)|writing-mode)")
+# These do not keep what is in a block from spanning the columns around it.
+_LETS_SPAN = re.compile(
+    r"(?:font|background|margin|padding|border|text-decoration)(?:-[a-z-]+)?"
+    r"|text-align|text-transform|color|line-height|(?:letter|word)-spacing|(?:min-|max-)?width|clear|"
+)
 _PLAIN_COLUMNS = re.compile(
     r"\s*(?:-webkit-)?(?:columns|column-count)\s*:\s*([2-9]|[1-9][0-9])\s*(?:;\s*)?", re.ASCII
 )
@@ -4361,8 +4366,10 @@ class _FilingHTMLParser(HTMLParser):
         if host.span_width is not None:
             if style.spans_columns:
                 line_width = host.span_width
-            if tag in _PLAIN_TAGS and not any(name == "style" for name, _ in element.attrs):
-                element.span_width = host.span_width  # A style may keep what is inside apart.
+            styles = (dict(element.attrs).get("style") or "").lower().split(";")
+            names = (declaration.partition(":")[0].strip() for declaration in styles)
+            if tag in _PLAIN_TAGS and all(map(_LETS_SPAN.fullmatch, names)):
+                element.span_width = host.span_width
         element.line_width = line_width
         if in_box:
             sides = style.inset
@@ -6761,10 +6768,11 @@ def parse_filing(
             if table.heading_start is None
             else section_at(table.heading_start)
         )
-        if table.row_ranges:
-            fact_range = fact_around(_trim_range(text, *table.row_ranges[0])[0])
-            if fact_range is not None:
-                table_section = section_at(fact_range[0])
+        if table.row_ranges:  # A fact may have moved the section away from its heading.
+            first_row = _trim_range(text, *table.row_ranges[0])[0]
+            heading_at = first_row if table.heading_start is None else table.heading_start
+            if fact_around(first_row) or fact_around(heading_at):
+                table_section = section_at(first_row)
         tables.append(
             ExtractedTable(
                 id=str(table_id),

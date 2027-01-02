@@ -6304,6 +6304,12 @@ def test_leading_inline_fact_is_part_of_the_same_overlapping_line() -> None:
     [
         ("<div>{}</div>", True),
         ("<div><section>{}</section></div>", True),
+        ('<div style="font-size:10pt">{}</div>', True),
+        ('<div style="Margin:0 20px; color:red;width:50px;"><div style="">{}</div></div>', True),
+        ('<div style="font-size:10pt;float:left">{}</div>', False),
+        ('<div style="color:red/**/;/**/float:left">{}</div>', False),
+        ('<div style="color:red;transform:scale(1)">{}</div>', False),
+        ('<div style="text-indent:20px">{}</div>', False),
         ('<div style="overflow:hidden">{}</div>', False),
         ('<div style="float:left">{}</div>', False),
         ('<div style="display:flow-root"><div>{}</div></div>', False),
@@ -6758,6 +6764,17 @@ def test_a_table_in_a_fact_that_holds_headings_keeps_its_rows(content: str, titl
     assert found["Up."] == title and found["Before."] == "First" and found["After."] == "Costs"
     rows = [titles[span.section_id] for span in parsed.spans if span.text == "Cash 12"]
     assert rows == [title, "Costs"] == [titles[table.section_id] for table in parsed.tables]
+
+
+@pytest.mark.parametrize("within", ["", _ROW])
+def test_a_table_after_a_fact_whose_last_heading_is_open_keeps_its_rows(within: str) -> None:
+    fact = _FACT.replace(">{", ' format="ixt:fixed-zero">{')
+    fact = fact.format(f"0<h2>Results</h2><p>Up.</p><h2>Costs{within}")
+    parsed = _parse(f"{_IX_HEADER}{fact}{_ROW}<p>After.</p>")
+    titles = {section.id: section.heading for section in parsed.sections}
+    rows = [titles[span.section_id] for span in parsed.spans if span.text == "Cash 12"]
+    assert rows == ["Results"] * bool(within) + ["Costs"]
+    assert rows == [titles[table.section_id] for table in parsed.tables]
 
 
 def test_a_heading_left_open_takes_only_the_text_before_its_first_block() -> None:
