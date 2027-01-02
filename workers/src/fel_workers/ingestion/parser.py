@@ -604,6 +604,9 @@ _STIFF = re.compile(rf"none|[+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+) {_NO_SHRINK} (?
 _NEVER_SHRINKS = re.compile(rf"none|[0-9.]+ {_NO_SHRINK}(?: .+)?")
 # The width of a box with one of these is not worked out from what it holds.
 _BENDS = re.compile(r"all|aspect-ratio|contain(?:er(?:-type)?)?|.*(?:column(?:s|-.+)|writing-mode)")
+_PLAIN_COLUMNS = re.compile(
+    r"\s*(?:columns|column-count)\s*:\s*([2-9]|[1-9][0-9])\s*(?:;\s*)?", re.ASCII
+)
 # What a browser surely takes as a flex shorthand, if it knows the unit.
 _SURE_FLEX = re.compile(
     r"none|auto|initial|[0-9.]+(?: [0-9.]+)?(?: (?:[0-9.]+(?:[a-z]+|%)|0|auto|content))?"
@@ -1006,6 +1009,7 @@ class _Style:
     rows_told: float = 0.0  # How high those are together that tell.
     columns_wide: float = 0.0  # How wide its columns are together that tell,
     columns_told: bool = False  # and whether all do.
+    balanced: int = 0  # Number of equal columns in an otherwise unstyled block.
     table_part: str = ""  # What part of a table it is shown as, unless something moves it.
     stretches: bool = False  # It gets wider for a long word.
     rigid: bool = False  # Its cells do not, or may not.
@@ -1309,6 +1313,7 @@ class _OpenElement:
     """What to go on with, as if it had not been there."""
     row_top: float = 0.0  # The start of a row of side-by-side items.
     widest: float = 0.0  # Width of the longest completed line inside this box.
+    plain_lines: int = 0  # Single-line blocks that can be balanced across columns.
     stretches: bool = False  # It gets wider for a long word,
     spreads: bool = False  # or for all of its text.
     nested: bool = False  # It is a list in another.
@@ -2530,6 +2535,8 @@ def _style(
     style.doubtful = tag in _SELDOM_SEEN_TAGS or hidden or "popover" in attrs
     style.doubtful |= (attrs.get("dir") or "").lower() == "rtl"  # Numbers may change places.
     css = _plain_css(attrs.get("style") or "")
+    if tag == "div" and not boxless and (count := _PLAIN_COLUMNS.fullmatch(css)):
+        style.balanced = int(count[1])
     style.sets = frozenset(_SETS_VARIABLE.findall(css))
     variables.update(style.sets, "?" if "\\" in css else "")
     declarations, left_open, odd = _declarations(css)
@@ -4993,6 +5000,23 @@ class _FilingHTMLParser(HTMLParser):
             gaps = self._row_gap(element) * max(len(style.rows[0]) - 1, 0)
             self._down = max(self._down, element.began + style.rows_told + gaps)
         high = self._down - element.began
+        if outside is not None and outside.style.balanced:
+            if (
+                element.tag == "div"
+                and not element.attrs
+                and used > 0
+                and not element.widest  # No nested block that might span all columns.
+                and math.isclose(high, outside.strut)
+            ):
+                outside.plain_lines += 1
+        if style.balanced and element.plain_lines and not floated:
+            # Only shorten the box when *all* its height is explained by
+            # plain lines that fit between the default one-em column gaps.
+            gaps = (style.balanced - 1) * element.font_pixels
+            if used * style.balanced + gaps <= element.line_width and math.isclose(
+                high, element.plain_lines * element.strut
+            ):
+                high = math.ceil(element.plain_lines / style.balanced) * element.strut
         lines = self._down
         if outside is not None and not element.outer_line:
             wide = element.line_width if "" in style.widths else used
@@ -5312,7 +5336,7 @@ class _FilingHTMLParser(HTMLParser):
                 or grid.style.cuts
                 or (bool(self._clips_at) and self._clips_at[0] < lays_at)  # The outermost.
             )
-        if self._slashed and outside is not None and self._open[-1].tag == tag:
+        if self._slashed and outside is not None and before is None:
             host = self._laid_by(outside)
             line = self._line(), self._floats
             self._open[-1].before = *line, host, host.items, host.stacked, host.extra

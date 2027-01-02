@@ -980,6 +980,26 @@ def test_parallel_columns_consume_one_row_per_group(layout: str) -> None:
         assert "Later." not in _texts(_parse(vertical.format(column * 3)))
 
 
+@pytest.mark.parametrize("columns", ["columns:3", "column-count: 3;"])
+def test_balanced_columns_share_the_height_of_plain_lines(columns: str) -> None:
+    page = (
+        '<div style="height:200px;overflow:hidden"><div style="{}">{}</div>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div>'
+    )
+    row = "<div>Sale.</div>"
+    assert "Costs 1" in _texts(_parse(page.format(columns, row * 24)))
+    assert "Costs 1" not in _texts(_parse(page.format(columns, row * 30)))
+    assert "Costs 1" not in _texts(_parse(page.format(columns + ";column-count:1", row * 24)))
+    # Neither a tall unbreakable box nor column-spanning rows can be balanced this way.
+    for content in (
+        '<div style="height:240px"></div>',
+        '<div style="column-span:all">Sale.</div>' * 24,
+        '<div><div style="column-span:all">Sale.</div></div>' * 24,
+        f"<div>{_LONG}</div>" * 24,
+    ):
+        assert "Costs 1" not in _texts(_parse(page.format(columns, content)))
+
+
 @pytest.mark.parametrize(
     ("css", "visible"),
     [
@@ -1333,6 +1353,16 @@ def test_a_gap_of_a_self_closed_item_counts_once() -> None:
             assert _texts(_parse(page.format(90)))[-1:] == ["Up"], (box, item)
             assert "Costs 1" not in _texts(_parse(page.format(90))), (box, item)
             assert "Costs 1" in _texts(_parse(page.format(140))), (box, item)
+
+
+def test_reopening_formatting_does_not_count_a_self_closed_box_twice() -> None:
+    page = (
+        '<div style="width:400px;height:{}px;overflow:hidden"><div><b>A</div>'
+        '<span style="display:inline-block;width:300px;height:40px"/></span>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div>'
+    )
+    assert "Costs 1" in _texts(_parse(page.format(100)))
+    assert "Costs 1" not in _texts(_parse(page.format(50)))
 
 
 def test_an_item_that_does_not_shrink_keeps_its_width() -> None:
