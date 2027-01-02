@@ -695,7 +695,10 @@ def test_hosted_supabase_acceptance_when_explicitly_enabled():
     except (KeyError, TypeError, ValueError):
         pytest.fail("hosted token must carry UUID app_metadata.org_id and sub claims")
 
-    with httpx.Client(base_url=base_url, timeout=5, follow_redirects=False) as client:
+    # Never route the operator's bearer token through an environment proxy.
+    with httpx.Client(
+        base_url=base_url, timeout=5, follow_redirects=False, trust_env=False
+    ) as client:
         health = client.get("/health")
         missing = client.get("/v1/workspaces")
         verified = client.get("/v1/workspaces", headers={"Authorization": "Bearer " + access_token})
@@ -719,11 +722,14 @@ def test_hosted_supabase_acceptance_when_explicitly_enabled():
     assert tampered.status_code == 401
 
 
+@pytest.mark.parametrize("base_url", ["http://127.0.0.1:8080", "https://api.example.invalid"])
 @pytest.mark.parametrize("as_list", [True, False])
-def test_hosted_acceptance_fails_without_disclosing_echoed_token(monkeypatch, signing, as_list):
+def test_hosted_acceptance_fails_without_disclosing_echoed_token(
+    monkeypatch, signing, as_list, base_url
+):
     access_token = token(signing)
     monkeypatch.setenv("FEL_RUN_HOSTED_AUTH_ACCEPTANCE", "1")
-    monkeypatch.setenv("FEL_API_BASE_URL", "https://api.example.invalid")
+    monkeypatch.setenv("FEL_API_BASE_URL", base_url)
     monkeypatch.setenv("FEL_AUTH_ISSUER", ISSUER)
     monkeypatch.setenv("FEL_AUTH_AUDIENCE", "authenticated")
     monkeypatch.setenv("FEL_API_BEARER_TOKEN", access_token)
@@ -736,7 +742,13 @@ def test_hosted_acceptance_fails_without_disclosing_echoed_token(monkeypatch, si
             httpx.Response(401),
         ]
     )
-    monkeypatch.setattr(httpx.Client, "get", lambda *args, **kwargs: next(responses))
+
+    def direct_get(client, *args, **kwargs):
+        assert client.trust_env is False
+        assert client.follow_redirects is False
+        return next(responses)
+
+    monkeypatch.setattr(httpx.Client, "get", direct_get)
 
     with pytest.raises(pytest.fail.Exception) as failure:
         test_hosted_supabase_acceptance_when_explicitly_enabled()
