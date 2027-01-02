@@ -138,11 +138,18 @@ assets and the telemetry route are not matched.
 
 Vercel supplies [service bindings](https://vercel.com/docs/services/bindings)
 to web functions. Routing Middleware can lack the binding even in the same
-deployment. For an explicitly configured Vercel reader only, Proxy defers the
-URL check when both URL variables are absent. It still verifies the mode,
-HTTP source, mock authentication, target and bearer. The server layout and
-data factories require the URL before rendering reader pages or making requests.
-Keep Vercel Authentication enabled on all deployments that use this shared reader.
+deployment. When both URL variables are absent for a Vercel reader, Proxy first
+verifies the mode, HTTP source, mock authentication, target and bearer. It then
+asks the web function at `/api/reader-ready` to run the full guard. The function
+makes no API call and returns an empty, uncached 204 only for a ready reader.
+A timeout, a redirect or a missing binding produces the same 503 refusal.
+
+Keep [Vercel Authentication](https://vercel.com/docs/deployment-protection)
+enabled for all deployments using this reader. The readiness request keeps the
+visitor's cookie on the same HTTPS origin and never follows redirects. Only
+the Vercel-provided deployment, production and branch hosts under `vercel.app`
+are supported for this check. The API bearer stays in the service runtime.
+The server layout and data factories also validate the URL independently.
 
 | Mode | Accepted when |
 | ---- | ------------- |

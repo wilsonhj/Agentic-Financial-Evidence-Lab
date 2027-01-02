@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { GET as extract } from "./app/api/extraction/[...path]/route";
+import { GET as readiness } from "./app/api/reader-ready/route";
 import { loadEvidenceRuntimeConfig } from "./lib/data/runtime-config";
 import { assertDeploymentMode } from "./lib/deployment-mode";
 import { loadObservatoryRuntimeConfig } from "./lib/observatory/runtime-config";
@@ -14,6 +15,9 @@ const bearer =
 const reader = {
   VERCEL: "1",
   VERCEL_ENV: "production",
+  VERCEL_URL: "web.vercel.app",
+  VERCEL_PROJECT_PRODUCTION_URL: "reader.vercel.app",
+  VERCEL_BRANCH_URL: "branch.vercel.app",
   FEL_DEPLOYMENT_MODE: "reader-smoke",
   FEL_AUTH_MODE: "mock",
   FEL_EVIDENCE_SOURCE: "http",
@@ -34,17 +38,62 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("admits a verified Vercel reader in Proxy and resolves the binding only in the web function", () => {
-  const request = new NextRequest("https://web.test/");
-  expect(proxy(request).headers.get("x-middleware-next")).toBe("1");
-  const baseUrl = "https://private-api.vercel.internal";
-  vi.stubEnv("FEL_API_SERVICE_URL", baseUrl);
-  expect(loadEvidenceRuntimeConfig()).toMatchObject({ mode: "http", baseUrl });
-  expect(loadObservatoryRuntimeConfig()).toMatchObject({ mode: "http", baseUrl });
-  expect(fetch).not.toHaveBeenCalled();
-});
+it.each(["web.vercel.app", "reader.vercel.app", "branch.vercel.app"])(
+  "checks the function on the same trusted host %s without passing the bearer",
+  async (host) => {
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(null, { status: 204, headers: { "x-fel-reader-ready": "1" } }),
+    );
+    const request = new NextRequest(`https://${host}/desk`, {
+      headers: {
+        cookie: "sample=one",
+        authorization: "Bearer ignored",
+        "x-forwarded-host": "example.invalid",
+      },
+    });
+    expect((await proxy(request)).headers.get("x-middleware-next")).toBe("1");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [target, options] = vi.mocked(fetch).mock.calls[0]!;
+    expect(target).toBe(`https://${host}/api/reader-ready`);
+    expect(options).toMatchObject({
+      redirect: "manual",
+      cache: "no-store",
+      headers: { cookie: "sample=one" },
+    });
+    expect(JSON.stringify(options)).not.toContain(bearer);
+    expect(JSON.stringify(options)).not.toContain("Bearer ignored");
+    const baseUrl = "https://private-api.vercel.internal";
+    vi.stubEnv("FEL_API_SERVICE_URL", baseUrl);
+    expect(loadEvidenceRuntimeConfig()).toMatchObject({ mode: "http", baseUrl });
+    expect(loadObservatoryRuntimeConfig()).toMatchObject({ mode: "http", baseUrl });
+    expect((await proxy(request)).headers.get("x-middleware-next")).toBe("1");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["https://other.vercel.app", "http://web.vercel.app", "https://web.vercel.app:8443"])(
+  "never forwards cookies to %s",
+  async (origin) => {
+    const response = await proxy(new NextRequest(origin + "/desk"));
+    expect(response.status).toBe(503);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it.each([204, 302, 500, 503, 0])(
+  "fails closed on an unconfirmed readiness response %i",
+  async (status) => {
+    if (status) vi.mocked(fetch).mockResolvedValue(new Response(null, { status }));
+    else vi.mocked(fetch).mockRejectedValue(new Error("unavailable"));
+    const response = await proxy(new NextRequest("https://web.vercel.app/desk"));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toBe("Service unavailable");
+  },
+);
 
 it("still refuses absent bindings in server loaders and direct extraction handlers", async () => {
+  expect(readiness().status).toBe(503);
   for (const check of [
     assertDeploymentMode,
     loadEvidenceRuntimeConfig,
@@ -56,6 +105,16 @@ it("still refuses absent bindings in server loaders and direct extraction handle
   });
   expect(response.status).toBe(503);
   expect((await response.json()).error.code).toBe("PUBLIC_AUTH_NOT_READY");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("returns only an uncached readiness signal from a correctly bound web function", async () => {
+  vi.stubEnv("FEL_API_SERVICE_URL", "https://private-api.vercel.internal");
+  const response = readiness();
+  expect(response.status).toBe(204);
+  expect(response.headers.get("x-fel-reader-ready")).toBe("1");
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.text()).toBe("");
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -72,9 +131,11 @@ it.each([
   ["FEL_API_BASE_URL", "file:///invalid"],
   ["FEL_API_SERVICE_URL", "https://api.test/?invalid=1"],
   ["FEL_API_SERVICE_URL", "  "],
-] as const)("refuses invalid %s at the request boundary", (key, value) => {
+] as const)("refuses invalid %s at the request boundary", async (key, value) => {
   vi.stubEnv(key, value);
-  const response = proxy(new NextRequest("https://web.test/api/extraction/permissions"));
+  const response = await proxy(
+    new NextRequest("https://web.vercel.app/api/extraction/permissions"),
+  );
   expect(response.status).toBe(503);
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(fetch).not.toHaveBeenCalled();
