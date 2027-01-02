@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import copy
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
+from fel_ontology.units import canonical_unit, is_monetary_unit
 from fel_workers.extraction.normalize.currency import normalize_currency
 from fel_workers.extraction.normalize.dimensions import normalize_dimensions
-from fel_workers.extraction.normalize.numeric import format_decimal, parse_numeric
+from fel_workers.extraction.normalize.numeric import (
+    StatedAmount,
+    format_decimal,
+    parse_numeric,
+    shift_decimal,
+    stated_magnitudes,
+)
 from fel_workers.extraction.normalize.period import normalize_period
 from fel_workers.extraction.types import NORMALIZER_BLOCKERS_KEY, NORMALIZER_VERSION
 from fel_workers.extraction.validate.range import scale_blockers
 
+_COUNT_UNITS = frozenset({"count", "customers", "shares", "subscribers", "users"})
 _DRIVER_CATEGORIES = frozenset(
     {
         "price",
@@ -197,12 +206,94 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
         out[key] = format_decimal(mantissa)
     if not blockers:
         out["scale"] = common_scale
+        # A magnitude word beside a rate ("78% of $100 million") sizes
+        # some other figure.
+        unit = canonical_unit(out["unit"])
+        # A derived KPI's evidence can name an input (e.g. MRR), not the
+        # output (annualized ARR). Do not compare unlike magnitudes.
+        derived = out["kind"] == "kpi" and out.get("reported_or_derived") == "derived"
+        if not derived and str(unit).casefold() not in {
+            "percent",
+            "percentage_points",
+            "ratio",
+            "pure",
+            "bp",
+            "bps",
+            "basis point",
+            "basis points",
+        }:
+            blockers = _magnitude_blockers(out["raw_value"], restated, common_scale, unit, currency)
 
     # Re-normalizing a normalized payload is a no-op: the mantissa carries no
     # suffix of its own, so the declared scale round-trips unchanged.
     blockers.extend(_resolve_sign(out, restated[value_keys[0]]))
     blockers.extend(currency_blockers)
     _record_blockers(out, blockers)
+
+
+def _magnitude_blockers(
+    raw_value: str, mantissas: dict[str, Decimal], scale: int, unit: str, currency: str | None
+) -> list[str]:
+    """Report fields whose scaled amount is 10x or more away from what the text states.
+
+    An order-of-magnitude test rather than equality, so bounds derived from the
+    issuer's wording ("$120 million, plus or minus $2 million") still pass. A
+    number without a magnitude word (a year, a count) only supports a field that
+    equals it. Zero is the same amount at every scale.
+
+    When the text states a two-ended range, each bound is held to its own end,
+    so that one end cannot vouch for the other. A swapped pair is accepted too
+    ("a loss of $10 million to $20 million" is low -20, high -10).
+    """
+    is_range = list(mantissas) == ["low", "high"]
+    in_cents = unit.partition("/")[0].casefold() in {"cent", "cents"}
+    stated = stated_magnitudes(
+        raw_value,
+        exclude_currency=unit.casefold() in _COUNT_UNITS
+        or (currency is None and not in_cents and not is_monetary_unit(unit)),
+        positive_range=is_range and min(mantissas.values()) >= 0,
+        in_cents=in_cents,
+    )
+    if not stated:
+        return []
+    signed = {key: shift_decimal(mantissa, scale) for key, mantissa in mantissas.items()}
+    amounts = {key: value.copy_abs() for key, value in signed.items()}
+    candidates = {key: stated for key in mantissas}
+    # The first end can be in full units ("$50,000 to $1.2 million").
+    # A midpoint and tolerance can describe a different range in the same text.
+    ranges = [(left, right) for left, right in pairwise(stated) if left.opens_range]
+    if is_range:
+        for left, right in pairwise(stated):
+            midpoint, delta = left.signed_midpoint, right.amount
+            if midpoint is None:
+                continue
+            # ADR-0022: "loss" alone does not dictate a numeric sign.
+            centers = (midpoint, midpoint.copy_negate()) if left.loss_label else (midpoint,)
+            for center in centers:
+                if (signed["low"], signed["high"]) == (center - delta, center + delta):
+                    return []
+    if is_range and len(ranges) == 1 and (ranges[0][0].sized or ranges[0][1].sized):
+        low, high = ranges[0]
+        if _supported(amounts["low"], [high]) and _supported(amounts["high"], [low]):
+            return []
+        candidates = {"low": [low], "high": [high]}
+    return [
+        f"scale contradicts raw_value: {key} {format_decimal(mantissa)} "
+        f"at scale {scale} vs {raw_value!r}"
+        for key, mantissa in mantissas.items()
+        if not _supported(amounts[key], candidates[key])
+    ]
+
+
+def _supported(amount: Decimal, stated: list[StatedAmount]) -> bool:
+    return not amount or any(
+        (
+            shift_decimal(item.amount, -1) < amount < shift_decimal(item.amount, 1)
+            if item.sized
+            else amount == item.amount
+        )
+        for item in stated
+    )
 
 
 def _record_blockers(out: dict[str, Any], blockers: list[str]) -> None:

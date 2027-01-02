@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 from app.auth import make_mock_token
 from app.db import pool_for
 from app.extraction import routes_events
+from fel_workers.extraction.types import WORKFLOW_VERSION
 from tests.extraction.test_access_boundaries import _foreign_owner
 from tests.extraction.test_run_creation import _create
 
@@ -152,13 +153,14 @@ def _seed_event(url, tenant, payload=None):
             "corpus_version_id,ontology_version,workflow_version,provider,model,policy_id,"
             "input_hash,idempotency_key,created_by,created_at) VALUES "
             "(%s,%s,%s,%s,ARRAY['kpi'],'2026-06-30Z',%s,'ontology/v1',"
-            "'extraction-workflow/v3','mock','mock-structured-v1',%s,%s,%s,%s,'2026-01-01Z')",
+            "%s,'mock','mock-structured-v1',%s,%s,%s,%s,'2026-01-01Z')",
             (
                 run_id,
                 tenant["org"],
                 tenant["workspace"],
                 tenant["entity"],
                 corpus,
+                WORKFLOW_VERSION,
                 tenant["policy"],
                 "sha256:" + "a" * 64,
                 run_id,

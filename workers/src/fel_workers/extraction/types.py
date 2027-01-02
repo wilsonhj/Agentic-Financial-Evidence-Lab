@@ -15,8 +15,9 @@ StepStatus = Literal["pending", "running", "succeeded", "failed", "skipped", "ca
 ProposalState = Literal["proposed", "needs_review", "accepted", "rejected", "superseded"]
 ReviewPriority = Literal["normal", "high"]
 
-WORKFLOW_VERSION = "extraction-workflow/v3"
-NORMALIZER_VERSION = "normalize/v2"
+# ADR-0022: finish earlier runs and reviews on their pinned release; never repin.
+WORKFLOW_VERSION = "extraction-workflow/v5"
+NORMALIZER_VERSION = "normalize/v4"
 VALIDATOR_VERSION = "validate/v3"
 RANGE_POLICY_VERSION = "guidance-range-order/v1"
 

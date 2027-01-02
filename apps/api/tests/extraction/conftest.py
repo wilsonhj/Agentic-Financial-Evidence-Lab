@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import migrate
 from app.auth import make_mock_token
 from app.main import app as main_app
+from fel_workers.extraction.types import WORKFLOW_VERSION
 
 
 def ensure_extraction_api_database(base_url: str) -> str:
@@ -125,13 +126,14 @@ def seeded_runs(extraction_url: str, extraction_tenant: dict[str, Any]) -> list[
                 "corpus_version_id,ontology_version,workflow_version,provider,model,policy_id,"
                 "input_hash,idempotency_key,created_by,created_at) VALUES "
                 "(%s,%s,%s,%s,ARRAY['kpi'],'2026-06-30Z',%s,'ontology/v1',"
-                "'extraction-workflow/v3','mock','mock-structured-v1',%s,%s,%s,%s,'2026-01-01Z')",
+                "%s,'mock','mock-structured-v1',%s,%s,%s,%s,'2026-01-01Z')",
                 (
                     run_id,
                     tenant["org"],
                     tenant["workspace"],
                     tenant["entity"],
                     corpus,
+                    WORKFLOW_VERSION,
                     tenant["policy"],
                     "sha256:" + "a" * 64,
                     run_id,

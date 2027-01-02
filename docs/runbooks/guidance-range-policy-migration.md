@@ -33,7 +33,26 @@ The proposal ID algorithm and `extraction-payload/v1` schema are unchanged.
 Opposite source wordings can retain distinct proposal IDs while producing the
 same economic-value fingerprint and a duplicate finding.
 
-## Deploy and verify
+## Normalizer cutover
+
+New runs on this release require `extraction-workflow/v5` and `normalize/v4`.
+The v3 instructions below are historical, not current producer settings.
+
+1. Stop old producers. The queue is not version-aware. Drain queued, running,
+   interrupted and delayed retry jobs using their original workers. Check
+   again after leases expire; never let different worker versions poll the
+   same queue. If runs must overlap, isolate the queues and workers first.
+2. Retain the matching API release for each historical workflow. Route pending
+   reviews and approved-record corrections by the immutable source run, not by
+   the replacement payload. Before cutover, verify an old review and correction
+   on that release. If routing is unavailable, **stop the rollout**. Never
+   repin a run or disable the version guard to get past a rejection.
+3. Start the new workers and producers together. Verify a new extraction and
+   resume on a disposable database: summaries must report `normalize/v4` and
+   `validate/v3`. Check the new workflow pin and retain prior audit history.
+   Rollback requires the same drain in reverse.
+
+## Deploy and verify the historical v3 release
 
 1. Retain the old worker release for queued or interrupted v1/v2 runs. Deploy
    the v3 worker and configure new extraction requests to pin

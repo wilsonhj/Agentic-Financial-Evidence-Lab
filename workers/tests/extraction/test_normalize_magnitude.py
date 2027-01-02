@@ -10,7 +10,7 @@ one. The contract convention under test is mantissa + exponent, which is what
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 import pytest
@@ -317,3 +317,322 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         draft.raw_payload_hash
         == validate_proposals(run_id=_RUN_ID, payloads=[clean]).proposals[0].raw_payload_hash
     )
+
+
+# ---------------------------------------------------------------------------
+# A declared scale that contradicts the magnitude stated in raw_value.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "value", "scale"),
+    [
+        ("$100 million", "100", 9),
+        ("$100 million", "100", 3),
+        ("$100 million", "100", 0),
+        ("$100 million", "100", None),
+        ("$100 million", "100000000", 6),
+        ("$100 million", "100 billion", 6),
+        ("approximately $4.2bn", "4.2", 6),
+        ("$100 million in FY2026", "100", 9),
+        ("$100 million, up 100%", "100", 0),
+        ("$100 million, up 100 percent", "100", 0),
+        ("$100 million, up 100 bps", "100", 0),
+        ("$100 million, up 100 basis points", "100", 0),
+        ("$100 million, up 100％", "100", 0),
+        ("$100 million, a 100-percent increase", "100", 0),
+        ("$100 million, up 100 %", "100", 0),
+        ("100% of $100 million", "100", 0),
+        ("$500 million in FY2026", "500", 0),
+        ("$500 million in 2026", "500", 0),
+        ("Up from FY2025 to $500 million", "20", 9),
+        ("2025 approximately $20 million", "20", 8),
+        ("2025 $20 million", "20", 8),
+        ("$3 million in Q3", "3", 0),
+        ("$100-million revenue target", "100", 9),
+        ("$100-million revenue target", "100", 0),
+        ("Fiscal 2026 – $5 million", "5", 9),
+        ("Revenue of $45,200 (in thousands), including $1.2 million from acquisitions", "45200", 6),
+        ("a $100 million percentage-of-completion contract", "100", 9),
+        ("$100 million BP investment", "100", 9),
+        ("FY2025 (in millions), sales $3 million", "2025", 6),
+        ("Year ended December 31, 2025 (in millions), sales $3 million", "2025", 6),
+        ("As of December 31, 2025 (in millions), sales $3 million", "2025", 6),
+    ],
+)
+def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:
+    out = normalize_payload(_kpi(raw_value=raw, value=value, scale=scale))
+
+    assert any(b.startswith("scale contradicts raw_value") for b in _summary_blockers(out))
+    assert normalize_payload(out) == out
+
+
+@pytest.mark.parametrize(
+    ("raw", "value", "scale"),
+    [
+        ("$100 million", "100", 6),
+        ("FY2026 (in millions): 100", "100", 6),
+        ("Year ended December 31, 2025 (in millions): Revenue 100", "100", 6),
+        ("As of December 31, 2025 (in millions): Revenue 100", "100", 6),
+        ("$100 million", "100000000", 0),
+        ("$4.2 million", "4200", 3),
+        ("$(4.2) million", "-4.2", 6),
+        ("$4,200", "4200", 3),
+        ("Revenue of $45,200 (in thousands), including $1.2 million from acquisitions", "45200", 3),
+        ("12,500 customers generating $5 million", "12500", 0),
+        ("Net loss (45,200) (in thousands), including $1.2 million in costs", "-45200", 3),
+        ("no number here", "100", 9),
+    ],
+)
+def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, scale: int) -> None:
+    out = normalize_payload(_kpi(raw_value=raw, value=value, scale=scale))
+
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+@pytest.mark.parametrize(
+    ("raw", "unit", "value"),
+    [
+        ("Ten customers with ARR above $100k", "count", "10"),
+        ("Ten subscribers with ARR above $100k", "subscribers", "10"),
+        ("Two customers, each with more than 1 million users", "count", "2"),
+        ("Up 150 bps on 5 million subscriptions", "BPS", "150"),
+        ("Up 150 bps on 5 million subscriptions", "basis points", "150"),
+        ("Ten customers with ARR above 100k USD", "count", "10"),
+        ("Ten customers with ARR above 100k USD.", "count", "10"),
+        ("Ten customers with ARR of $50-100k", "count", "10"),
+        ("Ten customers with ARR of 50 to 100 thousand USD", "count", "10"),
+        ("78% of $100 million", "ratio", "0.78"),
+        ("Net retention of 120% across 1.2 million subscribers", "ratio", "1.2"),
+        ("Net retention of 120% across 1.2 million subscribers", "pure", "1.2"),
+        ("Up 150 bps on 5 million subscriptions", "bps", "150"),
+        ("Margin expanded 150 basis points on $100 million of revenue", "bps", "150"),
+    ],
+)
+def test_nonmonetary_field_is_not_scaled_by_a_dollar_amount(
+    raw: str, unit: str, value: str
+) -> None:
+    out = normalize_payload(_kpi(raw_value=raw, unit=unit, value=value, scale=0, currency=None))
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+def test_derived_arr_does_not_compare_annualized_value_to_monthly_input() -> None:
+    row = _kpi(raw_value="MRR of $5 million", value="60", scale=6, reported_or_derived="derived")
+    assert not any(
+        b.startswith("scale ") for b in normalize_payload(row).get(NORMALIZER_BLOCKERS_KEY, [])
+    )
+
+
+def test_guidance_floor_does_not_require_a_ceiling() -> None:
+    out = normalize_payload(
+        _kpi(kind="guidance", shape="floor", raw_value="at least $2 million", low="2", scale=6)
+    )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+@pytest.mark.parametrize(
+    ("unit", "value"), [("USD/share", "0.85"), ("cents", "85"), ("cents/share", "85")]
+)
+def test_eps_in_cents_is_not_contradicted_by_revenue(unit: str, value: str) -> None:
+    out = normalize_payload(
+        _kpi(
+            raw_value="EPS 85 cents on revenue of $100 million",
+            unit=unit,
+            value=value,
+            scale=0,
+        )
+    )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+def test_declared_currency_with_freeform_unit_still_checks_dollar_magnitude() -> None:
+    out = normalize_payload(_kpi(raw_value="$100 million", unit="dollars", value="100", scale=9))
+    assert any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+@pytest.mark.parametrize(
+    ("raw", "unit", "currency", "low", "high", "scale"),
+    [
+        ("EPS 85 to 90 cents on revenue of $100 million", "USD/share", "USD", ".85", ".90", 0),
+        ("EPS $0.85 to 90 cents on revenue of $100 million", "USD/share", "USD", ".85", ".90", 0),
+        ("EPS $0.85 to 90 cents on revenue of $100 million", "cents", "USD", "85", "90", 0),
+        ("between 5 and 3 million subscribers", "subscribers", None, "3", "5", 6),
+    ],
+)
+def test_both_bounds_share_the_unit_after_a_range(
+    raw: str, unit: str, currency: str | None, low: str, high: str, scale: int
+) -> None:
+    out = normalize_payload(
+        _kpi(
+            kind="guidance",
+            shape="range",
+            raw_value=raw,
+            unit=unit,
+            currency=currency,
+            low=low,
+            high=high,
+            scale=scale,
+        )
+    )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+def test_separate_dollar_metric_does_not_hide_sized_count() -> None:
+    out = normalize_payload(
+        _kpi(
+            raw_value="Customers: 2 million — $100 million revenue",
+            unit="count",
+            value="2",
+            scale=9,
+            currency=None,
+        )
+    )
+    assert any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+@pytest.mark.parametrize("currency", [None, "USD"])
+@pytest.mark.parametrize("scale", [0, 3, 6])
+@pytest.mark.parametrize("comparison", ["$100 million", "100 million USD", "$50-100 million"])
+def test_dollar_comparator_cannot_substitute_for_a_sized_count(
+    scale: int, comparison: str, currency: str | None
+) -> None:
+    out = normalize_payload(
+        _kpi(
+            raw_value=f"100 thousand customers with ARR above {comparison}",
+            unit="count",
+            value="100",
+            scale=scale,
+            currency=currency,
+        )
+    )
+    blocked = any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+    assert blocked == (scale != 3)
+
+
+@pytest.mark.parametrize(
+    ("raw", "low", "high", "scale", "blocked"),
+    [
+        ("$120 million to $125 million", "120", "125", 6, []),
+        ("Revenue $100 million to $120 million and EPS $0.50 to $0.60", "0.50", "0.60", 0, []),
+        ("$120 to $125 million", "120", "125", 6, []),
+        ("$120-$125 million", "120", "125", 6, []),
+        ("between $120 and $125 million", "120", "125", 6, []),
+        ("$900 million to $1.2 billion", "900", "1200", 6, []),
+        ("$120 million, plus or minus $2 million", "118", "122", 6, []),
+        ("$120 ± $2 million", "118", "122", 6, []),
+        ("$2,000,000 ± $100 thousand", "1.9", "2.1", 6, []),
+        ("$120 +/- $2 million", "118", "122", 6, []),
+        ("$120 plus or minus $2 million", "118", "122", 6, []),
+        ("$120 ± $2 million", "118", "122", 9, ["low", "high"]),
+        ("Net loss of $2 million plus or minus $1.9 million", "-3.9", "-.1", 6, []),
+        ("Net loss of $2 million plus or minus $1.9 million", ".1", "3.9", 6, []),
+        ("Guidance ($2 million ± $1.9 million)", ".1", "3.9", 6, []),
+        ("−$1.9 million ± $2 million", "-3.9", ".1", 6, []),
+        ("−$1.9 million ± $2 million", "-.1", "3.9", 6, ["low"]),
+        ("$5 million ± 5%, versus $4.9 million last year", "4.75", "5.25", 6, []),
+        ("$5 million ± 5%, versus $4.9 million last year", ".1", "9.9", 6, ["low"]),
+        ("$2 million ± $1.9 million, vs $4 million last year", ".1", "3.9", 6, []),
+        ("$2 million plus or minus $1.9 million", ".1", "3.9", 6, []),
+        ("$2 million plus or minus $1.9 million", ".1", "3.9", 9, ["low", "high"]),
+        ("net loss $150 to $120 million", "120", "150", 6, []),
+        ("net loss $150 to $120 million", "120", "150", 0, ["low", "high"]),
+        (
+            "Revenue $120 million plus or minus $2 million, expenses $5 million to $8 million",
+            "118",
+            "122",
+            6,
+            [],
+        ),
+        ("Revenue $120M ± $2M with capex $3M–$5M", "118", "122", 6, []),
+        ("Revenue $120M ± $2M with capex $3M–$5M", "118", "122", 9, ["low", "high"]),
+        ("$50,000 to $1.2 million", "0.5", "1.2", 6, ["low"]),
+        ("$500 to $1 million", "500", "1 million", 0, []),
+        ("$500 to $1 million", "500", "1", 6, ["low"]),
+        ("a loss of $500 to $1 million", "-500", "-1", 6, []),
+        ("$50,000 to $1.2 million", "0.05", "1.2", 6, []),
+        ("$0 to $5 million", "0", "5", 6, []),
+        ("$900,000 to $1.2 million", "900", "1200", 3, []),
+        ("\u2212$80 million to $5 million", "-80", "5", 6, []),
+        ("\u2212$80 million to $5 million", "-80", "50", 6, ["high"]),
+        ("\u2013$80 million to $5 million", "-80", "50", 6, ["high"]),
+        ("$5 million to $80 million", "50", "80", 6, ["low"]),
+        ("between $5 million and $80 million", "50", "80", 6, ["low"]),
+        ("$5 million–$80 million", "50", "80", 6, ["low"]),
+        ("$5 million-$80 million", "50", "80", 6, ["low"]),
+        ("$5 million to $80 million, compared with $60 million last year", "50", "80", 6, ["low"]),
+        ("up from $60 million, now $5 million to $80 million", "50", "80", 6, ["low"]),
+        ("$5 million to $80 million or $50 million to $90 million", "50", "90", 6, []),
+        ("a loss of $80 million to a profit of $5 million", "-80", "50", 6, ["high"]),
+        ("a loss of $1 million to $20 million", "-20", "-1", 6, []),
+        ("$120- to $125-million", "120", "125", 6, []),
+        ("-$80 million to -$5 million", "-80", "-5", 6, []),
+        ("($80) million to ($5) million", "-80", "-5", 6, []),
+        ("$80 million to approximately $95 million", "80", "95", 6, []),
+        ("-$80 to -$5 million", "-80", "-5", 6, []),
+        ("$80 to approximately $95 million", "80", "95", 6, []),
+        ("between -$80 and -$5 million", "-80", "-5", 6, []),
+        ("-$80 million to -$5 million", "-80", "-50", 6, ["high"]),
+        ("($80) million to ($5) million", "-80", "-50", 6, ["high"]),
+        ("$5 million to approximately $80 million", "50", "80", 6, ["low"]),
+        ("$120 million, subject to a $2 million variance", "118", "122", 6, []),
+        ("$120 million, subject to a $2 million variance", "118", "122", 9, ["low", "high"]),
+        ("$80 million net loss to a $5 million profit", "-80", "50", 6, ["high"]),
+        ("($20) to $0 million", "-20", "0", 6, []),
+        ("($20) to $0 million", "-20", "0", 0, ["low"]),
+        ("$120- to $125-million", "120", "125", 0, ["low", "high"]),
+        ("$120 million to $125 million", "120", "125", 9, ["low", "high"]),
+        ("$120 to $125 million", "120", "125", 0, ["low", "high"]),
+        ("$900 million to $1.2 billion", "900", "1.2", 6, ["high"]),
+    ],
+)
+def test_range_bounds_are_checked_against_raw_value(
+    raw: str, low: str, high: str, scale: int, blocked: list[str]
+) -> None:
+    out = normalize_payload(
+        _kpi(kind="guidance", shape="range", raw_value=raw, low=low, high=high, scale=scale)
+    )
+
+    found = [b for b in out.get(NORMALIZER_BLOCKERS_KEY, []) if b.startswith("scale ")]
+    assert [b.split()[3].rstrip(":") for b in found] == blocked
+
+
+@pytest.mark.parametrize("precision", [5, 28])
+def test_scale_comparison_is_exact_just_inside_tenfold_boundary(precision: int) -> None:
+    with localcontext() as context:
+        context.prec = precision
+        out = normalize_payload(
+            _kpi(raw_value="$1.000000000000000000000000000001 million", value="10", scale=6)
+        )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+def test_long_whitespace_runs_neither_stall_nor_change_parsing() -> None:
+    # Regression for the normalize/review stall: the number regexes carry nested
+    # optional '\s*' groups, which redistribute a long whitespace run among
+    # themselves on a failing scan — polynomial in the run length, so a crafted
+    # raw_value with a few hundred spaces stalled the scan for seconds to
+    # minutes while proposals were locked. Whitespace runs are now collapsed to
+    # one space before scanning, which is interchangeable for '\s*'/'\s+'
+    # matching. Use CPU time so a busy CI runner cannot exhaust the budget
+    # simply by descheduling the test process.
+    from time import process_time
+
+    from fel_workers.extraction.normalize.numeric import stated_magnitudes
+
+    started = process_time()
+    value, scale, _sign = parse_numeric("$100" + " " * 400 + "million")
+    assert (value, scale) == (Decimal("100"), 6)
+
+    trailing = stated_magnitudes("$100 million" + " " * 400 + "x")
+    assert [m.amount for m in trailing] == [Decimal("100000000")]
+
+    separated = stated_magnitudes("100" + " " * 400 + "5 million")
+    assert [m.amount for m in separated] == [Decimal("100"), Decimal("5000000")]
+
+    ranged = stated_magnitudes("$120" + " " * 200 + "to" + " " * 200 + "$125 million")
+    assert [m.amount for m in ranged] == [Decimal("120000000"), Decimal("125000000")]
+    assert [m.opens_range for m in ranged] == [True, False]
+
+    with pytest.raises(ValueError, match="no numeric token"):
+        parse_numeric("no digits" + " " * 400 + "here")
+    assert process_time() - started < 2.0

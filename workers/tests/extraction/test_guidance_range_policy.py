@@ -234,7 +234,7 @@ def test_clean_payload_hash_and_proposal_id_goldens(kind, low, high, expected_ha
     raw.update(dict(shape="range", low=low, high=high) if high else dict(value=low))
     draft = validate([normalize_payload(raw)]).proposals[0]
     assert (draft.raw_payload_hash, draft.id) == (expected_hash, expected_id)
-    assert draft.validation_summary["normalizer_version"] == "normalize/v2"
+    assert draft.validation_summary["normalizer_version"] == "normalize/v4"
     assert draft.validation_summary["validator_version"] == "validate/v3"
     assert draft.validation_summary["range_policy_version"] == "guidance-range-order/v1"
     assert not set(draft.payload) & {

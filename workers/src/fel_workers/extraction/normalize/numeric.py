@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal, InvalidOperation
+from itertools import pairwise
+from typing import NamedTuple
 
 # Magnitude suffix -> decimal exponent. Filing conventions, not SI: 'M' and the
 # accounting doubled 'MM' both mean millions, 'B'/'bn' billions, 'tn' trillions.
@@ -48,7 +50,10 @@ _NUM_RE = re.compile(
     r"(?P<sign>[-+\u2212])?\s*"
     r"(?P<body>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
     r"(?P<close_bare>\s*\))?"
-    rf"(?:\s*(?P<suffix>{_SUFFIX_ALTERNATION})s?\b(?!/(?P=suffix)))?"
+    # A hyphen may join only a whole magnitude word ('$100-million'): 'k' or 'm'
+    # after one is a label ('Form 10-K').
+    rf"(?:(?:\s*|[-\u2010\u2011](?=(?:thousand|million|billion|trillion)s?\b))"
+    rf"(?P<suffix>{_SUFFIX_ALTERNATION})s?\b(?!/(?P=suffix)))?"
     r"(?P<close_suffixed>\s*\))?",
     re.IGNORECASE,
 )
@@ -74,6 +79,45 @@ _CURRENCY_MARKER_RE = re.compile(
     rf"|{_ISO_CURRENCY_CODE}(?=\.?\d)))+",
     re.IGNORECASE,
 )
+
+# Whitespace runs are collapsed to one space before the number regexes scan the
+# text. Every use of whitespace in those regexes is '\s*'/'\s+', so a run and a
+# single space are interchangeable for matching — but on a failing scan the
+# nested optional whitespace groups redistribute a long run among themselves,
+# which is polynomial in its length: a crafted raw_value with a few hundred
+# spaces stalls the normalize/review path for seconds or minutes. One space per
+# run preserves every match and every gap classification while bounding the
+# backtracking.
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+_PERCENT_LABEL_RE = re.compile(
+    r"[\s-]*(?:percent(?:age)?|pct|bps?|basis[\s-]+points?)\b", re.IGNORECASE
+)
+_FISCAL_YEAR_RE = re.compile(
+    r"\b(?:(?:fiscal(?:\s+year)?|fy)\s*|(?:ended|as\s+of)\s+[a-z]+\.?\s+\d{1,2},?\s+)\d{4}\b",
+    re.IGNORECASE,
+)
+_CENTS_RE = re.compile(r"\s*cents?\b", re.IGNORECASE)
+_COUNT_WORDS = (
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+)
+_COUNT_WORD_RE = re.compile(
+    r"\b(" + "|".join(_COUNT_WORDS) + r")(?=\s+(?:customers?|subscribers?|shares?|users?)\b)",
+    re.IGNORECASE,
+)
+_TABLE_SCALE_RE = re.compile(
+    r"(?<=\d)\)?\s*\(\s*in\s+(thousand|million|billion|trillion)s?\s*\)", re.IGNORECASE
+)
+_TRAILING_CURRENCY_RE = re.compile(r"\s*\$(?!\s*[-+(]?\s*\.?\d)")
 
 # U+2212 MINUS SIGN is always a minus, even glued to a label: it is not used to
 # hyphenate words. ASCII '-' and '+' are signs only when they are not part of a
@@ -225,7 +269,8 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
     """
     if not raw_value or not isinstance(raw_value, str):
         raise ValueError("raw_value required")
-    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value).strip()
+    cleaned = _CURRENCY_MARKER_RE.sub(_remove_currency_markers, raw_value)
+    cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned).strip()
     cleaned = _normalize_dashes(raw_value, cleaned)
     match = _NUM_RE.search(cleaned)
     if match is None:
@@ -257,6 +302,155 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
     return value, scale, sign
 
 
+# What may sit between two bounds that share one magnitude word ('$120 to $125
+# million'). 'and' joins bounds only after 'between'.
+# What may stand in front of the second bound: a hedge, its sign, a parenthesis.
+_HEDGE = r"(?:(?:approximately|about|roughly|around|nearly)\s+)?"
+_BOUND_LEAD = rf"{_HEDGE}(?:(?:{_HYPHEN_OR_DASH}|[+\u2212])\s*)?\(?\s*"
+_RANGE_JOINER_RE = re.compile(
+    rf"(?:[-\u2010\u2011](?=\s))?\s*\)?\s*(?:to|{_HYPHEN_OR_DASH}|\u2212)\s*{_BOUND_LEAD}",
+    re.IGNORECASE,
+)
+_AND_JOINER_RE = re.compile(rf"\s*\)?\s*and\s+{_BOUND_LEAD}", re.IGNORECASE)
+_TOLERANCE_RE = re.compile(r"\s*,?\s*(?:plus\s+or\s+minus|±|\+/-)\s*", re.IGNORECASE)
+_NEGATIVE_MIDPOINT_RE = re.compile(r"[-\u2212]\s*$")
+_LOSS_LABEL_RE = re.compile(r"\bloss(?:\s+of)?\s*$", re.IGNORECASE)
+# The other wording that makes two sized figures the two ends of one range, as in
+# '$80 million to a profit of $5 million'. A bare 'to' ('subject to') does not.
+_RESULT_WORDS = r"(?:(?:net|operating)\s+)?(?:loss|profit|income|gain)"
+_TO_BOUND_RE = re.compile(
+    rf"\s*(?:{_RESULT_WORDS}\s+)?"
+    rf"to\s+{_HEDGE}(?:an?\s+)?(?:{_RESULT_WORDS}\s+(?:of\s+)?)?{_BOUND_LEAD}",
+    re.IGNORECASE,
+)
+
+
+class StatedAmount(NamedTuple):
+    """One number written in ``raw_value``."""
+
+    amount: Decimal  # unsigned, with its magnitude word applied
+    sized: bool  # whether a magnitude word applies to it
+    opens_range: bool  # whether a range runs from it to the next number
+    signed_midpoint: Decimal | None = None  # only when the next amount is its tolerance
+    loss_label: bool = False
+
+
+def shift_decimal(value: Decimal, places: int) -> Decimal:
+    """Scale by a power of ten without rounding to the ambient precision."""
+    sign, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):
+        raise ValueError("nonfinite magnitude")
+    return Decimal((sign, digits, exponent + places))
+
+
+def _joined_bounds(gap: str, between: bool) -> bool:
+    return bool(_RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap))
+
+
+def _currency_bounds(text: str, matches: list[re.Match[str]], between: bool) -> set[int]:
+    """A currency marker before or after a range applies to both its bounds."""
+    marked = {
+        i
+        for i, match in enumerate(matches)
+        if text[match.start() - 1 : match.start()] == "$"
+        or _TRAILING_CURRENCY_RE.match(text, match.end())
+    }
+    for i, (left, right) in enumerate(pairwise(matches)):
+        if i in marked or i + 1 in marked:
+            gap = text[left.end() : right.start("body")].replace("$", "")
+            # "Customers: 2 million — $100 million revenue" is not a
+            # currency range. The first figure already has its own scale.
+            if i not in marked and left.group("suffix") and gap.strip() in {"-", "–", "—"}:
+                continue
+            if _joined_bounds(gap, between):
+                marked.update((i, i + 1))
+    return marked
+
+
+def stated_magnitudes(
+    raw_value: str,
+    *,
+    exclude_currency: bool = False,
+    positive_range: bool = False,
+    in_cents: bool = False,
+) -> list[StatedAmount]:
+    """Unsigned full amounts in ``raw_value``, in text order.
+
+    Numbers glued to a letter ('FY2026', 'Q3') are period labels, not amounts.
+
+    Empty when no number carries a magnitude word, because the text then says
+    nothing about the exponent (it may sit in a table header, "in thousands").
+    """
+    # Keep percentages distinct from bare amounts: the 100% in "$100 million,
+    # up 100%" cannot substantiate a declared value of 100 dollars.
+    text = raw_value.replace("%", " percent ").replace("％", " percent ")
+    # A fiscal year before a dash is a label, not a bound sharing a suffix.
+    text = _FISCAL_YEAR_RE.sub("fiscal", text)
+    if exclude_currency:
+        text = _COUNT_WORD_RE.sub(lambda m: str(_COUNT_WORDS.index(m[1].lower())), text)
+    # Keep explicit denominations distinct from a shared suffix ("$0.85 to 90 cents").
+    cleaned = _CURRENCY_MARKER_RE.sub("$", text)
+    cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned)
+    # Only an inline table qualifier sizes this number, not a distant header.
+    cleaned = _TABLE_SCALE_RE.sub(r" \1", cleaned)
+    matches = list(_NUM_RE.finditer(cleaned))
+    between = "between" in cleaned.lower()
+    excluded = _currency_bounds(cleaned, matches, between) if exclude_currency else set()
+    magnitudes: list[StatedAmount] = []
+    scale = 0
+    following: re.Match[str] | None = None
+    for i in reversed(range(len(matches))):
+        match = matches[i]
+        suffix = match.group("suffix")
+        if i in excluded or (not suffix and _PERCENT_LABEL_RE.match(cleaned, match.end())):
+            following = None
+            continue
+        currency_prefix = cleaned[match.start() - 1 : match.start()] == "$"
+        joined = opens_range = tolerance = False
+        if following is not None:
+            gap = cleaned[match.end() : following.start("body")].replace("$", "")
+            joined = _joined_bounds(gap, between)
+            opens_range = joined or _TO_BOUND_RE.fullmatch(gap) is not None
+            tolerance = _TOLERANCE_RE.fullmatch(gap) is not None
+        if suffix:
+            scale = _SCALE_SUFFIX[suffix.lower()]
+        elif _CENTS_RE.match(cleaned, match.end()):
+            # A trailing "cents" also applies to the first bound ("85 to 90 cents").
+            scale = -2
+        elif following is None or not (joined or tolerance) or (scale == -2 and currency_prefix):
+            scale = 0
+        else:
+            bound = Decimal(following.group("body").replace(",", ""))
+            # '$900,000 to $1.2 million': the first figure is already in full.
+            # Zero says nothing about that: '($20) to $0 million' shares the word.
+            first = Decimal(match.group("body").replace(",", ""))
+            # A modest descent ("$150 to $120 million") can share the
+            # suffix. A tenfold gap in a positive range ("$500 to $1
+            # million") suggests the first figure is already in full.
+            # Tolerances can be small relative to their midpoint; use the
+            # full-unit threshold there, not the positive-range heuristic.
+            if bound and first >= shift_decimal(bound, 1 if positive_range and joined else 3):
+                scale = 0
+        start = match.start("body")
+        if suffix or not cleaned[start - 1 : start].isalpha():
+            amount = shift_decimal(Decimal(match.group("body").replace(",", "")), scale)
+            if in_cents and (scale == -2 or currency_prefix):
+                amount = shift_decimal(amount, 2)
+            midpoint = None
+            loss_label = False
+            if tolerance:
+                prefix = cleaned[matches[i - 1].end() if i else 0 : start].replace("$", "")
+                accounting = prefix.rstrip().endswith("(") and (
+                    match.group("close_bare") or match.group("close_suffixed")
+                )
+                negative = accounting or _NEGATIVE_MIDPOINT_RE.search(prefix)
+                midpoint = amount.copy_negate() if negative else amount
+                loss_label = _LOSS_LABEL_RE.search(prefix) is not None
+            magnitudes.append(StatedAmount(amount, scale > 0, opens_range, midpoint, loss_label))
+        following = match
+    return magnitudes[::-1] if any(item.sized for item in magnitudes) else []
+
+
 def format_decimal(value: Decimal) -> str:
     """Normalize Decimal to a contract decimal-string (no exponent, no float)."""
     normalized = value.normalize() if value != 0 else Decimal("0")
@@ -266,4 +460,4 @@ def format_decimal(value: Decimal) -> str:
     return text or "0"
 
 
-__all__ = ["format_decimal", "parse_numeric"]
+__all__ = ["format_decimal", "parse_numeric", "shift_decimal", "stated_magnitudes"]

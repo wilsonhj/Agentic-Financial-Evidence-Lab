@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 from app.extraction import evidence, validation
 from fel_ontology import load_saas_metrics
@@ -113,6 +114,24 @@ def test_membership_only_citation_stays_blocked(scope, citation, summary):
     assert WORKER_BLOCKER in draft.validation_summary["blockers"], draft.validation_summary
     assert draft.validation_summary["ok"] is False
     assert [edge["citation_status"] for edge in draft.evidence] == ["partial"]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "normalizer"),
+    [("extraction-workflow/v3", "normalize/v2"), ("extraction-workflow/v4", "normalize/v3")],
+)
+def test_old_numeric_policy_cannot_be_relabelled_on_approval(scope, workflow, normalizer):
+    row = _worker_row(scope, "matching_text_hash")
+    scope["runs"][scope["run"]]["workflow_version"] = workflow
+    row["validation_summary"]["normalizer_version"] = normalizer
+    row["payload"].update(
+        raw_value="123456789012345678901234567890.01",
+        value="123456789012345678901234567900",
+        scale=0,
+    )
+    with pytest.raises(HTTPException) as error:
+        _revalidated(scope, row)
+    assert error.value.status_code == 422
 
 
 def test_asserted_matching_hash_remains_acceptable(scope):
