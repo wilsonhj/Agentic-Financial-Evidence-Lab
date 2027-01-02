@@ -148,7 +148,9 @@ Keep [Vercel Authentication](https://vercel.com/docs/deployment-protection)
 enabled for all deployments using this reader. The readiness request keeps the
 visitor's cookie on the same HTTPS origin and never follows redirects. Only
 the Vercel-provided deployment, production and branch hosts under `vercel.app`
-are supported for this check. The API bearer stays in the service runtime.
+are supported for this check. Hosted checks must use a signed-in session.
+Header-only automation bypass is unsupported because the check forwards
+neither bypass headers nor the API bearer.
 The server layout and data factories also validate the URL independently.
 
 | Mode | Accepted when |

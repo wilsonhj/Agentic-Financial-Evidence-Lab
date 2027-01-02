@@ -19,44 +19,54 @@ test.afterAll(async () => {
   );
 });
 
-test("a reader without a service binding refuses Desk before rendering", async ({
-  request,
-  baseURL,
-}) => {
-  const port = String(Number(new URL(baseURL!).port) + 1);
-  const origin = `http://127.0.0.1:${port}`;
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    VERCEL: "1",
-    VERCEL_ENV: "production",
-    FEL_DEPLOYMENT_MODE: "reader-smoke",
-    FEL_EVIDENCE_SOURCE: "http",
-    FEL_AUTH_MODE: "mock",
-    FEL_READER_SMOKE_TARGET: "guard-proof",
-    FEL_API_BEARER_TOKEN: "invalid",
-  };
-  delete env.FEL_API_BASE_URL;
-  delete env.FEL_API_SERVICE_URL;
-  delete env.VERCEL_URL;
-  const child = spawn(
-    process.execPath,
-    ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", port],
-    { env, stdio: "ignore" },
-  );
-  try {
-    await expect(async () => {
-      expect(child.exitCode).toBeNull();
-      expect((await request.get(origin + "/api/health")).status()).toBe(200);
-    }).toPass({ timeout: 20_000 });
-    const response = await request.get(origin + "/desk");
-    expect(response.status()).toBe(503);
-    expect(response.headers()["cache-control"]).toBe("no-store");
-    expect(await response.text()).toBe("Service unavailable");
-    expect(calls).toBe(0);
-  } finally {
-    child.kill();
-  }
-});
+for (const bound of [false, true]) {
+  test(`reader readiness and Desk with binding present = ${bound}`, async ({
+    request,
+    baseURL,
+  }) => {
+    const port = String(Number(new URL(baseURL!).port) + (bound ? 2 : 1));
+    const origin = `http://127.0.0.1:${port}`;
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      VERCEL: "1",
+      VERCEL_ENV: "production",
+      FEL_DEPLOYMENT_MODE: "reader-smoke",
+      FEL_EVIDENCE_SOURCE: "http",
+      FEL_AUTH_MODE: "mock",
+      FEL_READER_SMOKE_TARGET: "guard-proof",
+      FEL_API_BEARER_TOKEN: "invalid",
+    };
+    delete env.FEL_API_BASE_URL;
+    delete env.FEL_API_SERVICE_URL;
+    delete env.VERCEL_URL;
+    if (bound) env.FEL_API_SERVICE_URL = "https://private-api.vercel.internal";
+    const child = spawn(
+      process.execPath,
+      ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", port],
+      { env, stdio: "ignore" },
+    );
+    try {
+      await expect(async () => {
+        expect(child.exitCode).toBeNull();
+        expect((await request.get(origin + "/api/health")).status()).toBe(200);
+      }).toPass({ timeout: 20_000 });
+      const check = await request.get(origin + "/api/reader-ready", { maxRedirects: 0 });
+      expect(check.status()).toBe(bound ? 204 : 503);
+      expect(check.headers()["cache-control"]).toBe("no-store");
+      expect(check.headers()["x-fel-reader-ready"]).toBe(bound ? "1" : undefined);
+      expect(await check.text()).toBe("");
+      const response = await request.get(origin + "/desk");
+      expect(response.status()).toBe(bound ? 200 : 503);
+      if (!bound) {
+        expect(response.headers()["cache-control"]).toBe("no-store");
+        expect(await response.text()).toBe("Service unavailable");
+      }
+      expect(calls).toBe(0);
+    } finally {
+      child.kill();
+    }
+  });
+}
 test("public production HTTP refuses business pages/actions/API/SSE without any upstream call", async ({
   request,
 }) => {
