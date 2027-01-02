@@ -359,6 +359,35 @@ def test_restatement_links_across_document_versions(corpus_conn: psycopg.Connect
     assert restated is not None and restated[0] == "1250000000"
 
 
+def test_repair_keeps_legacy_signed_zero_unlinked(corpus_conn: psycopg.Connection) -> None:
+    storage = MockStorageProvider()
+    raw = fixture_bytes("synthetic_10q.html").replace(b">1,250</ix:", b">0</ix:")
+    first = _ingest(corpus_conn, storage, raw=raw, publication=_public(PUBLISHED))
+    assert first.status == "succeeded"
+    # Simulate the representation persisted by the previous normalizer.
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as owner:
+        changed = owner.execute(
+            "UPDATE financial_facts SET value = '-0' "
+            "WHERE document_version_id = %s AND value = '0'",
+            (first.document_version_id,),
+        )
+        assert changed.rowcount >= 2
+    later_at = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+    later = _ingest(
+        corpus_conn,
+        storage,
+        raw=raw + b"<!-- later filing -->",
+        accession="0009999999-26-000011",
+        published_at=later_at,
+        publication=_public(later_at),
+    )
+    assert later.status == "succeeded"
+    linked = "SELECT count(*) FROM financial_facts WHERE restates IS NOT NULL"
+    assert corpus_conn.execute(linked).fetchone() == (0,)
+    repair_restatement_links(corpus_conn, entity_id=ENTITY)
+    assert corpus_conn.execute(linked).fetchone() == (0,)
+
+
 def test_rounded_duplicate_before_its_precise_value_is_stored_and_linked(
     corpus_conn: psycopg.Connection,
 ) -> None:
