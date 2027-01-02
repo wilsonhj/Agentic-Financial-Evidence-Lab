@@ -70,6 +70,21 @@ def test_claim_run_complete(conn: psycopg.Connection) -> None:
     assert status is not None and status[0] == "succeeded"
 
 
+def test_claim_order_breaks_created_at_ties_by_id(conn: psycopg.Connection) -> None:
+    """Equal priorities and creation instants still claim in a stable order."""
+    first = queue.enqueue(conn, kind="tie", payload={"n": 1})
+    second = queue.enqueue(conn, kind="tie", payload={"n": 2})
+    frozen = datetime(2026, 1, 1, tzinfo=UTC)
+    conn.execute("UPDATE jobs SET created_at = %s", (frozen,))
+    expected = sorted([first, second])
+
+    claim_one = queue.claim_one(conn)
+    claim_two = queue.claim_one(conn)
+
+    assert claim_one is not None and claim_one.id == expected[0]
+    assert claim_two is not None and claim_two.id == expected[1]
+
+
 def test_fail_requeues_until_max_attempts(conn: psycopg.Connection) -> None:
     queue.enqueue(conn, kind="flaky", payload={}, max_attempts=2)
     job = queue.claim_one(conn)
@@ -110,6 +125,91 @@ def test_fail_redacts_credentials_but_keeps_operational_identifiers(
     assert "sec_filing_fetch" in stored
     assert "CRM" in stored
     assert "0001-25-000001" in stored
+
+
+# --- Bounded deferral without spending attempts (#448) ---------------------
+
+
+def test_defer_requeues_without_spending_the_attempt(conn: psycopg.Connection) -> None:
+    """A transient resource wait is not a failed attempt: the claim's attempt
+    is returned, the retry is scheduled forward, and the durable envelope is
+    content-free operator metadata."""
+    payload = {
+        "accession": "0009999999-26-000010",
+        "url": "https://example.invalid/source-document.htm",
+    }
+    queue.enqueue(conn, kind="sec_filing_fetch", payload=payload, max_attempts=5)
+    job = queue.claim_one(conn)
+    assert job is not None and job.attempts == 1
+
+    assert queue.defer(conn, job, 42.0, message="corpus mutation lock not granted") is True
+
+    row = conn.execute(
+        "SELECT status, attempts, available_at, lease, error FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert row is not None
+    status, attempts, available_at, lease, error = row
+    assert status == "queued"
+    assert attempts == 0, "the timeout did not run, so the claim's attempt is returned"
+    assert lease is None
+    envelope = error["error"]
+    assert envelope["code"] == "JOB_DEFERRED"
+    assert envelope["request_id"] == job.id
+    assert "corpus mutation lock not granted" in envelope["message"]
+    deferred_since = datetime.fromisoformat(envelope["deferred_since"])
+    assert available_at - deferred_since == timedelta(seconds=42)
+    assert payload["accession"] not in str(error)
+    assert payload["url"] not in str(error)
+
+    assert queue.claim_one(conn) is None, "the deferral is scheduled, not immediate"
+    conn.execute("UPDATE jobs SET available_at = now() - interval '1 millisecond'")
+    reclaimed = queue.claim_one(conn)
+    assert reclaimed is not None and reclaimed.attempts == 1
+
+
+def test_defer_preserves_the_first_deferred_since(conn: psycopg.Connection) -> None:
+    """The 30-minute bound measures the first lock starvation, not the most
+    recent deferral, so a stuck holder cannot reset the clock forever."""
+    queue.enqueue(conn, kind="sec_filing_fetch", payload={})
+    first_claim = queue.claim_one(conn)
+    assert first_claim is not None
+    assert queue.defer(conn, first_claim, 1.0) is True
+    first_since = conn.execute("SELECT error FROM jobs").fetchone()[0]["error"]["deferred_since"]
+
+    conn.execute("UPDATE jobs SET available_at = now() - interval '1 millisecond'")
+    second_claim = queue.claim_one(conn)
+    assert second_claim is not None
+    assert queue.defer(conn, second_claim, 1.0) is True
+
+    second_since = conn.execute("SELECT error FROM jobs").fetchone()[0]["error"]["deferred_since"]
+    assert second_since == first_since
+
+
+def test_defer_is_lease_fenced(conn: psycopg.Connection) -> None:
+    """A worker whose claim was reaped cannot reschedule the job owned by its
+    replacement."""
+    queue.enqueue(conn, kind="sec_filing_fetch", payload={})
+    stale = queue.claim_one(conn)
+    assert stale is not None
+    conn.execute(
+        "UPDATE jobs SET heartbeat_at = now() - interval '10 minutes' WHERE id = %s",
+        (stale.id,),
+    )
+    assert queue.reap_stale(conn) == 1
+    fresh = queue.claim_one(conn)
+    assert fresh is not None and fresh.lease != stale.lease
+
+    assert queue.defer(conn, stale, 5.0) is False
+
+    row = conn.execute(
+        "SELECT status, attempts, lease, error FROM jobs WHERE id = %s", (stale.id,)
+    ).fetchone()
+    assert row is not None
+    assert row[0] == "running"
+    assert row[1] == 2, "the replacement claim remains the only spent attempt"
+    assert str(row[2]) == fresh.lease
+    assert row[3] is None
 
 
 def test_reap_stale(conn: psycopg.Connection) -> None:
