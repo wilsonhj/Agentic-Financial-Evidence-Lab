@@ -138,9 +138,23 @@ def test_drafts_require_explicit_batch_approval_when_configured() -> None:
         offered.append(texts)
         return 1  # Truthy but not an explicit approval.
 
-    with pytest.raises(EmbeddingAdmissionError):
+    with pytest.raises(EmbeddingAdmissionError, match="^embedding batch admission denied$"):
         embed_drafts(endpoint.provider, _drafts(["a", "a", "b"]), admit_batch=admit)
     assert offered == [("a", "b")]
+    assert not endpoint.calls and not endpoint.usage
+
+
+def test_callback_failure_preserves_no_private_exception_details() -> None:
+    endpoint = Endpoint()
+
+    def unavailable(texts: tuple[str, ...]) -> bool:
+        raise TypeError(f"private ledger data {texts!r}")
+
+    with pytest.raises(EmbeddingAdmissionError) as error:
+        embed_drafts(endpoint.provider, _drafts(["private input"]), admit_batch=unavailable)
+    assert str(error.value) == "embedding batch admission callback failed"
+    assert error.value.__cause__ is None
+    assert error.value.__context__ is None
     assert not endpoint.calls and not endpoint.usage
 
 
@@ -162,10 +176,14 @@ def test_batch_admission_stops_spend_and_preserves_checkpoints(
             return False
         return True
 
-    with pytest.raises(EmbeddingAdmissionError):
+    with pytest.raises(EmbeddingAdmissionError) as error:
         build_and_publish(
             pg_conn, spec=spec, corpus=doc.corpus, provider=endpoint.provider, admit_batch=admit
         )
+    reason = "callback failed" if unavailable else "denied"
+    assert str(error.value) == f"embedding batch admission {reason}"
+    assert error.value.__cause__ is None
+    assert error.value.__context__ is None
     assert [len(batch) for batch in offered] == [64, 6]
     assert endpoint.calls == [list(offered[0])]
     assert len(endpoint.usage) == 1

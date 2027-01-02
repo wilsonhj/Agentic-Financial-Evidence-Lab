@@ -76,12 +76,16 @@ def embed_batches(
         raise ValueError(f"dimensions must be {DIMENSIONS} (halfvec(512))")
     for batch in _plan_batches(texts):
         if admit_batch is not None:
+            reason = "denied"
             try:
                 approved = admit_batch(tuple(batch))
             except Exception:
+                # Raise outside this handler so private callback data cannot
+                # escape through either the message or the exception chain.
                 approved = False
+                reason = "callback failed"
             if approved is not True:
-                raise EmbeddingAdmissionError("embedding batch admission denied or unavailable")
+                raise EmbeddingAdmissionError(f"embedding batch admission {reason}")
         vectors = provider.embed(batch)
         if len(vectors) != len(batch):
             raise ValueError("provider returned a different vector count than inputs")
