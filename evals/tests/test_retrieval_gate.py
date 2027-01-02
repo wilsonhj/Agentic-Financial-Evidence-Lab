@@ -139,6 +139,13 @@ def test_report_json_is_sorted_and_stable() -> None:
     assert first == second
 
 
+@pytest.mark.parametrize("cutoff", ["2026-05-27", "2026-05-27T20:18:26", "invalid", None])
+def test_invalid_cutoff_is_rejected_even_without_accessions(cutoff: str | None) -> None:
+    record = {"as_of": cutoff, "documents_reviewed": [], "evidence": []}
+    with pytest.raises(retrieval_gate.GateBuildError, match="as_of.*offset"):
+        retrieval_gate._accession_plans([record], corpus_version_id="unused")
+
+
 def test_revised_seed_isolates_accessions_and_their_evidence_ids() -> None:
     record = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)[0]
 
@@ -249,6 +256,30 @@ def test_building_a_revised_seed_preserves_the_original_index_cutoff(
                 corpus_version_id=built.corpus_version_id,
             )
             assert result.outcome == QuestionOutcome(recall_at_10=Decimal(1), temporal_ok=True)
+
+
+@pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
+def test_later_offset_free_cutoff_rejected_before_publishing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert TEST_DATABASE_URL is not None
+    records = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)[:2]
+    records[0]["as_of"] = "2026-05-28T16:06:39-04:00"
+    records[1]["as_of"] = "2026-05-27T20:18:26"
+    seed = tmp_path / "questions.jsonl"
+    seed.write_text("".join(json.dumps(row) + "\n" for row in records))
+    report = tmp_path / "report.json"
+    code = retrieval_gate.main(["--questions", str(seed), "--out", str(report)])
+    assert code == 2
+    assert "offset" in capsys.readouterr().err
+    assert not report.exists()
+    corpus_id = retrieval_gate._corpus_version_id(retrieval_gate._file_sha256(seed))
+    url = retrieval_gate.ensure_retrieval_gate_database(TEST_DATABASE_URL)
+    with psycopg.connect(url) as conn:
+        assert (
+            conn.execute("SELECT 1 FROM corpus_versions WHERE id=%s", (corpus_id,)).fetchone()
+            is None
+        )
 
 
 @pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
