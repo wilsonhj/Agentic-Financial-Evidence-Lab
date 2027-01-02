@@ -96,6 +96,7 @@ def _seed_document(
     *,
     corpus_version_id: str | None = None,
     published_at: datetime | None = None,
+    sentences: list[str] | None = None,
 ) -> SeededDocument:
     """Insert a small immutable document and return the matching builder view.
 
@@ -117,10 +118,11 @@ def _seed_document(
     fact_id = str(uuid.uuid4())
     heading_path = ["ITEM 8", "FINANCIAL STATEMENTS"]
 
-    canonical = "\n".join(_SENTENCES)
+    texts = list(sentences) if sentences is not None else list(_SENTENCES)
+    canonical = "\n".join(texts)
     spans: list[dict[str, Any]] = []
     offset = 0
-    for sentence in _SENTENCES:
+    for sentence in texts:
         start = offset
         end = start + len(sentence)
         spans.append(
@@ -268,10 +270,16 @@ def seed_document(pg_conn: Any) -> Callable[..., SeededDocument]:
     ``published_at`` (call again to straddle several documents across one corpus)."""
 
     def factory(
-        *, corpus_version_id: str | None = None, published_at: datetime | None = None
+        *,
+        corpus_version_id: str | None = None,
+        published_at: datetime | None = None,
+        sentences: list[str] | None = None,
     ) -> SeededDocument:
         return _seed_document(
-            pg_conn, corpus_version_id=corpus_version_id, published_at=published_at
+            pg_conn,
+            corpus_version_id=corpus_version_id,
+            published_at=published_at,
+            sentences=sentences,
         )
 
     return factory
