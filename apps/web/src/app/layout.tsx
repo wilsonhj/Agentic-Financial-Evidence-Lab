@@ -5,7 +5,7 @@ import Link from "next/link";
 import { SiteNav } from "../components/SiteNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { themeBootScript } from "../components/theme";
-import { isFixtureMode, isFixtureReadOnly } from "../lib/deployment-mode";
+import { assertDeploymentMode, isFixtureMode, isFixtureReadOnly } from "../lib/deployment-mode";
 
 import "./globals.css";
 
@@ -24,6 +24,9 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  // The function has the private binding. Cover pages such as Desk that do
+  // not construct a data source. Actions and API handlers guard independently.
+  if (process.env.FEL_DEPLOYMENT_MODE === "reader-smoke") assertDeploymentMode();
   return (
     // The boot script replaces the server default with the saved theme before
     // first paint, so the attribute can legitimately differ at hydration.

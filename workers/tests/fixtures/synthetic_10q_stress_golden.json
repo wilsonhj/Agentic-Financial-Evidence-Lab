@@ -1,7 +1,7 @@
 {
   "_note": "Golden expectations for the SYNTHETIC stress fixture synthetic_10q_stress.html; regenerate ONLY on an intentional parser/normalizer version bump via workers/tests/fixtures/regen_parser_goldens.py (workflow in that module's docstring).",
   "parser_version": "fel-parser/1.2.0",
-  "normalizer_version": "fel-xbrl/1.1.0",
+  "normalizer_version": "fel-xbrl/1.1.1",
   "golden_entity_id": "00000000-0000-4000-8000-0000000000e1",
   "golden_version_id": "00000000-0000-4000-8000-0000000000d1",
   "content_hash": "sha256:e708749230019452e587fb6f46f3735342c22b8d2f63b103560b1c4bb47d72b5",

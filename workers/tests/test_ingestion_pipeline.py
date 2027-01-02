@@ -463,6 +463,20 @@ def test_malformed_source_is_quarantined_with_actionable_diagnostic(
     assert quarantine_count is not None and quarantine_count[0] == 1
 
 
+@pytest.mark.parametrize("scale", ["1000000", "-1000000", "999999"])
+def test_out_of_range_ixbrl_scale_quarantines(corpus_conn: psycopg.Connection, scale: str) -> None:
+    raw = fixture_bytes("synthetic_10q.html").replace(b'scale="6"', f'scale="{scale}"'.encode(), 1)
+    outcome = _ingest(corpus_conn, MockStorageProvider(), raw=raw)
+
+    assert outcome.status == "quarantined"
+    assert outcome.reason_code == "INVALID_SCALE"
+    assert outcome.diagnostic is not None and scale in outcome.diagnostic
+    assert corpus_conn.execute(
+        "SELECT reason_code, diagnostic FROM ingestion_quarantine"
+    ).fetchall() == [("INVALID_SCALE", outcome.diagnostic)]
+    assert _counts(corpus_conn)["financial_facts"] == 0
+
+
 def test_job_key_scopes_entity_and_accession(corpus_conn: psycopg.Connection) -> None:
     """Finding 1: byte-identical filings under a different accession (or
     entity) are DISTINCT jobs — no aliasing onto the first filing's rows."""
