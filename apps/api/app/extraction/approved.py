@@ -271,7 +271,7 @@ def create_many(
         "evidence_manifest_hash_index integer,ontology_version_index integer,"
         "context_index integer) "
         "CROSS JOIN (SELECT %s AS shared) c "
-        "RETURNING id,record_id,created_at,approved_by,"
+        "RETURNING id,record_id,created_at,approved_by,payload->'qualifiers' AS qualifiers,"
         "octet_length(payload::text)+octet_length(evidence_manifest::text)+"
         "COALESCE(octet_length(validation_context::text),0) AS size",
         (
@@ -300,6 +300,10 @@ def create_many(
             raise api_error(404, "NOT_FOUND", "Approved extraction not found.")
         if stored["size"] > 1048576:
             raise reads.too_large(entry["record_id"])
+        # Qualifiers allow arbitrary JSON numbers. Hash their stored representation
+        # just as detail() does, since JSONB may normalize exponents and negative zero.
+        if "qualifiers" in entry["payload"]:
+            entry["payload"]["qualifiers"] = stored["qualifiers"]
         bodies[entry["record_id"]] = _project(
             {
                 "version_id": entry["version_id"],

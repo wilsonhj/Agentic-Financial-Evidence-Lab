@@ -245,3 +245,24 @@ def test_bulk_insert_failure_rolls_back_records_versions_and_receipt(
     assert result.status_code == 200
     replay = extraction_client.post("/v1/extractions/review", headers=headers, json=body)
     assert replay.content == result.content
+
+
+def test_edit_receipt_etag_uses_stored_numeric_qualifiers(
+    extraction_client, extraction_tenant, waiting_review_fixture, source_fixture
+):
+    from tests.extraction.test_command_boundary import edit_body
+
+    body = edit_body(waiting_review_fixture, source_fixture)
+    # JSONB expands positive exponents and drops the sign on negative zero.
+    qualifiers = body["patch"][0]["payload"]["qualifiers"]
+    qualifiers["observations"] = {"values": [1e20, -0.0, 1.25]}
+    headers = {**extraction_tenant["headers"], "Idempotency-Key": str(uuid4())}
+    result = extraction_client.post("/v1/extractions/review", headers=headers, json=body)
+    assert result.status_code == 200, result.text
+    receipt = result.json()["approved_versions"][0]
+    detail = extraction_client.get(
+        f"/v1/approved-extractions/{receipt['record_id']}", headers=extraction_tenant["headers"]
+    )
+    assert detail.status_code == 200
+    assert detail.json()["payload"]["qualifiers"]["observations"] == qualifiers["observations"]
+    assert detail.headers["etag"] == receipt["etag"]
