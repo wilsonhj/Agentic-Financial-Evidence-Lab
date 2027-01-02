@@ -852,32 +852,71 @@ def _count(conn: psycopg.Connection[Any], sql: str, params: tuple[Any, ...]) -> 
 
 
 class _InlineFactTagProbe(HTMLParser):
-    """HTMLParser probe for non-nil inline numeric fact start tags."""
+    """HTMLParser probe for visible, non-nil inline numeric facts."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.count = 0
+        self._header_depth = 0
+        self._hidden_depth = 0
+        # Stack of (is_nil, has_text) for open ix:nonFraction elements.
+        self._fact_stack: list[tuple[bool, bool]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag != "ix:nonfraction":
+        normalized = tag.lower()
+        if normalized == "ix:header":
+            self._header_depth += 1
             return
-        attr_map = dict(attrs)
+        if normalized == "ix:hidden":
+            self._hidden_depth += 1
+            return
+        if self._header_depth or self._hidden_depth or normalized != "ix:nonfraction":
+            return
+        attr_map = {name.lower(): value for name, value in attrs}
         nil = (attr_map.get("xsi:nil") or "").strip().lower() in ("true", "1")
-        if not nil:
-            self.count += 1
+        self._fact_stack.append((nil, False))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # A self-closing fact has no content and is deliberately skipped by
-        # ingestion, so it does not create an expectation of a stored fact.
+        # Self-closing <ix:header/>, <ix:hidden/>, and <ix:nonFraction/> do not
+        # change nesting depth and have no visible body text, so none of them
+        # create an expectation of a stored fact.
         return
+
+    def handle_data(self, data: str) -> None:
+        if self._header_depth or self._hidden_depth or not self._fact_stack:
+            return
+        if data.strip():
+            # Non-whitespace descendant text populates every enclosing fact,
+            # matching parser.py where a fact range spans nested elements.
+            self._fact_stack = [(nil, True) for nil, _has_text in self._fact_stack]
+
+    def handle_endtag(self, tag: str) -> None:
+        normalized = tag.lower()
+        if normalized == "ix:header":
+            if self._header_depth:
+                self._header_depth -= 1
+            return
+        if normalized == "ix:hidden":
+            if self._hidden_depth:
+                self._hidden_depth -= 1
+            return
+        if self._header_depth or self._hidden_depth:
+            return
+        if normalized == "ix:nonfraction" and self._fact_stack:
+            nil, has_text = self._fact_stack.pop()
+            if not nil and has_text:
+                self.count += 1
 
 
 def inline_fact_tag_count(raw: bytes) -> int:
-    """Count non-nil, non-self-closing inline numeric facts in raw filing bytes.
+    """Count visible, non-nil inline numeric facts with text in raw filing bytes.
 
-    This deliberately does not reuse the ingestion parser: the corpus-QA gate
-    needs an independent expectation signal when the parser itself is the
-    component under test. Parsed filings are already known to be UTF-8.
+    Ignores facts inside ``<ix:header>`` or ``<ix:hidden>``, self-closing
+    elements, ``xsi:nil="true"|"1"`` facts, and elements whose body contains
+    only whitespace. This deliberately does not reuse the ingestion parser: the
+    corpus-QA gate needs an independent expectation signal when the parser
+    itself is the component under test. Parsed filings are already known to be
+    UTF-8.
     """
     probe = _InlineFactTagProbe()
     probe.feed(raw.decode("utf-8"))
@@ -1012,9 +1051,13 @@ def evaluate_acceptance(
             "zero-evidence run: no source spans were persisted;"
             " span_hash_verification_rate is unavailable"
         )
-    elif totals.get("span_hash_verification_rate") != "1.000000":
+    elif (
+        int(totals["spans_verified"]) != int(totals["spans_total"])
+        or totals.get("span_hash_verification_rate") != "1.000000"
+    ):
         reasons.append(
-            "span_hash_verification_rate is"
+            f"{totals['spans_verified']} of {totals['spans_total']} spans verified;"
+            " span_hash_verification_rate is"
             f" {totals.get('span_hash_verification_rate')!r};"
             " acceptance requires 1.000000 (every persisted span must"
             " re-verify against the canonical text)"
