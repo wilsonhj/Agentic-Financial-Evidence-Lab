@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.fel.dev/schemas/model-input-manifest/v1",
+  "x-fel-version": "1.0.0",
+  "title": "ModelInputManifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "entity_id",
+    "fiscal_calendar",
+    "cutoff",
+    "corpus_version_id",
+    "source_bindings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "model-input-manifest/v1"
+    },
+    "entity_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "fiscal_calendar": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cutoff": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "corpus_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "source_bindings": {
+      "type": "array",
+      "maxItems": 10000,
+      "uniqueItems": true,
+      "description": "Sorted by node_id by the server before canonical hashing. node_id values must be unique; uniqueItems is only the JSON Schema-visible part of that rule. Each binding must name the sole verified supports evidence edge in its exact approved version and satisfy the model corpus/cutoff pins.",
+      "items": {
+        "$ref": "model-source-binding.schema.json"
+      }
+    }
+  }
+}
