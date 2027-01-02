@@ -1,0 +1,8 @@
+{
+  "target_node_id": "revenue_growth",
+  "value": "0.125",
+  "provenance": {
+    "kind": "analyst_assumption",
+    "note": "Management pipeline coverage supports upside case"
+  }
+}
