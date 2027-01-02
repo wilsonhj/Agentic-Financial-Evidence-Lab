@@ -22,11 +22,13 @@ from app import __version__
 from app.config import settings
 from app.corpus import router as corpus_router
 from app.db import close_pools, open_pool
+from app.errors import DatabaseUnavailableError
 from app.extraction import router as extraction_router
 from app.observability import (
     RequestContextMiddleware,
     configure_error_reporting,
     configure_logging,
+    log,
 )
 from app.reader import router as reader_router
 from app.retrieval import router as retrieval_router
@@ -108,6 +110,32 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
             exc.headers,
         )
     return _envelope(request, exc.status_code, "HTTP_ERROR", str(exc.detail), None, exc.headers)
+
+
+@app.exception_handler(DatabaseUnavailableError)
+async def database_unavailable_handler(
+    request: Request, exc: DatabaseUnavailableError
+) -> JSONResponse:
+    cause = exc.__cause__
+    sqlstate = getattr(cause, "sqlstate", None)
+    log.warning(
+        "database unavailable: cause=%s exception=%s sqlstate=%s",
+        exc.cause,
+        type(cause).__name__ if cause is not None else "unknown",
+        sqlstate or "none",
+        extra={
+            "request_id": getattr(request.state, "request_id", "unknown"),
+            "path": request.url.path,
+        },
+    )
+    return _envelope(
+        request,
+        503,
+        "DATABASE_UNAVAILABLE",
+        "Database temporarily unavailable. Retry the request.",
+        {"cause": exc.cause, "retryable": True},
+        {"Retry-After": "1"},
+    )
 
 
 @app.exception_handler(Exception)

@@ -26,7 +26,7 @@ from app.costs import (
 )
 from app.db import tenant_connection
 from app.dependencies import get_tenant_context
-from app.errors import api_error
+from app.errors import DatabaseUnavailableError, api_error
 from app.pagination import Order
 from app.ratelimit import rate_limit
 from app.retrieval_pipeline import PipelineDependencies, _lane_query, _RunUsage
@@ -123,8 +123,8 @@ _LANE_FUNCS: dict[str, Callable[[Any, LaneQuery], list[LaneCandidate]]] = {
 # between polls) so a client sees liveness within the contract's 15-30s window.
 _HEARTBEAT = ": keep-alive\n\n"
 
-# Statement-timeout applied to every retrieval connection (tenant writes and the
-# per-lane corpus reads) so a pathological query can never wedge a request.
+# Dedicated corpus reads use their own limit. Pooled writes inherit the configured
+# statement timeout from tenant_connection, including during failure recording.
 _STATEMENT_TIMEOUT = "15s"
 
 
@@ -295,7 +295,7 @@ def _run_pipeline_or_fail(
     The query/run were committed by the caller; the pipeline runs here in its own
     tenant transaction. A pipeline exception rolls that transaction back (no
     partial trace) and is then recorded as a terminal ``failed`` run in a fresh
-    transaction, so a failure is always durably observable.
+    transaction when the database is available.
 
     The terminal trace and usage event commit together. If either write fails,
     both roll back and the fresh failure transaction records any provider spend
@@ -306,7 +306,6 @@ def _run_pipeline_or_fail(
 
     try:
         with tenant_connection(ctx) as conn:
-            conn.execute("SELECT set_config('statement_timeout', %s, true)", (_STATEMENT_TIMEOUT,))
             _, cost_usd = _execute_pipeline(
                 conn,
                 run_id=run_id,
@@ -319,14 +318,24 @@ def _run_pipeline_or_fail(
             )
             record_usage(conn, ctx, usage_kind, cost_usd)
     except Exception as exc:
-        _record_run_failure(
-            ctx,
-            run_id=run_id,
-            exc=exc,
-            usage_kind=usage_kind,
-            cost_usd=usage.cost_usd,
-            generation=usage.generation,
-        )
+        try:
+            _record_run_failure(
+                ctx,
+                run_id=run_id,
+                exc=exc,
+                usage_kind=usage_kind,
+                cost_usd=usage.cost_usd,
+                generation=usage.generation,
+            )
+        except DatabaseUnavailableError as outage:
+            # Admission committed. Replaying the key only returns acceptance,
+            # and submitting a new key could repeat provider spend.
+            raise api_error(
+                503,
+                "DATABASE_UNAVAILABLE",
+                "Research run already accepted. Check its status before taking further action.",
+                {"cause": outage.cause, "retryable": False, "run_id": run_id},
+            ) from outage
 
 
 def _record_run_failure(
@@ -349,7 +358,6 @@ def _record_run_failure(
         type(exc).__name__,
     )
     with tenant_connection(ctx) as conn:
-        conn.execute("SELECT set_config('statement_timeout', %s, true)", (_STATEMENT_TIMEOUT,))
         _RunWriter(conn, run_id=run_id, org_id=ctx.org_id).fail(
             error, cost_usd=cost_usd, generation=generation
         )

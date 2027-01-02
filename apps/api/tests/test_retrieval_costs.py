@@ -303,3 +303,46 @@ def test_equivalent_organization_ids_share_the_budget_lock(org: tuple[str, str])
             (canonical.org_id,),
         ).fetchone()
         assert row is not None and row["acquired"] is True
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_admitted_run_outage_does_not_advise_retry(
+    client: TestClient,
+    org: tuple[str, str],
+    seeded: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    rerun: bool,
+) -> None:
+    url = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    body = {"question": "What was revenue in fiscal 2025?"}
+    if rerun:
+        parent = _create(client, org, seeded["workspace_id"])
+        assert parent.status_code == 202
+        url = f"/v1/queries/{parent.json()['query_id']}/reruns"
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    monkeypatch.setenv("FEL_DB_STATEMENT_TIMEOUT_MS", "200")
+    observed = []
+
+    def slow_meter(conn: Any, *args: Any) -> None:
+        # Exercise both the pipeline and the failure recorder after provider use.
+        observed.append(conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"])
+        conn.execute("SELECT pg_sleep(0.4)")
+
+    monkeypatch.setattr(retrieval, "record_usage", slow_meter)
+    response = client.post(url, headers=headers, json=None if rerun else body)
+    assert observed == ["200ms", "200ms"]
+    assert response.status_code == 503
+    assert "Retry-After" not in response.headers
+    error = response.json()["error"]
+    assert error["code"] == "DATABASE_UNAVAILABLE"
+    assert error["details"]["cause"] == "query_timeout"
+    assert error["details"]["retryable"] is False
+    assert "retry" not in error["message"].lower()
+
+    # A replay returns only the original acceptance and cannot resume the work.
+    replay = client.post(url, headers=headers, json=None if rerun else body)
+    assert replay.status_code == 202
+    assert replay.json()["run_id"] == error["details"]["run_id"]
+    trace = client.get(f"/v1/retrieval-runs/{replay.json()['run_id']}", headers=_headers(*org))
+    assert trace.json()["status"] == "queued"
+    assert len(observed) == 2
