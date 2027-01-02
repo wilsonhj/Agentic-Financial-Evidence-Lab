@@ -1431,6 +1431,22 @@ def test_validate_report_checks_quarantine_rate_against_counts(rate: str | None)
         validate_report(report)
 
 
+@pytest.mark.parametrize(
+    ("count", "total", "rate"),
+    [(1, 0, "unavailable"), (-1, 1, "-1.000000"), (1.5, 2, "0.500000"), (True, 1, "1.000000")],
+)
+def test_report_rejects_impossible_span_counts(count, total, rate) -> None:
+    report = _committed_synthetic_report()
+    for row in report["issuers"]:
+        row.update(spans_verified=count, spans_total=total, span_hash_verification_rate=rate)
+    size = len(report["issuers"])
+    report["totals"].update(
+        spans_verified=count * size, spans_total=total * size, span_hash_verification_rate=rate
+    )
+    with pytest.raises(HarnessError, match="spans_verified"):
+        validate_report(report)
+
+
 def test_validate_report_rejects_fail_open_rates() -> None:
     base = _committed_synthetic_report()
     tampered = copy.deepcopy(base)

@@ -1143,7 +1143,14 @@ def _validate_ratio(
     where: str,
 ) -> None:
     rate = entry.get(rate_field)
-    if int(entry[denominator_field]) == 0:
+    numerator, denominator = entry[numerator_field], entry[denominator_field]
+    if (
+        type(numerator) is not int
+        or type(denominator) is not int
+        or not 0 <= numerator <= denominator
+    ):
+        raise HarnessError(f"{where}: invalid counts for {numerator_field}/{denominator_field}")
+    if denominator == 0:
         if rate != RATE_UNAVAILABLE:
             raise HarnessError(
                 f"{where}: {rate_field} must be {RATE_UNAVAILABLE!r} when"
@@ -1153,12 +1160,7 @@ def _validate_ratio(
         raise HarnessError(
             f"{where}: {rate_field} is {RATE_UNAVAILABLE!r} but" f" {denominator_field} is nonzero"
         )
-    elif int(entry[numerator_field]) > int(entry[denominator_field]):
-        raise HarnessError(
-            f"{where}: {numerator_field} exceeds {denominator_field}, so"
-            f" {rate_field} cannot be a rate"
-        )
-    elif rate != _rate(int(entry[numerator_field]), int(entry[denominator_field])):
+    elif rate != _rate(numerator, denominator):
         raise HarnessError(f"{where}: {rate_field} does not match the recorded counts")
 
 
