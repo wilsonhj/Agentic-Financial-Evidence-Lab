@@ -993,8 +993,16 @@ def test_filing_fetch_job_defers_on_a_held_corpus_lock(
             deferred_since = datetime.fromisoformat(envelope["deferred_since"])
             delay = available_at - deferred_since
             assert timedelta(seconds=0.04) < delay < timedelta(seconds=0.06)
+            # Pin eligibility independently of the time spent reading the row.
+            corpus_conn.execute(
+                "UPDATE jobs SET available_at = now() + interval '1 hour' WHERE id = %s",
+                (job_id,),
+            )
             assert queue.claim_one(corpus_conn, queue="ingestion") is None
-            time.sleep(0.06)
+            corpus_conn.execute(
+                "UPDATE jobs SET available_at = now() - interval '1 second' WHERE id = %s",
+                (job_id,),
+            )
             claimable = queue.claim_one(corpus_conn, queue="ingestion")
             assert claimable is not None and claimable.id == job_id
 
