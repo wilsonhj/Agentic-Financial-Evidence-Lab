@@ -33,7 +33,7 @@ _SHOWN: Final = 5
 # Extension relations may be readable, because hosted servers open some to everyone.
 _EXCESS: Final = """
 WITH checked AS (
-    SELECT oid, rolname FROM pg_roles WHERE rolname IN (session_user, 'fel_public_read')
+    SELECT * FROM pg_roles WHERE rolname IN (session_user, 'fel_public_read')
 ), schemas AS (
     SELECT oid, nspname FROM pg_namespace
     WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
@@ -46,9 +46,8 @@ WITH checked AS (
     FROM pg_class c JOIN schemas s ON s.oid = c.relnamespace
     WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
 )
-SELECT 1, format('%%s has an elevated role attribute', rolname) FROM pg_roles
-WHERE rolname = session_user
-  AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+SELECT 1, format('%%s has an elevated role attribute', rolname) FROM checked
+WHERE rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication
 UNION
 SELECT 2, format('%%s cannot switch to fel_public_read', session_user)
 WHERE pg_has_role(session_user, to_regrole('fel_public_read'), 'SET') IS NOT TRUE
@@ -66,7 +65,7 @@ UNION
 -- CASE, because each function raises an error for the other kind of relation.
 SELECT 6, format('%%s can change %%s', r.rolname, c.name) FROM checked r CROSS JOIN relations c
 WHERE CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE, UPDATE')
-    ELSE has_table_privilege(r.oid, c.oid, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+    ELSE has_table_privilege(r.oid, c.oid, %(table_changes)s)
         OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE, REFERENCES') END
 UNION
 SELECT 7, format('%%s can read %%s', r.rolname, c.name) FROM checked r CROSS JOIN relations c
@@ -78,7 +77,12 @@ ORDER BY 1, 2
 
 def check_login(conn: psycopg.Connection[Any]) -> None:
     """Raise ``ValueError``, with the reasons, unless the login is a public reader."""
-    rows = conn.execute(_EXCESS, {"tables": sorted(PUBLIC_TABLES)}).fetchall()
+    changes = "DELETE, TRUNCATE, TRIGGER"
+    if conn.info.server_version >= 170000:  # older servers reject the unknown name
+        changes += ", MAINTAIN"
+    rows = conn.execute(
+        _EXCESS, {"tables": sorted(PUBLIC_TABLES), "table_changes": changes}
+    ).fetchall()
     if rows:
         more = f"; and {len(rows) - _SHOWN} more" if len(rows) > _SHOWN else ""
         raise ValueError(

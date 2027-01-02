@@ -52,6 +52,11 @@ MEMBER = "CREATE ROLE {login} LOGIN IN ROLE fel_public_read"
         ([MEMBER + " CREATEROLE"], "elevated role attribute"),
         ([MEMBER + " CREATEDB"], "elevated role attribute"),
         ([MEMBER + " REPLICATION"], "elevated role attribute"),
+        # A read gains these from the role it switches to.
+        *[
+            ([MEMBER, f"ALTER ROLE fel_public_read {attribute}"], "fel_public_read has an elevated")
+            for attribute in ("SUPERUSER", "BYPASSRLS", "CREATEROLE", "CREATEDB", "REPLICATION")
+        ],
         # Which roles it can use.
         (["CREATE ROLE {login} LOGIN"], "cannot switch to fel_public_read"),
         (
@@ -102,6 +107,8 @@ MEMBER = "CREATE ROLE {login} LOGIN IN ROLE fel_public_read"
     ],
 )
 def test_an_over_privileged_login_is_refused_and_says_why(admin, setup, reason):
+    if "MAINTAIN" in "".join(setup) and admin.info.server_version < 170000:
+        pytest.skip("MAINTAIN was introduced in PostgreSQL 17")
     _become(admin, *setup)
     with pytest.raises(ValueError, match="FEL_MCP_DATABASE_URL") as error:
         check_login(admin)
