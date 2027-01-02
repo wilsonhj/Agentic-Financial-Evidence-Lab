@@ -10,6 +10,7 @@
 !packages/mcp-server/
 !workers/
 !apps/api/
+!infra/docker/api-entrypoint.sh
 
 # The directory exceptions above re-include everything under them, and Docker
 # does not read .gitignore. Keep local credentials out of the image layers.
