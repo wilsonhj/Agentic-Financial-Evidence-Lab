@@ -124,6 +124,29 @@ def test_admission_disconnect_reconciles_own_receipt(
     assert len(_metered(db_url, org)) == (2 if rerun else 1)
 
 
+@pytest.mark.parametrize("rerun", [False, True])
+def test_receipt_write_outage_precedes_commit(client, org, seeded, monkeypatch, rerun):
+    url = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    if rerun:
+        parent = _create(client, org, seeded["workspace_id"])
+        url = f"/v1/queries/{parent.json()['query_id']}/reruns"
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+
+    def offline(*args, **kwargs):
+        raise DatabaseUnavailableError("connection_unavailable")
+
+    def disconnect(*args, **kwargs):
+        monkeypatch.setattr(retrieval, "tenant_connection", offline)
+        offline()
+
+    monkeypatch.setattr(retrieval, "_idempotent_store", disconnect)
+    body = None if rerun else {"question": "What was revenue in fiscal 2025?"}
+    response = client.post(url, headers=headers, json=body)
+    assert response.status_code == 503
+    assert response.json()["error"]["details"]["retryable"] is True
+    assert "run_id" not in response.json()["error"]["details"]
+
+
 def test_lost_pipeline_commit_ack_does_not_overwrite_success(
     client, org, seeded, db_url, monkeypatch, caplog
 ) -> None:

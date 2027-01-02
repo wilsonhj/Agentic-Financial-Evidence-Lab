@@ -495,8 +495,9 @@ def create_query(
         run_id = _insert_run(
             conn, ctx, query_id=query_id, index=index, mode="execute", parent_run_id=None
         )
-        accepted.update(_accepted_body(query_id, run_id))
-        _idempotent_store(conn, ctx, "createQuery", idempotency_key, request, 202, accepted)
+        receipt = _accepted_body(query_id, run_id)
+        _idempotent_store(conn, ctx, "createQuery", idempotency_key, request, 202, receipt)
+        accepted.update(receipt)
 
     # Query + run are committed (status queued); execute the pipeline in its own
     # transaction so a pipeline failure is recorded as a durable ``failed`` run.
@@ -566,11 +567,12 @@ def create_query_rerun(
             mode="rerun",
             parent_run_id=str(parent["id"]),
         )
-        accepted.update(_accepted_body(str(query_id), run_id))
-        _idempotent_store(conn, ctx, "createQueryRerun", idempotency_key, request, 202, accepted)
+        receipt = _accepted_body(str(query_id), run_id)
+        _idempotent_store(conn, ctx, "createQueryRerun", idempotency_key, request, 202, receipt)
         plan_dict = dict(query["plan"])
         embedding_provider = index["embedding_provider"]
         embedding_model = index["embedding_model"]
+        accepted.update(receipt)
 
     _run_pipeline_or_fail(
         ctx,
