@@ -261,21 +261,21 @@ Downstream contention is heavy: #62/#67/#68 all claim `evals/**`; #65/#66 both c
 | **0** | ~~fix #171~~ ✅ merged @ `a4bb356`; ~~rule #146~~ ✅ Option 1; ~~rule ADR-0009/#157~~ ✅ ADR-0011 accepted; ~~re-scope #134~~ ✅ closed; ~~merge #172~~ ✅ merged @ `ebe77af`, which also dispatched #63; ~~merge #175~~ ✅ merged @ `f158e05`; ~~merge #173~~ ✅ merged @ `fdcb3d2`; ~~reconcile `tasks.md`~~ ✅ PR #206 merged. **Remaining:** register `RELEASE-LIVE-CUTOVER`; **register and land ADR-0011's migration-`0006` entry for #157** (§4.4); resolve #141 and #143; implement the #146 ruling; ratify ADR-0012 only if selecting Anthropic | None — integration-lead actions across several PRs. **The wave-1 gate (#171) has cleared** |
 | **1** | #61 ∥ #63 | Both rulings are made. #61 needs #146's Option 1 *implemented*, and its dispatch is **non-SSE only** until #157's migration `0006` lands (§4.4); #63 needs nothing and already reads `status: ready` |
 | **2** | `RELEASE-LIVE-CUTOVER`, **then** #108 — contended, serialize | Credentials provisioned (§5.2 — an integration-lead action, item 5 of §8); `evals/**` and `workers/tests/**` free once the migration-`0006` entry has landed |
-| **3** | #62 | #61 merged **and `RELEASE-LIVE-CUTOVER` merged** — #62 owns `M3-304`, whose live OpenAI structured-output smoke needs an approved `FEL_OPENAI_API_KEY` (§5, **A-14**); `evals/**` and `workers/tests/**` free |
+| **3** | #62 under ADR-0037 | Functional review allows offline scoring. The policy contract and offline scoring precede run pinning. Live acceptance needs pins, adjudication and an approved `FEL_EVAL_OPENAI_API_KEY`. |
 | **4** | #64 | #62 and #63 merged |
 | **5** | #65, #66 — **contended** on `apps/web/**` and `packages/ui/**`; serialize | #64 merged |
 | **6** | #67 | #66 merged |
-| **7** | #68 | #67 and `RELEASE-LIVE-CUTOVER` merged |
+| **7** | #68 | #67, #65, #61 load acceptance and `RELEASE-LIVE-CUTOVER` merged |
 
-Within wave 2, `RELEASE-LIVE-CUTOVER` and #108 must serialize: the former claims `evals/**` and `workers/tests/**`, the latter claims `evals/**` and `workers/**`, which contains `workers/tests/**`. Waves 2 and 3 are separate for the same reason, since #62 claims both globs; waves 6 and 7 are separate because #67 and #68 both claim `evals/**`.
+### 6.3 Confidence and release dependencies
 
-**`RELEASE-LIVE-CUTOVER` sits at wave 2, not wave 6, because of A-14.** Parking it at wave 6 followed from scoping the mock-only gap to the terminal package; #62's `M3-304` makes it a credential precondition four waves earlier. The move costs nothing — #62 and #108 both contend with it on `evals/**` and `workers/tests/**`, so neither could ever have run alongside it. It adds no `depends_on` edge, so §4.1's Depth column and the 6-deep critical path are unchanged; when the lead registers the package, #62 should gain `RELEASE-LIVE-CUTOVER` in its `depends_on` so the constraint lives in the graph rather than only in this table.
-
-### 6.3 The #62 → #61 edge — ruled real, kept
-
-`M3-CONFIDENCE-GATE` (#62) declares `depends_on: [M3-REVIEW]`, yet the two packages have **zero path overlap** (#62 owns `workers/src/fel_workers/extraction/**`, `workers/tests/**`, `evals/**`; #61 owns `apps/web/**`, `apps/api/**`). The edge is therefore logical rather than contention-driven, and breaking it would shorten the critical path from 6 to 5 and allow #62 to run parallel to #61.
-
-**Ruling (`clarify-analyse.md` Q-3): the edge is real and stays.** #62 enforces the review thresholds that #61 implements; #62's acceptance requires exhaustive no-auto-approval tests over a review workflow that must exist first. The critical path remains 6 deep. Recorded here so the question is not silently re-opened by a later reader who notices the disjoint paths.
+[ADR-0037](../../docs/decisions/ADR-0037-confidence-evaluation-fast-path.md)
+supersedes the original A-14 ordering in §§4–6. The functional #61 workflow
+gates offline #62 work. Live cutover and load testing gate release separately.
+Waves 2 and 3 may proceed in either order. Serialize #108, #177 and #62 work
+that touches the same evaluation or worker paths. Only final acceptance of
+#62 unblocks #64. The [workstream ledger](../../docs/handoff/workstreams.yaml)
+records the current assignments and credential requirements.
 
 ---
 

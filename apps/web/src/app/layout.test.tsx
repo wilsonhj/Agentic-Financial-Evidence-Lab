@@ -106,6 +106,26 @@ describe("RootLayout primary navigation", () => {
 describe("RootLayout synthetic data notice", () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  function stubHostedReader() {
+    vi.stubEnv("VERCEL", "1")
+      .stubEnv("FEL_DEPLOYMENT_MODE", "reader-smoke")
+      .stubEnv("FEL_AUTH_MODE", "mock")
+      .stubEnv("FEL_EVIDENCE_SOURCE", "http")
+      .stubEnv("FEL_READER_SMOKE_TARGET", "unit-reader")
+      .stubEnv("FEL_API_BEARER_TOKEN", "invalid")
+      .stubEnv("FEL_API_BASE_URL", undefined)
+      .stubEnv("FEL_API_SERVICE_URL", undefined);
+  }
+
+  it("checks the binding in the web function even for pages without a data source", () => {
+    stubHostedReader();
+    expect(renderLayout).toThrow("PUBLIC_AUTH_NOT_READY");
+    vi.stubEnv("FEL_API_SERVICE_URL", "https://private-api.vercel.internal");
+    const markup = renderLayout();
+    expect(markup).toContain("page content");
+    expect(markup).not.toContain("demo-notice");
+  });
+
   it("labels every fixture page as fictional, between the header and the content", () => {
     vi.stubEnv("FEL_DEPLOYMENT_MODE", "fixture");
     const markup = renderLayout();
@@ -122,7 +142,7 @@ describe("RootLayout synthetic data notice", () => {
     expect(renderLayout()).toContain("Read-only.");
   });
 
-  it.each(["", "reader-smoke", "synthetic-http"])("is absent in mode %j", (mode) => {
+  it.each(["", "synthetic-http"])("is absent in mode %j", (mode) => {
     vi.stubEnv("FEL_DEPLOYMENT_MODE", mode);
     vi.stubEnv("VERCEL", "1");
     expect(renderLayout()).not.toContain("demo-notice");
