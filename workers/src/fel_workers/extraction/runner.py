@@ -11,7 +11,12 @@ from fel_providers.interfaces import (
     StructuredModelResult,
 )
 from fel_workers.extraction.budget import RunBudget
-from fel_workers.extraction.errors import ProviderError, ProviderRefused, SchemaInvalid
+from fel_workers.extraction.errors import (
+    BudgetExceeded,
+    ProviderError,
+    ProviderRefused,
+    SchemaInvalid,
+)
 from fel_workers.extraction.hashing import request_hash, step_key
 from fel_workers.extraction.roles.base import MAX_ATTEMPTS, RoleSpec
 from fel_workers.extraction.types import Role
@@ -192,12 +197,16 @@ def run_model_step(
     messages = spec.build_messages(evidence_blocks)
 
     def request_for(msgs: list[dict[str, str]]) -> StructuredGenerationRequest:
+        # Recalculate for the repair attempt too, after charging the first call.
+        limit = min(max_output_tokens, budget.max_output_tokens - budget.output_tokens_used)
+        if limit <= 0:
+            raise BudgetExceeded("output-token cap reached")
         return StructuredGenerationRequest(
             schema_name=spec.schema_name,
             schema_version=spec.schema_version,
             json_schema=spec.json_schema,
             messages=msgs,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=limit,
             temperature=0.0,
         )
 
@@ -233,7 +242,7 @@ def run_model_step(
                 temperature=request.temperature,
             )
         )
-        budget.precheck(reserve_output_tokens=max_output_tokens)
+        budget.precheck(reserve_output_tokens=request.max_output_tokens)
         try:
             result: StructuredModelResult = provider.generate_structured(request)
         except Exception as exc:  # noqa: BLE001 — typed boundary

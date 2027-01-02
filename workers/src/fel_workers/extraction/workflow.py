@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+from datetime import UTC
 from typing import Any
 
 from fel_ontology import load_saas_metrics
+from fel_ontology.models import OntologyDocument
 from fel_ontology.units import UNIT_POLICY_VERSION
 from fel_workers.extraction.budget import RunBudget
+from fel_workers.extraction.confidence.features import SCORE_DEFINITION_VERSION
 from fel_workers.extraction.errors import (
     BudgetExceeded,
     Cancelled,
@@ -58,6 +62,7 @@ from fel_workers.extraction.workflow_checkpoint import (
 from fel_workers.extraction.workflow_checkpoint import _record_usage as _record_usage
 from fel_workers.extraction.workflow_checkpoint import _reject_checkpoint as _reject_checkpoint
 from fel_workers.extraction.workflow_codec import _restore_output as _restore_output
+from fel_workers.extraction.workflow_codec import _utc_aware
 from fel_workers.extraction.workflow_codec import evidence_map as evidence_map
 from fel_workers.extraction.workflow_context import CheckpointStore as CheckpointStore
 from fel_workers.extraction.workflow_context import EventStore as EventStore
@@ -256,7 +261,7 @@ def _commit_fence(ctx: _ExecCtx, step_name: str) -> None:
 
 def _run_stage(ctx: _ExecCtx, step_name: str) -> None:
     req = ctx.state.request
-    stage_payload = _stage_input_payload(ctx.state, step_name)
+    stage_payload = _stage_input_payload(ctx.state, step_name, ontology=ctx.ontology)
     input_hash = stage_input_hash(
         run_id=req.run_id,
         step_name=step_name,
@@ -272,7 +277,7 @@ def _run_stage(ctx: _ExecCtx, step_name: str) -> None:
     )
     if existing is not None and existing.status == "succeeded" and _is_recoverable(ctx, existing):
         ctx.state.stages[step_name] = existing
-        _restore_output(ctx.state, step_name, existing.output)
+        _restore_output(ctx.state, step_name, existing.output, ontology=ctx.ontology)
         emit(
             "stage_resumed",
             run_id=req.run_id,
@@ -343,7 +348,9 @@ def _run_stage(ctx: _ExecCtx, step_name: str) -> None:
         raise RuntimeError(f"injected crash after stage {step_name}")
 
 
-def _stage_input_payload(state: WorkflowState, step_name: str) -> Any:
+def _stage_input_payload(
+    state: WorkflowState, step_name: str, *, ontology: OntologyDocument | None = None
+) -> Any:
     req = state.request
     if step_name == "validate_request":
         return {
@@ -368,12 +375,21 @@ def _stage_input_payload(state: WorkflowState, step_name: str) -> Any:
             "range_policy_version": RANGE_POLICY_VERSION,
         }
     if step_name == "validate":
-        return {
+        payload = {
             "normalized": state.normalized,
             "validator_version": VALIDATOR_VERSION,
             "unit_policy_version": UNIT_POLICY_VERSION,
             "range_policy_version": RANGE_POLICY_VERSION,
         }
+        # Absent means historical unscored (keep its checkpoint key); null is malformed.
+        if "confidence_calibration" in req.input_manifest:
+            payload.update(
+                confidence_calibration=req.input_manifest["confidence_calibration"],
+                score_definition=SCORE_DEFINITION_VERSION,
+                ontology_hash=hash_json(asdict(ontology or load_saas_metrics())),
+                as_of=_utc_aware(req.as_of).astimezone(UTC).isoformat(),
+            )
+        return payload
     if step_name == "verify_citations":
         return {"validated_count": len(state.validated)}
     if step_name == "detect_conflicts":

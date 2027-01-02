@@ -1,0 +1,367 @@
+{
+  "as_of": "2026-07-01T00:00:00Z",
+  "budget": {
+    "max_calls": 10,
+    "max_cost_usd": "2.0",
+    "max_input_tokens": 100000,
+    "max_output_tokens": 20000,
+    "max_wall_seconds": 600
+  },
+  "calibration": {
+    "pinset": {
+      "artifacts": {
+        "guidance": {
+          "algorithm": "isotonic-v1",
+          "artifact_hash": "sha256:d97e157377b442de0593e08336081058a63efde6c1b5b1047dc1f3e8a2a7e584",
+          "breakpoints": {
+            "content_value": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "evidence_support": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "identity_scope": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "period": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            }
+          },
+          "dataset_hash": "sha256:514c68a3dff6f18e643205a721f6e7b0882405be11176ff83785ede12d334f2f",
+          "dataset_id": "00000000-0000-4000-8000-0000000000e2",
+          "metrics": {
+            "evaluation": {
+              "status": "offline-mock"
+            },
+            "score_definition": "validation-features-v2"
+          },
+          "output_family": "guidance",
+          "sample_count": 100,
+          "version": "mock-eval-v2"
+        },
+        "kpi": {
+          "algorithm": "isotonic-v1",
+          "artifact_hash": "sha256:edba650c0e97382bca7c0d43840aee7e180368c355c43e385715d2c50869250f",
+          "breakpoints": {
+            "content_value": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "evidence_support": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "identity_scope": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "period": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            }
+          },
+          "dataset_hash": "sha256:884f969e1b0e5024640762e108982dabd21cb3a0052c48a74719903df163e78c",
+          "dataset_id": "00000000-0000-4000-8000-0000000000e2",
+          "metrics": {
+            "evaluation": {
+              "status": "offline-mock"
+            },
+            "score_definition": "validation-features-v2"
+          },
+          "output_family": "kpi",
+          "sample_count": 100,
+          "version": "mock-eval-v2"
+        },
+        "revenue_driver": {
+          "algorithm": "isotonic-v1",
+          "artifact_hash": "sha256:078be81d2f9bc20c9c6b896318e823bae36462fb104e8719569b986a75333689",
+          "breakpoints": {
+            "content_value": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "evidence_support": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "identity_scope": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            },
+            "period": {
+              "blocks": [
+                {
+                  "count": 50,
+                  "lower_score": "0.25",
+                  "positive": 10,
+                  "upper_score": "0.25"
+                },
+                {
+                  "count": 50,
+                  "lower_score": "0.75",
+                  "positive": 40,
+                  "upper_score": "0.75"
+                }
+              ],
+              "n": 100,
+              "negative": 50,
+              "positive": 50,
+              "schema_version": "isotonic-v1",
+              "status": "fitted"
+            }
+          },
+          "dataset_hash": "sha256:d331728ef0d339caedee9ebd42be43b3067789fe88ab0ef6e60d3a5f76146fe4",
+          "dataset_id": "00000000-0000-4000-8000-0000000000e2",
+          "metrics": {
+            "evaluation": {
+              "status": "offline-mock"
+            },
+            "score_definition": "validation-features-v2"
+          },
+          "output_family": "revenue_driver",
+          "sample_count": 100,
+          "version": "mock-eval-v2"
+        }
+      },
+      "schema_version": "confidence-calibration-pinset/v1"
+    }
+  },
+  "case_id": "mock-arr-kpi-001",
+  "issuer": {
+    "issuer_id": "mock-issuer-001",
+    "issuer_label": "Example SaaS"
+  },
+  "model": {
+    "cached_input_price_per_million": "0",
+    "input_price_per_million": "0",
+    "model": "mock-structured-v1",
+    "model_hash": "sha256:434f193553015ce5e328bb6e21a3a46b678c575e97143e75011c001f13d34856",
+    "output_price_per_million": "0",
+    "provider": "mock"
+  },
+  "modes": [
+    "kpi"
+  ],
+  "ontology": {
+    "ontology_hash": "sha256:d487ccac155df547868ac9612dd023b94e4249efbce699a536ff2ad96c828b05",
+    "version": "saas-metrics/v1"
+  },
+  "prompt": {
+    "template_hash": "sha256:9747168dd52bd34b5ca9bc85a938ec370c8815e9a3d95bd363c2031bc92928ae"
+  },
+  "schema_version": "extraction-confidence-eval-case/v1",
+  "score_definition": {
+    "score_definition_hash": "sha256:4437d8ec28d7ae0c71bc4e43cae10ed57fe4a77d893ebe25b0527aab4a7cf816",
+    "version": "validation-features-v2"
+  },
+  "source": {
+    "form": "10-Q",
+    "published_at": "2026-07-01T00:00:00Z",
+    "source_hash": "sha256:12ea7713db2a7f2a07c6f86ded5e79dd24fad425ba6aff408bca87e1463550e4",
+    "text": "ARR was $100 million as of June 30, 2026."
+  },
+  "split": {
+    "calibration_end_date": "2026-06-30",
+    "calibration_start_date": "2026-04-01",
+    "evaluation_start_date": "2026-07-01",
+    "issuer_disjoint": true,
+    "name": "evaluation",
+    "time_disjoint": true,
+    "train_end_date": "2026-03-31"
+  },
+  "workflow": {
+    "version": "extraction-workflow/v3",
+    "workflow_hash": "sha256:3de50dbf5d129292140b783ed4ec8222bef15d84210c8e557ac26bf037bb2bad"
+  }
+}
