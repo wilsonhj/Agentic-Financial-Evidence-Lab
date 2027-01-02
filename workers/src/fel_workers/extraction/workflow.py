@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import UTC
 from typing import Any
 
 from fel_ontology import load_saas_metrics
@@ -61,6 +62,7 @@ from fel_workers.extraction.workflow_checkpoint import (
 from fel_workers.extraction.workflow_checkpoint import _record_usage as _record_usage
 from fel_workers.extraction.workflow_checkpoint import _reject_checkpoint as _reject_checkpoint
 from fel_workers.extraction.workflow_codec import _restore_output as _restore_output
+from fel_workers.extraction.workflow_codec import _utc_aware
 from fel_workers.extraction.workflow_codec import evidence_map as evidence_map
 from fel_workers.extraction.workflow_context import CheckpointStore as CheckpointStore
 from fel_workers.extraction.workflow_context import EventStore as EventStore
@@ -385,7 +387,7 @@ def _stage_input_payload(
                 confidence_calibration=req.input_manifest["confidence_calibration"],
                 score_definition=SCORE_DEFINITION_VERSION,
                 ontology_hash=hash_json(asdict(ontology or load_saas_metrics())),
-                as_of=req.as_of.isoformat(),
+                as_of=_utc_aware(req.as_of).astimezone(UTC).isoformat(),
             )
         return payload
     if step_name == "verify_citations":

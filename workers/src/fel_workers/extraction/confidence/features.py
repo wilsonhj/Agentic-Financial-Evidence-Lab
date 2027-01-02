@@ -621,7 +621,7 @@ def _period_not_after_cutoff(period: Any, as_of: datetime | None) -> bool:
     end = _period_end(period)
     if end is None:
         return False
-    cutoff = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=UTC)
+    cutoff = as_of.astimezone(UTC) if as_of.tzinfo is not None else as_of.replace(tzinfo=UTC)
     return end <= cutoff.date()
 
 

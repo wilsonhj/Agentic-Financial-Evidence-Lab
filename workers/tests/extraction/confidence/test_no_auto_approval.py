@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,6 +130,29 @@ def test_validate_checkpoint_distinguishes_absent_and_explicit_null_calibration(
     assert unscored.validated[0].record_confidence is None
     assert invalid.validated[0].record_confidence == Decimal("0.000")
     assert unscored.stages["validate"].input_hash != invalid.stages["validate"].input_hash
+
+
+def test_validate_checkpoint_binds_utc_instant_not_session_timezone() -> None:
+    from fel_workers.extraction import workflow
+    from fel_workers.extraction.hashing import stage_input_hash
+
+    payload = sample_payload(modes=["kpi"])
+    payload["input_manifest"]["confidence_calibration"] = pinset("kpi")
+    request = request_from_payload(payload)
+
+    def key(cutoff: str) -> str:
+        state = WorkflowState(request=replace(request, as_of=datetime.fromisoformat(cutoff)))
+        return stage_input_hash(
+            run_id=request.run_id,
+            workflow_version=request.workflow_version,
+            step_name="validate",
+            payload=workflow._stage_input_payload(state, "validate"),
+        )
+
+    utc = key("2026-07-01T00:00:00Z")
+    assert key("2026-06-30T20:00:00-04:00") == utc
+    assert key("2026-07-01T00:00:00") == utc
+    assert key("2026-07-01T00:00:01Z") != utc
 
 
 def test_validate_checkpoint_binds_effective_ontology_not_only_its_declared_version() -> None:

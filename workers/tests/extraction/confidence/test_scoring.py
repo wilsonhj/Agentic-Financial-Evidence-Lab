@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 from decimal import ROUND_UP, Decimal, Inexact, localcontext
 from typing import Any
 
@@ -51,6 +52,28 @@ def test_valid_pinset_calibrates_each_logical_field_and_record_minimum() -> None
     assert confidence["fields"]["period"]["raw_score"] == "0.833333333333"
     assert len(confidence["fields"]["identity_scope"]["checks"]) == 8
     assert draft.state == "needs_review"
+
+
+@pytest.mark.parametrize(
+    ("as_of", "expected"),
+    [
+        ("2026-06-30T23:30:00Z", False),
+        ("2026-07-01T00:30:00+01:00", False),
+        ("2026-06-30T23:30:00-01:00", True),
+        ("2026-07-01T00:30:00", True),
+    ],
+)
+def test_period_cutoff_uses_the_utc_date(as_of: str, expected: bool) -> None:
+    result = validate_proposals(
+        run_id=_RUN_ID,
+        payloads=[_kpi(period={"type": "instant", "instant": "2026-07-01"})],
+        evidence_by_span=_PINNED,
+        confidence_pinset=pinset("kpi"),
+        as_of=datetime.fromisoformat(as_of),
+    )
+    period = result.proposals[0].validation_summary["confidence"]["fields"]["period"]
+    cutoff = next(c for c in period["checks"] if c["id"] == "period.cutoff_consistent")
+    assert cutoff["applicable"] and cutoff["passed"] is expected
 
 
 @pytest.mark.parametrize("producer", [None, "validation-features-v1"])
@@ -280,9 +303,10 @@ def test_non_json_pinset_content_is_malformed_fail_closed_not_a_crash() -> None:
 def test_artifact_parser_reuses_merged_isotonic_validation() -> None:
     artifact = family_artifact("kpi")
     artifact["breakpoints"]["identity_scope"] = {"schema_version": "isotonic-v1"}
+    artifact["artifact_hash"] = artifact_content_hash(artifact)
     pin = {
         "schema_version": "confidence-calibration-pinset/v1",
         "artifacts": {"kpi": artifact},
     }
-    with pytest.raises(ConfidenceArtifactError):
+    with pytest.raises(ConfidenceArtifactError, match="isotonic_invalid_artifact"):
         parse_confidence_pinset(pin)
