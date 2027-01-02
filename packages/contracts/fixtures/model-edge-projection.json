@@ -1,0 +1,7 @@
+{
+  "edge_order": 0,
+  "source_node_id": "reported_revenue",
+  "target_node_id": "adjusted_revenue",
+  "role": "operand[0]",
+  "operand_order": 0
+}
