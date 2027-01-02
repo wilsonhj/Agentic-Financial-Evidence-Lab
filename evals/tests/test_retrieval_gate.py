@@ -267,6 +267,9 @@ def test_conflicting_stored_publication_instant_is_refused() -> None:
         moved = {**doc, "_public_at": doc["_public_at"] + timedelta(days=30)}
         with pytest.raises(retrieval_gate.GateBuildError, match="already stored"):
             retrieval_gate._insert_document(conn, accession, moved)
+        changed = {**doc, "canonical_text": doc["canonical_text"] + " changed quote"}
+        with pytest.raises(retrieval_gate.GateBuildError, match="content"):
+            retrieval_gate._insert_document(conn, accession, changed)
 
 
 @pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")

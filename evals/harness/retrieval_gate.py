@@ -345,6 +345,7 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
     another instant raises: grading against it would silently give wrong recall.
     """
     public_at = doc["_public_at"]
+    expected_hash = content_sha256(doc["canonical_text"])
     conn.execute(
         "INSERT INTO documents (id, entity_id, accession, source_url, content_hash, "
         "storage_key, published_at, accepted_at, public_at, public_at_basis, "
@@ -354,20 +355,29 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
         "accepted_at = EXCLUDED.accepted_at, public_at = EXCLUDED.public_at, "
         "public_at_basis = EXCLUDED.public_at_basis, "
         "timestamp_precision = EXCLUDED.timestamp_precision "
-        "WHERE documents.public_at IS NULL AND documents.published_at = EXCLUDED.public_at",
+        "WHERE documents.public_at IS NULL AND documents.published_at = EXCLUDED.public_at "
+        "AND documents.content_hash = EXCLUDED.content_hash",
         (
             doc["document_id"],
             doc["entity_id"],
             accession,
             f"https://synthetic.invalid/retrieval-gate/{accession}",
-            content_sha256(doc["canonical_text"]),
+            expected_hash,
             f"retrieval-gate/{doc['document_id']}",
             public_at.replace(hour=0, minute=0, second=0, microsecond=0),
             public_at,
             public_at,
         ),
     )
-    stored = _publication_instants(conn, {doc["document_id"]})[doc["document_id"]]
+    stored, stored_hash = conn.execute(
+        "SELECT GREATEST(COALESCE(public_at, published_at), published_at), content_hash "
+        "FROM documents WHERE id = %s",
+        (doc["document_id"],),
+    ).fetchone()
+    if stored_hash != expected_hash:
+        raise GateBuildError(
+            f"filing {accession} is already stored with different content. Use a fresh database."
+        )
     if stored != public_at:
         raise GateBuildError(
             f"filing {accession} is already stored with publication instant "
