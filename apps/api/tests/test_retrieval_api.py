@@ -507,13 +507,21 @@ def test_question_containing_refuse_still_answers(
     assert trace["events"][-1]["type"] == "run_completed"
 
 
-@pytest.mark.parametrize("invalid_kind", ["schema", "unknown_citation"])
+@pytest.mark.parametrize(
+    ("invalid_kind", "expected_code"),
+    [
+        ("schema", "CLAIMS_OUTPUT_SCHEMA_INVALID"),
+        ("unknown_citation", "UNKNOWN_CONTEXT_ITEM"),
+        ("scale_12", "CLAIM_NUMERIC_SCALE_UNSUPPORTED"),
+    ],
+)
 def test_invalid_generation_abstains_with_usage_and_retrieval_trace(
     client: TestClient,
     org: tuple[str, str],
     seeded: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     invalid_kind: str,
+    expected_code: str,
 ) -> None:
     from dataclasses import replace
 
@@ -536,6 +544,13 @@ def test_invalid_generation_abstains_with_usage_and_retrieval_trace(
                     ],
                     "abstain": None,
                 }
+            elif invalid_kind == "scale_12":
+                assert result.parsed is not None
+                parsed = result.parsed
+                numeric = next(
+                    claim["numeric"] for claim in parsed["claims"] if claim["numeric"] is not None
+                )
+                numeric["scale"] = 12
             return replace(result, parsed=parsed, input_tokens=17, output_tokens=9)
 
     monkeypatch.setattr(retrieval, "MockStructuredLLMProvider", InvalidProvider)
@@ -551,9 +566,7 @@ def test_invalid_generation_abstains_with_usage_and_retrieval_trace(
     assert event["type"] == "run_abstained"
     assert {key: event["payload"][key] for key in ("reason", "code")} == {
         "reason": "generation_contract_invalid",
-        "code": (
-            "CLAIMS_OUTPUT_SCHEMA_INVALID" if invalid_kind == "schema" else "UNKNOWN_CONTEXT_ITEM"
-        ),
+        "code": expected_code,
     }
     generation = event["payload"]["generation"]
     assert {key: generation[key] for key in ("provider", "model", "estimated_cost_usd")} == {

@@ -414,11 +414,17 @@ def _numeric_from(raw: Mapping[str, Any], *, path: str) -> NumericTuple:
         ) from exc
     unit = raw.get("unit")
     period = raw.get("period")
+    scale = int(raw["scale"])
+    if scale not in NUMERIC_SCALE_EXPONENTS:
+        raise GenerationContractError(
+            "CLAIM_NUMERIC_SCALE_UNSUPPORTED",
+            f"{path}.numeric.scale: unsupported scale exponent",
+        )
     return NumericTuple(
         value=value,
         unit=unit if isinstance(unit, str) else "",
         period=period if isinstance(period, str) else "",
-        scale=int(raw["scale"]),
+        scale=scale,
     )
 
 
