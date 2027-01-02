@@ -10,6 +10,12 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, Any
 
+from fel_providers._openai_http import (
+    classify_openai_http_error,
+    parse_retry_after,
+    read_error_body,
+)
+
 if TYPE_CHECKING:
     import httpx
 
@@ -32,16 +38,33 @@ class EmbeddingUsage:
 class OpenAIEmbeddingError(RuntimeError):
     """Static diagnostics only; known billable usage survives invalid results."""
 
-    def __init__(self, code: str, usage: EmbeddingUsage | None = None) -> None:
-        super().__init__(f"OpenAI embedding request failed: {code}")
+    def __init__(
+        self,
+        code: str,
+        usage: EmbeddingUsage | None = None,
+        *,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        # Retrieval callers historically match the broad static HTTP class in
+        # exception text. Keep that compatibility category while `code` carries
+        # the exact machine-readable cause.
+        http_codes = {"authentication_failed", "quota_exceeded", "rate_limited", "server_error"}
+        shown = f"{code} (http_error)" if code in http_codes else code
+        super().__init__(f"OpenAI embedding request failed: {shown}")
         self.code = code
         self.usage = usage
+        self.retry_after_seconds = retry_after_seconds
 
     @property
     def is_transient(self) -> bool:
         """Allow an explicit resume after reconciliation, never an automatic retry."""
         status = self.usage.status_code if self.usage else None
-        return self.code in {"transport_error", "deadline_exceeded"} or (
+        return self.code in {
+            "transport_error",
+            "deadline_exceeded",
+            "rate_limited",
+            "server_error",
+        } or (
             self.code == "http_error"
             and status is not None
             and (status in (408, 429) or 500 <= status < 600)
@@ -148,6 +171,7 @@ class OpenAIEmbeddingProvider:
 
         code: str | None = None
         status: int | None = None
+        retry_after: float | None = None
         body = bytearray()
         try:
             started = time.monotonic()
@@ -168,8 +192,17 @@ class OpenAIEmbeddingProvider:
                     },
                 ) as response:
                     status = response.status_code
+                    retry_after = parse_retry_after(response.headers.get("retry-after"))
                     if status != 200:
-                        code = "http_error"
+                        code = classify_openai_http_error(
+                            status,
+                            read_error_body(
+                                response,
+                                elapsed_seconds=lambda: time.monotonic() - started,
+                                deadline_seconds=60.0,
+                            ),
+                            fallback="http_error",
+                        )
                     elif response.headers.get("content-encoding", "identity") != "identity":
                         code = "invalid_encoding"
                     else:
@@ -218,7 +251,7 @@ class OpenAIEmbeddingProvider:
         if sink_failed:
             raise OpenAIEmbeddingError("usage_sink_failed", usage)
         if code is not None:
-            raise OpenAIEmbeddingError(code, usage)
+            raise OpenAIEmbeddingError(code, usage, retry_after_seconds=retry_after)
         vectors: list[list[float]] = []
         invalid = False
         try:
