@@ -365,11 +365,13 @@ def test_repair_keeps_legacy_signed_zero_unlinked(corpus_conn: psycopg.Connectio
     first = _ingest(corpus_conn, storage, raw=raw, publication=_public(PUBLISHED))
     assert first.status == "succeeded"
     # Simulate the representation persisted by the previous normalizer.
-    changed = corpus_conn.execute(
-        "UPDATE financial_facts SET value = '-0' WHERE document_version_id = %s AND value = '0'",
-        (first.document_version_id,),
-    )
-    assert changed.rowcount >= 2
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as owner:
+        changed = owner.execute(
+            "UPDATE financial_facts SET value = '-0' "
+            "WHERE document_version_id = %s AND value = '0'",
+            (first.document_version_id,),
+        )
+        assert changed.rowcount >= 2
     later_at = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
     later = _ingest(
         corpus_conn,
