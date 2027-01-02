@@ -666,16 +666,37 @@ def _hosted_acceptance_environment() -> tuple[str, str, str, str]:
 
 
 def _hosted_claims_without_signature_verification(token_value: str) -> dict:
+    # Pytest's default traceback includes this helper's bearer-token argument.
     try:
         header = jwt.get_unverified_header(token_value)
         claims = jwt.decode(token_value, options={"verify_signature": False})
     except jwt.PyJWTError:
-        pytest.fail("FEL_API_BEARER_TOKEN is not a decodable JWT")
-    if header.get("alg") not in {"ES256", "RS256"} or not isinstance(header.get("kid"), str):
-        pytest.fail("hosted token must use ES256 or RS256 with a key ID")
+        pytest.fail("FEL_API_BEARER_TOKEN is not a decodable JWT", pytrace=False)
+    kid = header.get("kid")
+    if header.get("alg") not in ("ES256", "RS256") or not isinstance(kid, str) or not kid.strip():
+        pytest.fail("hosted token must use ES256 or RS256 with a key ID", pytrace=False)
     if len(token_value.split(".")) != 3 or not token_value.split(".")[2]:
-        pytest.fail("hosted token must carry a nonempty signature")
+        pytest.fail("hosted token must carry a nonempty signature", pytrace=False)
     return claims
+
+
+@pytest.mark.parametrize(
+    ("header", "signature"),
+    [
+        ("invalid JSON", "FAKE"),
+        ('{"alg":"HS256","kid":"test"}', "FAKE"),
+        ('{"alg":"ES256"}', "FAKE"),
+        ('{"alg":"ES256","kid":""}', "FAKE"),
+        ('{"alg":"RS256","kid":"test"}', ""),
+    ],
+)
+def test_hosted_preflight_failure_hides_token_argument(header, signature):
+    encoded = base64.urlsafe_b64encode(header.encode()).decode().rstrip("=")
+    raw = f"{encoded}.e30.{signature}"
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _hosted_claims_without_signature_verification(raw)
+    assert raw not in str(failure.value)
+    assert not failure.value.pytrace
 
 
 def test_hosted_supabase_acceptance_when_explicitly_enabled():
