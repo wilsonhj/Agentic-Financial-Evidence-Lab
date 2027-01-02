@@ -130,7 +130,7 @@ function FactCard({ record, ctx }: { record: FinancialFactRecord; ctx: FactPanel
 
   return (
     <li className={`fact-card${selected ? " selected" : ""}`}>
-      <h3>{fact.label ?? fact.concept}</h3>
+      <h3>{fact.label ?? breakableConcept(fact.concept)}</h3>
       {integrityFailure ? (
         <p className="citation-error" role="alert">
           <span aria-hidden="true">&#9888;</span> <strong>Citation integrity error:</strong>{" "}
