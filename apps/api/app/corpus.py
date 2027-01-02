@@ -35,6 +35,7 @@ from pydantic import AwareDatetime
 from app.auth import TenantContext
 from app.db import tenant_connection
 from app.dependencies import get_tenant_context
+from app.document_periods import fill_missing_document_periods
 from app.errors import api_error
 from app.pagination import Order, page_headers, read_page, scope, utc_cutoff
 from app.serializers import document_body
@@ -106,6 +107,7 @@ def list_entity_documents(
             token=cursor,
             order=order,
         )
+        fill_missing_document_periods(conn, rows, corpus_version_id=corpus_version_id)
     page_headers(response, page)
     return [document_body(row) for row in rows]
 
@@ -146,6 +148,8 @@ def get_document(
     """Fetch immutable document metadata (contract DocumentMeta)."""
     with tenant_connection(ctx) as conn:
         row = conn.execute(_GET_DOCUMENT_SQL, (document_id,)).fetchone()
+        if row is not None:
+            fill_missing_document_periods(conn, [row])
     if row is None:
         raise api_error(404, "NOT_FOUND", "Document not found.")
     return document_body(row)

@@ -81,6 +81,104 @@ def _seed_corpus(db_url: str) -> dict[str, str]:
     return ids
 
 
+def _seed_legacy_period_corpus(db_url: str, parser_version: str) -> dict[str, str]:
+    """A pre-#492 document: NULL document periods, but parsed duration facts."""
+    ids = {
+        "entity_id": str(uuid.uuid4()),
+        "document_id": str(uuid.uuid4()),
+        "version_id": str(uuid.uuid4()),
+        "section_id": str(uuid.uuid4()),
+        "span_id": str(uuid.uuid4()),
+    }
+    with psycopg.connect(db_url) as conn:
+        conn.execute(
+            """
+            INSERT INTO documents (id, entity_id, accession, form, source_url,
+                content_hash, storage_key, published_at, filed_at)
+            VALUES (%s, %s, %s, '10-Q', 'https://example.invalid/legacy.htm',
+                    %s, 'raw/sha256/legacy', '2026-11-15T16:30:00Z',
+                    '2026-11-15T16:00:00Z')
+            """,
+            (ids["document_id"], ids["entity_id"], f"legacy-{uuid.uuid4().hex}", TEXT_HASH),
+        )
+        conn.execute(
+            "INSERT INTO document_versions (id, document_id, parser_version,"
+            " normalizer_version, canonical_text_key)"
+            " VALUES (%s, %s, %s, 'n1', 'text/sha256/legacy')",
+            (ids["version_id"], ids["document_id"], parser_version),
+        )
+        conn.execute(
+            "INSERT INTO sections (id, document_version_id, heading, heading_path,"
+            " ord, start_char, end_char) VALUES (%s, %s, 'Item 1', %s, 0, 0, 100)",
+            (ids["section_id"], ids["version_id"], ["Item 1"]),
+        )
+        conn.execute(
+            "INSERT INTO source_spans (id, document_version_id, section_id, page,"
+            " start_char, end_char, text_hash) VALUES (%s, %s, %s, 1, 0, 50, %s)",
+            (ids["span_id"], ids["version_id"], ids["section_id"], TEXT_HASH),
+        )
+        for concept, start in (
+            ("us-gaap:RevenueYearToDate", "2026-02-01"),
+            ("us-gaap:RevenueQuarter", "2026-08-01"),
+        ):
+            conn.execute(
+                """
+                INSERT INTO financial_facts
+                    (id, entity_id, document_version_id, concept, value, unit,
+                     period_type, period_start, period_end, dimensions,
+                     source_span_id, reported_or_derived, confidence, fact_key)
+                VALUES (%s, %s, %s, %s, '100', 'USD', 'duration', %s,
+                        '2026-10-31', '{}'::jsonb, %s, 'reported', 1, %s)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    ids["entity_id"],
+                    ids["version_id"],
+                    concept,
+                    start,
+                    ids["span_id"],
+                    f"{concept}|{uuid.uuid4().hex}",
+                ),
+            )
+    return ids
+
+
+def test_legacy_document_period_is_derived_read_only(
+    client: TestClient, org_fixture: tuple[str, str], db_url: str
+) -> None:
+    ids = _seed_legacy_period_corpus(db_url, "fel-parser/1.0.0")
+    headers = _headers(org_fixture)
+
+    listing = client.get(f"/v1/entities/{ids['entity_id']}/documents", headers=headers)
+    assert listing.status_code == 200, listing.text
+    assert listing.json()[0]["period_start"] == "2026-08-01"
+    assert listing.json()[0]["period_end"] == "2026-10-31"
+
+    detail = client.get(f"/v1/documents/{ids['document_id']}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["period_start"] == "2026-08-01"
+    assert detail.json()["period_end"] == "2026-10-31"
+
+    with psycopg.connect(db_url) as conn:
+        stored = conn.execute(
+            "SELECT period_start, period_end FROM documents WHERE id = %s",
+            (ids["document_id"],),
+        ).fetchone()
+    assert stored == (None, None)
+
+
+def test_current_parser_null_period_remains_absent(
+    client: TestClient, org_fixture: tuple[str, str], db_url: str
+) -> None:
+    ids = _seed_legacy_period_corpus(db_url, "fel-parser/1.2.0")
+    headers = _headers(org_fixture)
+    listing = client.get(f"/v1/entities/{ids['entity_id']}/documents", headers=headers)
+    detail = client.get(f"/v1/documents/{ids['document_id']}", headers=headers)
+    assert listing.status_code == detail.status_code == 200
+    for document in (listing.json()[0], detail.json()):
+        assert "period_start" not in document and "period_end" not in document
+
+
 def test_point_in_time_document_listing(
     client: TestClient, org_fixture: tuple[str, str], db_url: str
 ) -> None:
