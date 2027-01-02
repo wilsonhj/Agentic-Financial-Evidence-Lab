@@ -1,9 +1,10 @@
-"""validation-features-v1 deterministic raw-score producer.
+"""validation-features-v2 deterministic raw-score producer.
 
 The score is an ordinal calibration input, never a probability and never an
 approval decision. Every check is deterministic, individually inspectable, and
 computed only from the normalized payload, validation findings, ontology, pinned
-evidence text, and the run cutoff.
+evidence text, and the run cutoff. The v2 unit and identity predicates require
+new calibration under ADR-0038; only synthetic offline pins are provided.
 """
 
 from __future__ import annotations
@@ -11,13 +12,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from typing import Any, Literal, cast
 from uuid import UUID
 
 from fel_ontology.models import MetricDef, OntologyDocument
+from fel_ontology.units import canonical_unit
+from fel_workers.extraction.isotonic import _ratio12
 
-SCORE_DEFINITION_VERSION = "validation-features-v1"
+SCORE_DEFINITION_VERSION = "validation-features-v2"
 LogicalField = Literal["identity_scope", "content_value", "period", "evidence_support"]
 LOGICAL_FIELDS: tuple[LogicalField, ...] = (
     "identity_scope",
@@ -106,13 +109,6 @@ _RAW_OVERLAP_STOPWORDS = frozenset(
         "would",
     }
 )
-_ACCOUNTING_BLOCKER_PREFIXES = (
-    "billings_identity",
-    "crpo_",
-    "rpo_",
-    "deferred_revenue_",
-    "margin_identity",
-)
 _PERIOD_BLOCKER_PARTS = (
     "period",
     "instant date",
@@ -159,7 +155,7 @@ def evaluate_validation_features(
     catalog = {(field, check_id) for field, check_id in CHECK_CATALOG}
     produced = {(check.field, check.check_id) for check in checks}
     if produced != catalog:
-        raise RuntimeError("validation-features-v1 check catalog mismatch")
+        raise RuntimeError(f"{SCORE_DEFINITION_VERSION} check catalog mismatch")
     return tuple(_score_field(field, checks) for field in LOGICAL_FIELDS)
 
 
@@ -168,13 +164,7 @@ def _score_field(field: LogicalField, checks: tuple[FeatureCheck, ...]) -> Logic
     applicable = [check for check in own if check.applicable]
     passed = sum(1 for check in applicable if check.passed)
     count = len(applicable)
-    if count == 0:
-        raw = Decimal("0")
-    else:
-        with localcontext() as ctx:
-            ctx.prec = 50
-            raw = ctx.divide(Decimal(passed), Decimal(count))
-            raw = ctx.quantize(raw, Decimal("0.000000000001"))
+    raw = _ratio12(passed, count) if count else Decimal("0")
     return LogicalFieldScore(
         field=field,
         applicable_count=count,
@@ -276,6 +266,9 @@ def _identity_checks(
 def _content_checks(
     payload: dict[str, Any], metric: MetricDef | None, blockers: list[str]
 ) -> tuple[FeatureCheck, ...]:
+    # validate.__init__ imports the scoring pipeline, so defer this import.
+    from fel_workers.extraction.validate.accounting import IDENTITY_PREFIX
+
     numeric_keys = _numeric_keys(payload)
     numeric = bool(numeric_keys)
     decimals_ok = numeric and all(_decimal_ok(payload.get(key)) for key in numeric_keys)
@@ -285,9 +278,7 @@ def _content_checks(
     currency_correct = metric is not None and _currency_correct(payload, metric)
     sign_ok = numeric and _sign_matches(payload, numeric_keys)
     normalizer_free = not any(_is_content_normalizer_blocker(blocker) for blocker in blockers)
-    accounting_free = not any(
-        blocker.startswith(_ACCOUNTING_BLOCKER_PREFIXES) for blocker in blockers
-    )
+    accounting_free = not any(blocker.startswith(IDENTITY_PREFIX) for blocker in blockers)
     kind = payload.get("kind")
     driver_valid = (
         kind == "revenue_driver"
@@ -522,11 +513,13 @@ def _shape_value_present(payload: dict[str, Any], numeric_keys: tuple[str, ...])
 
 
 def _unit_compatible(payload: dict[str, Any], metric: MetricDef) -> bool:
-    unit = str(payload.get("unit") or "").strip().lower()
+    unit = canonical_unit(payload.get("unit"))
+    if not isinstance(unit, str) or not unit:
+        return False
     if metric.value_type in _CURRENCY_VALUE_TYPES:
-        return unit not in {"percent", "%", "count"}
+        return unit not in {"percent", "count"}
     expected = "percent" if metric.value_type == "ratio_pct" else "count"
-    return unit in {expected, "%" if expected == "percent" else expected}
+    return unit == expected
 
 
 def _currency_correct(payload: dict[str, Any], metric: MetricDef) -> bool:

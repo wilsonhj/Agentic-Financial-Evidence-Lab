@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal, Inexact, localcontext
 from typing import Any
 
 import pytest
@@ -41,7 +41,7 @@ def test_valid_pinset_calibrates_each_logical_field_and_record_minimum() -> None
     assert draft.field_confidences == {field: "0.800" for field in LOGICAL_FIELDS}
     assert draft.review_priority == "high"
     confidence = draft.validation_summary["confidence"]
-    assert confidence["score_definition"] == "validation-features-v1"
+    assert confidence["score_definition"] == "validation-features-v2"
     assert confidence["status"] == "scored"
     assert confidence["artifact"]["output_family"] == "kpi"
     assert (
@@ -51,6 +51,65 @@ def test_valid_pinset_calibrates_each_logical_field_and_record_minimum() -> None
     assert confidence["fields"]["period"]["raw_score"] == "0.833333333333"
     assert len(confidence["fields"]["identity_scope"]["checks"]) == 8
     assert draft.state == "needs_review"
+
+
+@pytest.mark.parametrize("producer", [None, "validation-features-v1"])
+def test_incompatible_calibration_cannot_score_with_new_predicates(producer: str | None) -> None:
+    pins = pinset("kpi")
+    family = pins["artifacts"]["kpi"]
+    if producer is None:
+        family["metrics"].pop("score_definition", None)
+    else:
+        family["metrics"]["score_definition"] = producer
+    family["artifact_hash"] = artifact_content_hash(family)
+    draft = _validate([_kpi()], pins).proposals[0]
+    assert draft.record_confidence == Decimal("0.000")
+    assert draft.review_priority == "high"
+    assert draft.validation_summary["confidence"]["reason"] == "score_definition_mismatch"
+
+
+@pytest.mark.parametrize("trap", [False, True])
+def test_scores_do_not_inherit_rounding_or_traps(trap: bool) -> None:
+    pins = pinset("kpi", isotonic=_constant_isotonic(1699, 301))
+    with localcontext() as context:
+        context.rounding = ROUND_UP
+        context.traps[Inexact] = trap
+        draft = _validate([_kpi()], pins).proposals[0]
+    assert (
+        draft.validation_summary["confidence"]["fields"]["period"]["raw_score"] == "0.833333333333"
+    )
+    assert draft.record_confidence == Decimal("0.850")
+    assert draft.review_priority == "normal"
+
+
+@pytest.mark.parametrize("unit", ["percent", "%", "pct", "percentage"])
+@pytest.mark.parametrize(("metric", "compatible"), [("nrr", True), ("arr", False)])
+def test_confidence_compares_percent_aliases_without_rewriting_units(
+    unit: str, metric: str, compatible: bool
+) -> None:
+    payload = _kpi(metric_id=metric, value="75", unit=unit, currency=None if compatible else "USD")
+    draft = _validate([payload], pinset("kpi")).proposals[0]
+    checks = draft.validation_summary["confidence"]["fields"]["content_value"]["checks"]
+    check = next(c for c in checks if c["id"] == "content.unit_compatible")
+    assert check["applicable"] and check["passed"] is compatible
+    assert draft.payload["unit"] == unit
+
+
+@pytest.mark.parametrize(("crpo", "balanced"), [("900", False), ("300", True)])
+def test_confidence_tracks_identity_violations_on_both_members(crpo: str, balanced: bool) -> None:
+    period = {"type": "instant", "instant": "2026-06-30"}
+    pair = [
+        _kpi(metric_id="rpo", value="500", period=period),
+        _kpi(metric_id="crpo", value=crpo, period=period),
+    ]
+    drafts = _validate(pair, pinset("kpi")).proposals
+    assert len(drafts) == 2
+    for draft in drafts:
+        blockers = draft.validation_summary["blockers"]
+        assert ("accounting_identity_violation:crpo_exceeds_rpo" in blockers) is not balanced
+        checks = draft.validation_summary["confidence"]["fields"]["content_value"]["checks"]
+        check = next(c for c in checks if c["id"] == "content.no_accounting_identity_blocker")
+        assert check["applicable"] and check["passed"] is balanced
 
 
 def test_no_pinset_preserves_null_never_scored_state() -> None:

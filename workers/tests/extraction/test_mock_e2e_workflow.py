@@ -27,6 +27,26 @@ def test_mock_e2e_workflow_waiting_review(
         assert draft.kind == "kpi"
 
 
+def test_output_limit_is_shared_across_calls(
+    sample_run_payload: dict[str, Any], structured_llm: MockStructuredLLMProvider
+) -> None:
+    sample_run_payload["max_output_tokens"] = 1024
+    state = handle_extraction_run(None, structured_llm, sample_run_payload, use_memory_stores=True)
+    assert state.status == "waiting_review", state.error
+    assert state.usage.calls_used == 3
+    assert state.usage.output_tokens_used == 384
+
+
+def test_exhausted_output_limit_stops_before_next_call(
+    sample_run_payload: dict[str, Any], structured_llm: MockStructuredLLMProvider
+) -> None:
+    sample_run_payload["max_output_tokens"] = 128
+    state = handle_extraction_run(None, structured_llm, sample_run_payload, use_memory_stores=True)
+    assert state.status == "failed"
+    assert state.error and state.error["code"] == "budget_exceeded"
+    assert state.usage.calls_used == 1
+
+
 def test_mock_e2e_via_consumer_queue(
     sample_run_payload: dict[str, Any],
     structured_llm: MockStructuredLLMProvider,

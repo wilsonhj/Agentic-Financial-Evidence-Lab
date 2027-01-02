@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fel_workers.extraction.confidence.artifacts import artifact_content_hash
-from fel_workers.extraction.confidence.features import LOGICAL_FIELDS
+from fel_workers.extraction.confidence.features import LOGICAL_FIELDS, SCORE_DEFINITION_VERSION
 from fel_workers.extraction.hashing import sha256_hex
 from fel_workers.extraction.isotonic import fit
 
@@ -21,7 +21,7 @@ def fitted_isotonic() -> dict[str, object]:
 def family_artifact(
     family: str,
     *,
-    version: str = "test-v1",
+    version: str = "test-v2",
     isotonic: dict[str, object] | None = None,
 ) -> dict[str, Any]:
     fitted = isotonic if isotonic is not None else fitted_isotonic()
@@ -29,11 +29,14 @@ def family_artifact(
         "output_family": family,
         "version": version,
         "dataset_id": "00000000-0000-4000-8000-000000000099",
-        "dataset_hash": sha256_hex(f"dataset-{family}"),
+        "dataset_hash": sha256_hex(f"dataset-{family}|{SCORE_DEFINITION_VERSION}"),
         "algorithm": "isotonic-v1",
         "breakpoints": {field: fitted for field in LOGICAL_FIELDS},
         "sample_count": fitted["n"],
-        "metrics": {"evaluation": {"status": "synthetic-fixture"}},
+        "metrics": {
+            "evaluation": {"status": "synthetic-fixture"},
+            "score_definition": SCORE_DEFINITION_VERSION,
+        },
     }
     artifact["artifact_hash"] = artifact_content_hash(artifact)
     return artifact

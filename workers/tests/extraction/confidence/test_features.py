@@ -1,4 +1,4 @@
-"""validation-features-v1 raw-score producer proofs."""
+"""Validation feature raw-score producer proofs."""
 
 from __future__ import annotations
 

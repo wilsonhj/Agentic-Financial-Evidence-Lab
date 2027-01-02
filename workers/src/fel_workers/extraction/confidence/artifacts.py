@@ -17,7 +17,7 @@ from typing import Any
 from fel_workers.extraction.hashing import hash_json
 from fel_workers.extraction.isotonic import CalibrationError, predict
 
-from .features import LOGICAL_FIELDS, LogicalField
+from .features import LOGICAL_FIELDS, SCORE_DEFINITION_VERSION, LogicalField
 
 _ARTIFACT_KEYS = frozenset(
     {
@@ -120,6 +120,8 @@ def _parse_family_artifact(family: str, value: Any) -> FamilyCalibratorArtifact:
         raise ConfidenceArtifactError("malformed_artifact")
     if artifact_content_hash(value) != artifact_hash:
         raise ConfidenceArtifactError("artifact_hash_mismatch")
+    if metrics.get("score_definition") != SCORE_DEFINITION_VERSION:
+        raise ConfidenceArtifactError("score_definition_mismatch")
     raw_breakpoints = value["breakpoints"]
     if type(raw_breakpoints) is not dict or set(raw_breakpoints) != set(LOGICAL_FIELDS):
         raise ConfidenceArtifactError("missing_logical_field")

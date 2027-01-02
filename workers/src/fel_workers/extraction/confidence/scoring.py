@@ -1,14 +1,14 @@
-"""Apply validation-features-v1 through run-pinned isotonic-v1 artifacts."""
+"""Apply validation features through run-pinned isotonic-v1 artifacts."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import Decimal
 from typing import Any
 
 from fel_ontology.models import OntologyDocument
-from fel_workers.extraction.isotonic import CalibrationError, predict
+from fel_workers.extraction.isotonic import CalibrationError, _isolated, predict
 from fel_workers.extraction.types import ProposalDraft
 
 from .artifacts import (
@@ -17,7 +17,12 @@ from .artifacts import (
     artifact_status,
     parse_confidence_pinset,
 )
-from .features import LOGICAL_FIELDS, LogicalField, evaluate_validation_features
+from .features import (
+    LOGICAL_FIELDS,
+    SCORE_DEFINITION_VERSION,
+    LogicalField,
+    evaluate_validation_features,
+)
 
 UNSCORED = object()
 _THREE_PLACES = Decimal("0.001")
@@ -152,7 +157,7 @@ def score_draft(
     }
     status = "scored_zero_citation_integrity" if citation_failed else "scored"
     summary = {
-        "score_definition": "validation-features-v1",
+        "score_definition": SCORE_DEFINITION_VERSION,
         "status": status,
         "record_confidence": format(record, "f"),
         "artifact": {
@@ -181,7 +186,7 @@ def score_draft(
 
 
 def _three_places(value: Decimal) -> Decimal:
-    return value.quantize(_THREE_PLACES, rounding=ROUND_HALF_EVEN)
+    return _isolated().quantize(value, _THREE_PLACES)
 
 
 def _zero_fields() -> dict[str, str]:
@@ -208,7 +213,7 @@ def _fail_closed(
             "artifact_hash": artifact.artifact_hash,
         }
     summary = {
-        "score_definition": "validation-features-v1",
+        "score_definition": SCORE_DEFINITION_VERSION,
         "status": status,
         "reason": reason,
         "record_confidence": "0.000",

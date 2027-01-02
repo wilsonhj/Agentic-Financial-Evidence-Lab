@@ -202,7 +202,7 @@
       ],
       "properties": {
         "version": {
-          "const": "validation-features-v1"
+          "const": "validation-features-v2"
         },
         "score_definition_hash": {
           "type": "string",

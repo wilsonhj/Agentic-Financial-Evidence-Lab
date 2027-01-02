@@ -2,9 +2,8 @@
 
 The harness validates an issuer/time-disjoint case manifest, seeds canonical
 source rows in a disposable migrated PostgreSQL database, executes the durable
-worker path, and emits deterministic scoring facts. Mock transport is the only
-transport exercised in tests. The OpenAI lane is intentionally explicit: it
-reads only ``FEL_EVAL_OPENAI_API_KEY`` when a case selects ``openai``.
+worker path, and emits deterministic scoring facts. Only mock cases can run:
+ADR-0037 requires authorized run and campaign reservations before live calls.
 """
 
 from __future__ import annotations
@@ -23,9 +22,7 @@ import psycopg
 from jsonschema import Draft202012Validator, FormatChecker  # type: ignore[import-untyped]
 from psycopg.rows import dict_row
 
-from fel_providers.interfaces import StructuredLLMProvider
 from fel_providers.mocks import MockSecClient
-from fel_providers.openai_structured import OpenAIStructuredProvider
 from fel_workers.consumer import run_worker
 from fel_workers.extraction.confidence.artifacts import (
     ConfidenceArtifactError,
@@ -47,7 +44,6 @@ SCHEMA_PATH = (
     / "extraction-confidence"
     / "case-manifest.schema.json"
 )
-EVAL_CREDENTIAL_NAME = "FEL_EVAL_OPENAI_API_KEY"
 MOCK_SOURCE_TEXT = "ARR was $100 million as of June 30, 2026."
 
 
@@ -154,14 +150,14 @@ def validate_case_manifest(case: dict[str, Any]) -> dict[str, Any]:
     )
     _require(
         case["score_definition"]["score_definition_hash"] == score_definition_hash(),
-        "score_definition.score_definition_hash does not match validation-features-v1",
+        f"score_definition.score_definition_hash does not match {SCORE_DEFINITION_VERSION}",
     )
     cost = Decimal(case["budget"]["max_cost_usd"])
     _require(Decimal("0") < cost <= Decimal("2"), "budget.max_cost_usd is outside 0..2")
     as_of = _utc_timestamp(case["as_of"], "as_of")
     published = _utc_timestamp(case["source"]["published_at"], "source.published_at")
     _require(published <= as_of, "source.published_at is after as_of")
-    _validate_split_order(case["split"], as_of.date())
+    _validate_split_order(case["split"], as_of.date(), published.date())
     try:
         parse_confidence_pinset(case["calibration"]["pinset"])
     except ConfidenceArtifactError as exc:
@@ -169,7 +165,7 @@ def validate_case_manifest(case: dict[str, Any]) -> dict[str, Any]:
     return case
 
 
-def _validate_split_order(split: dict[str, Any], cutoff: date) -> None:
+def _validate_split_order(split: dict[str, Any], cutoff: date, published: date) -> None:
     train_end = date.fromisoformat(split["train_end_date"])
     calibration_start = date.fromisoformat(split["calibration_start_date"])
     calibration_end = date.fromisoformat(split["calibration_end_date"])
@@ -177,12 +173,16 @@ def _validate_split_order(split: dict[str, Any], cutoff: date) -> None:
     _require(train_end < calibration_start, "split train/calibration periods overlap")
     _require(calibration_start <= calibration_end, "split calibration period is inverted")
     _require(calibration_end < evaluation_start, "split calibration/evaluation periods overlap")
-    in_split = {
-        "train": cutoff <= train_end,
-        "calibration": calibration_start <= cutoff <= calibration_end,
-        "evaluation": evaluation_start <= cutoff,
+    # With one partition per series, these strictly disjoint UTC windows also
+    # put every earlier split's cutoff before every later publication.
+    windows = {
+        "train": (date.min, train_end),
+        "calibration": (calibration_start, calibration_end),
+        "evaluation": (evaluation_start, date.max),
     }
-    _require(in_split[split["name"]], "as_of is outside the declared time split")
+    start, end = windows[split["name"]]
+    _require(start <= cutoff <= end, "as_of is outside the declared time split")
+    _require(start <= published <= end, "source.published_at is outside the declared time split")
 
 
 def validate_case_series(cases: list[dict[str, Any]]) -> None:
@@ -235,13 +235,18 @@ def mock_pinset() -> dict[str, Any]:
     for family in ("kpi", "guidance", "revenue_driver"):
         artifact: dict[str, Any] = {
             "output_family": family,
-            "version": "mock-eval-v1",
-            "dataset_id": "00000000-0000-4000-8000-0000000000e1",
-            "dataset_hash": sha256_hex(f"mock-calibration-dataset|{family}"),
+            "version": "mock-eval-v2",
+            "dataset_id": "00000000-0000-4000-8000-0000000000e2",
+            "dataset_hash": sha256_hex(
+                f"mock-calibration-dataset|{family}|{score_definition_hash()}"
+            ),
             "algorithm": "isotonic-v1",
             "breakpoints": {field: fitted for field in LOGICAL_FIELDS},
             "sample_count": 100,
-            "metrics": {"evaluation": {"status": "offline-mock"}},
+            "metrics": {
+                "evaluation": {"status": "offline-mock"},
+                "score_definition": SCORE_DEFINITION_VERSION,
+            },
         }
         artifact["artifact_hash"] = artifact_content_hash(artifact)
         artifacts[family] = artifact
@@ -274,7 +279,7 @@ def mock_case() -> dict[str, Any]:
         "as_of": "2026-07-01T00:00:00Z",
         "source": {
             "text": MOCK_SOURCE_TEXT,
-            "published_at": "2026-06-30T00:00:00Z",
+            "published_at": "2026-07-01T00:00:00Z",
             "form": "10-Q",
             "source_hash": sha256_hex(MOCK_SOURCE_TEXT),
         },
@@ -443,38 +448,10 @@ def _create_run(
     }
 
 
-def _jsonschema_validate(schema_value: dict[str, Any], parsed: Any) -> None:
-    Draft202012Validator(schema_value, format_checker=FormatChecker()).validate(parsed)
-    return None
-
-
-def _provider_for(case: dict[str, Any], ids: dict[str, str]) -> StructuredLLMProvider:
-    model = case["model"]
-    if model["provider"] == "mock":
-        return ScopedMock(
-            {"span": ids["span"], "version": ids["version"], "entity": ids["entity"]},
-            {ids["span"]: case["source"]["source_hash"]},
-        )
-    if model["provider"] == "openai":
-        api_key = os.environ.get(EVAL_CREDENTIAL_NAME)
-        if not api_key:
-            raise RuntimeError(f"{EVAL_CREDENTIAL_NAME} is required for the live evaluation lane")
-        return OpenAIStructuredProvider(
-            api_key=api_key,
-            model=model["model"],
-            input_price_per_million=Decimal(model["input_price_per_million"]),
-            cached_input_price_per_million=Decimal(model["cached_input_price_per_million"]),
-            output_price_per_million=Decimal(model["output_price_per_million"]),
-            validate_output=_jsonschema_validate,
-        )
-    raise CaseValidationError(f"unsupported provider {model['provider']!r}")
-
-
 def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
     """Seed one case, execute the durable worker, and return reproducible facts."""
     validate_case_manifest(case)
-    if case["model"]["provider"] == "openai" and not os.environ.get(EVAL_CREDENTIAL_NAME):
-        raise RuntimeError(f"{EVAL_CREDENTIAL_NAME} is required for the live evaluation lane")
+    _require(case["model"]["provider"] == "mock", "offline evaluation requires a mock provider")
     ids = _seed_case_source(database_url, case)
     with psycopg.connect(database_url) as conn:
         conn.execute("SELECT set_config('app.org_id', %s, false)", (ids["org"],))
@@ -502,7 +479,10 @@ def run_case(database_url: str, case: dict[str, Any]) -> dict[str, Any]:
             org_id=ids["org"],
         )
 
-    provider = _provider_for(case, ids)
+    provider = ScopedMock(
+        {"span": ids["span"], "version": ids["version"], "entity": ids["entity"]},
+        {ids["span"]: case["source"]["source_hash"]},
+    )
     with tempfile.TemporaryDirectory(prefix="fel-confidence-eval-") as storage_dir:
         with psycopg.connect(database_url, autocommit=True) as conn:
             apply_worker_db_role(conn)

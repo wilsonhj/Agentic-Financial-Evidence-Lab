@@ -25,9 +25,10 @@ class _ScriptedProvider:
     def __init__(self, results: list[StructuredModelResult]) -> None:
         self._results = list(results)
         self.calls = 0
+        self.output_limits: list[int] = []
 
     def generate_structured(self, request: StructuredGenerationRequest) -> StructuredModelResult:
-        del request
+        self.output_limits.append(request.max_output_tokens)
         self.calls += 1
         return self._results.pop(0)
 
@@ -121,7 +122,8 @@ def test_empty_valid_envelope_is_abstention() -> None:
     assert result.root_input_hash == result.attempt_request_hashes[0]
 
 
-def test_root_input_hash_stable_across_repair() -> None:
+@pytest.mark.parametrize(("used", "limits"), [(0, [4096, 4096]), (19994, [6, 3])])
+def test_root_input_hash_stable_across_repair(used: int, limits: list[int]) -> None:
     provider = _ScriptedProvider(
         [
             _ok({"wrong": True}),
@@ -132,7 +134,7 @@ def test_root_input_hash_stable_across_repair() -> None:
         provider=provider,  # type: ignore[arg-type]
         spec=ROLE_SPECS[Role.KPI],
         evidence_blocks=[{"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}],
-        budget=RunBudget(),
+        budget=RunBudget(output_tokens_used=used),
         run_id="00000000-0000-4000-8000-000000000001",
         step_name="extract_kpi",
         workflow_version=WORKFLOW_VERSION,
@@ -140,6 +142,7 @@ def test_root_input_hash_stable_across_repair() -> None:
         model_ref="mock-structured-v1",
     )
     assert provider.calls == 2
+    assert provider.output_limits == limits
     assert result.root_input_hash == result.attempt_request_hashes[0]
     assert result.attempt_request_hashes[0] != result.attempt_request_hashes[1]
 

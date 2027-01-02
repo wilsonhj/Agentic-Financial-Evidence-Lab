@@ -14,8 +14,8 @@ import psycopg
 import pytest
 from psycopg import sql
 
+from fel_workers.extraction.hashing import sha256_hex
 from harness.extraction_confidence_eval import (
-    EVAL_CREDENTIAL_NAME,
     CaseValidationError,
     mock_case,
     prompt_bundle_hash,
@@ -37,6 +37,13 @@ def test_case_manifest_schema_is_committed_and_mock_case_validates() -> None:
     assert validate_case_manifest(case) is case
     assert case["prompt"]["template_hash"] == prompt_bundle_hash()
     assert case["score_definition"]["score_definition_hash"] == score_definition_hash()
+
+
+def test_case_manifest_rejects_original_score_definition() -> None:
+    case = mock_case()
+    case["score_definition"]["version"] = "validation-features-v1"
+    with pytest.raises(CaseValidationError, match="score_definition"):
+        validate_case_manifest(case)
 
 
 @pytest.mark.parametrize(
@@ -122,6 +129,32 @@ def test_series_rejects_source_reused_under_another_issuer() -> None:
         validate_case_series([train, mock_case()])
 
 
+@pytest.mark.parametrize(
+    ("name", "published_at"),
+    [
+        ("calibration", "2026-04-01T00:30:00+01:00"),
+        ("evaluation", "2026-07-01T00:30:00+01:00"),
+    ],
+)
+def test_series_rejects_publication_in_an_earlier_utc_split(name: str, published_at: str) -> None:
+    case = mock_case()
+    case["issuer"]["issuer_id"] = "other-issuer"
+    case["source"]["text"] = "Distinct filing"
+    case["source"]["source_hash"] = sha256_hex("Distinct filing")
+    case["source"]["published_at"] = published_at
+    case["split"]["name"] = name
+    if name == "calibration":
+        case["as_of"] = "2026-06-30T23:59:59Z"
+    with pytest.raises(CaseValidationError, match="source.published_at"):
+        validate_case_series([train_case(), case])
+
+
+def test_committed_case_matches_generated_case_and_publication_window() -> None:
+    committed = json.loads(Path("evals/datasets/extraction-confidence/mock-case.json").read_text())
+    assert validate_case_manifest(committed) == mock_case()
+    assert committed["source"]["published_at"] == "2026-07-01T00:00:00Z"
+
+
 def test_series_requires_one_time_partition() -> None:
     other = mock_case()
     other["case_id"] = "other"
@@ -182,7 +215,12 @@ def test_cli_never_uses_the_app_database(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert error.value.code == 2
 
 
-def test_live_lane_names_only_the_missing_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("configured", [False, True])
+def test_live_lane_refused_before_seeding_even_when_configured(
+    monkeypatch: pytest.MonkeyPatch, configured: bool
+) -> None:
+    from harness import extraction_confidence_eval as harness
+
     case = mock_case()
     case["model"]["provider"] = "openai"
     case["model"]["model"] = "gpt-4.1-2025-04-14"
@@ -191,8 +229,12 @@ def test_live_lane_names_only_the_missing_credential(monkeypatch: pytest.MonkeyP
 
     case["model"]["model_hash"] = model_identity_hash(case["model"])
     validate_case_manifest(case)
-    monkeypatch.delenv(EVAL_CREDENTIAL_NAME, raising=False)
-    with pytest.raises(RuntimeError, match=EVAL_CREDENTIAL_NAME):
+    if configured:
+        monkeypatch.setenv("FEL_EVAL_OPENAI_API_KEY", "mock-only")
+    else:
+        monkeypatch.delenv("FEL_EVAL_OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(harness, "_seed_case_source", lambda *_: pytest.fail("seeded live case"))
+    with pytest.raises(CaseValidationError, match="mock"):
         run_case("postgresql://unused.invalid/fel", case)
 
 
@@ -218,9 +260,15 @@ def confidence_database(monkeypatch: pytest.MonkeyPatch) -> str:
             conn.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
-def test_mock_case_runs_end_to_end_in_disposable_database(confidence_database: str) -> None:
+@pytest.mark.parametrize("output_budget", [20000, 1024])
+def test_mock_case_runs_end_to_end_in_disposable_database(
+    confidence_database: str, output_budget: int
+) -> None:
     case = copy.deepcopy(mock_case())
+    case["budget"]["max_output_tokens"] = output_budget
     result = run_case(confidence_database, case)
+    assert result["usage"]["calls_used"] == 3
+    assert result["usage"]["output_tokens_used"] == 384
     assert result["case_id"] == case["case_id"]
     assert result["budget"] == case["budget"]
     assert result["source_hash"] == case["source"]["source_hash"]
@@ -238,7 +286,7 @@ def test_mock_case_runs_end_to_end_in_disposable_database(confidence_database: s
         "period",
         "evidence_support",
     }
-    assert proposal["validation_summary"]["confidence"]["artifact"]["version"] == "mock-eval-v1"
+    assert proposal["validation_summary"]["confidence"]["artifact"]["version"] == "mock-eval-v2"
     assert proposal["validation_summary"]["blockers"] == []
     with psycopg.connect(confidence_database) as conn:
         job = conn.execute(
