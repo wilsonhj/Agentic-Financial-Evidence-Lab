@@ -17,6 +17,11 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.auth import TenantContext
+from fel_providers.provider_telemetry import (
+    configure_provider_http_logging,
+    sentry_before_breadcrumb,
+    sentry_before_send,
+)
 
 log = logging.getLogger("fel_api")
 
@@ -42,12 +47,13 @@ def configure_logging() -> None:
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(logging.INFO)
+    configure_provider_http_logging()
 
 
 def configure_error_reporting() -> None:
     """Initialise Sentry when ``FEL_SENTRY_DSN`` is set; otherwise do nothing.
 
-    Three deliberate properties (#203):
+    Four deliberate properties (#203, #493):
 
     * **No DSN, no SDK call.** The default deployment reports nothing off-box,
       so an unconfigured environment cannot leak anything.
@@ -58,6 +64,9 @@ def configure_error_reporting() -> None:
     * Default PII collection, request bodies, and stack-frame locals are
       disabled explicitly, keeping document text and tenant claims out of
       these automatic error-report fields.
+    * Provider query-key values are scrubbed from breadcrumbs, error events,
+      and transaction events; the callbacks drop telemetry rather than risk
+      emitting it unscrubbed.
     """
     dsn = os.environ.get("FEL_SENTRY_DSN")
     if not dsn:
@@ -75,6 +84,9 @@ def configure_error_reporting() -> None:
         send_default_pii=False,
         include_local_variables=False,
         max_request_body_size="never",
+        before_breadcrumb=sentry_before_breadcrumb,
+        before_send=sentry_before_send,
+        before_send_transaction=sentry_before_send,
     )
 
 
