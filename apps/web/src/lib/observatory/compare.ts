@@ -1,3 +1,4 @@
+import { splitTimings } from "./labels";
 import type { RetrievalTrace } from "./query-source";
 import { partitionCandidates } from "./trace-view";
 
@@ -22,8 +23,6 @@ function count(trace: RetrievalTrace): { supported: number; rejected: number } {
 export function compareRuns(a: RetrievalTrace, b: RetrievalTrace): ComparisonRow[] {
   const ca = count(a);
   const cb = count(b);
-  const latency = (trace: RetrievalTrace) =>
-    Object.values(trace.timings_ms).reduce((sum, ms) => sum + ms, 0);
   const row = (label: string, av: string | number, bv: string | number): ComparisonRow => ({
     label,
     a: String(av),
@@ -40,6 +39,10 @@ export function compareRuns(a: RetrievalTrace, b: RetrievalTrace): ComparisonRow
     row("Input tokens", a.budget_usage.input_tokens, b.budget_usage.input_tokens),
     row("Output tokens", a.budget_usage.output_tokens, b.budget_usage.output_tokens),
     row("Cost (USD)", a.cost_usd, b.cost_usd),
-    row("Total latency (ms)", latency(a), latency(b)),
+    row(
+      "Total latency (ms)",
+      splitTimings(a.timings_ms).totalMs,
+      splitTimings(b.timings_ms).totalMs,
+    ),
   ];
 }
