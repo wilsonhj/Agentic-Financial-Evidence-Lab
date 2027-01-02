@@ -48,6 +48,7 @@ from fel_workers.extraction.persist import (
     RunAlreadyTerminal,
 )
 from fel_workers.extraction.telemetry import emit
+from fel_workers.http import RetryLaterError
 from fel_workers.ingestion.backfill import (
     JOB_KIND_SEC_PUBLICATION_BACKFILL,
     run_publication_backfill_job,
@@ -785,7 +786,11 @@ def run_worker(
                     ),
                 )
                 continue
-            queue.fail(conn, job, str(exc))
+            # LiveSecClient wraps HTTP failures in SecFetchError, retaining
+            # the typed cause. Do not retry a queued job before its cooldown.
+            cause = exc if isinstance(exc, RetryLaterError) else exc.__cause__
+            delay = cause.retry_after_seconds if isinstance(cause, RetryLaterError) else 0.0
+            queue.fail(conn, job, str(exc), retry_after_seconds=delay)
             continue
         heartbeat.stop()
         # Lost lease means another worker owns the job now; the fenced

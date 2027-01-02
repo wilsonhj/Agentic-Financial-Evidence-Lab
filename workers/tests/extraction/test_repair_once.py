@@ -5,14 +5,21 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
 
 from fel_providers.interfaces import (
     StructuredGenerationRequest,
     StructuredModelResult,
 )
+from fel_providers.openai_structured import OpenAIStructuredError, OpenAIStructuredProvider
 from fel_workers.extraction.budget import RunBudget
-from fel_workers.extraction.errors import ProviderRefused, SchemaInvalid
+from fel_workers.extraction.errors import (
+    BudgetExceeded,
+    ProviderError,
+    ProviderRefused,
+    SchemaInvalid,
+)
 from fel_workers.extraction.roles import ROLE_SPECS, Role
 from fel_workers.extraction.runner import Abstention, run_model_step
 from fel_workers.extraction.types import WORKFLOW_VERSION
@@ -80,6 +87,136 @@ def test_exactly_one_repair_then_schema_invalid() -> None:
             model_ref="mock-structured-v1",
         )
     assert provider.calls == 2
+
+
+@pytest.mark.parametrize(("status", "code"), [(200, "output_truncated"), (500, "server_error")])
+def test_billed_provider_exception_counts_usage_before_typed_failure(
+    status: int, code: str
+) -> None:
+    model = "gpt-4.1-2025-04-14"
+    payload = {
+        "id": "resp_truncated",
+        "model": model,
+        "status": "incomplete",
+        "error": None,
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [],
+        "usage": {
+            "input_tokens": 20,
+            "output_tokens": 5,
+            "total_tokens": 25,
+            "input_tokens_details": {"cached_tokens": 10},
+        },
+    }
+
+    if status == 500:
+        payload.update(
+            status="failed",
+            error={"type": "server_error", "message": "provider message text"},
+            incomplete_details=None,
+        )
+
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        wire = httpx.Response(status, json=payload)
+        return httpx.Response(
+            status,
+            headers=wire.headers,
+            stream=httpx.ByteStream(wire.content),
+        )
+
+    provider = OpenAIStructuredProvider(
+        api_key="synthetic-test-key",
+        model=model,
+        input_price_per_million=Decimal("2"),
+        cached_input_price_per_million=Decimal("1"),
+        output_price_per_million=Decimal("8"),
+        validate_output=lambda schema, parsed: None,
+        transport=httpx.MockTransport(handler),
+    )
+    budget = RunBudget(max_cost_usd=Decimal("0.000070"))
+    with pytest.raises(ProviderError, match=code) as caught:
+        run_model_step(
+            provider=provider,
+            spec=ROLE_SPECS[Role.KPI],
+            evidence_blocks=[
+                {"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}
+            ],
+            budget=budget,
+            run_id="00000000-0000-4000-8000-000000000001",
+            step_name="extract_kpi",
+            workflow_version=WORKFLOW_VERSION,
+            provider_ref="openai",
+            model_ref=model,
+            max_output_tokens=5,
+        )
+    assert len(calls) == 1
+    assert budget.calls_used == 1
+    assert budget.input_tokens_used == 20
+    assert budget.output_tokens_used == 5
+    assert budget.cost_usd == Decimal("0.000070")
+    assert "provider message text" not in str(caught.value)
+
+
+def test_billed_provider_failure_can_cross_the_cost_cap() -> None:
+    class FailingProvider:
+        def generate_structured(
+            self, request: StructuredGenerationRequest
+        ) -> StructuredModelResult:
+            del request
+            raise OpenAIStructuredError(
+                "output_truncated",
+                (20, 100, 10, Decimal("0.000070")),
+            )
+
+    budget = RunBudget(max_cost_usd=Decimal("0.000069"))
+    with pytest.raises(BudgetExceeded, match="cost cap crossed"):
+        run_model_step(
+            provider=FailingProvider(),  # type: ignore[arg-type]
+            spec=ROLE_SPECS[Role.KPI],
+            evidence_blocks=[
+                {"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}
+            ],
+            budget=budget,
+            run_id="00000000-0000-4000-8000-000000000001",
+            step_name="extract_kpi",
+            workflow_version=WORKFLOW_VERSION,
+            provider_ref="mock",
+            model_ref="mock-structured-v1",
+        )
+    assert budget.cost_usd == Decimal("0.000070")
+    assert budget.calls_used == 1
+
+
+def test_unmetered_provider_exception_is_not_recorded_as_free_success() -> None:
+    class FailingProvider:
+        def generate_structured(
+            self, request: StructuredGenerationRequest
+        ) -> StructuredModelResult:
+            del request
+            raise RuntimeError("network failed before a provider response")
+
+    budget = RunBudget()
+    with pytest.raises(ProviderError):
+        run_model_step(
+            provider=FailingProvider(),  # type: ignore[arg-type]
+            spec=ROLE_SPECS[Role.KPI],
+            evidence_blocks=[
+                {"source_span_id": "22222222-2222-4222-8222-222222222222", "text": "x"}
+            ],
+            budget=budget,
+            run_id="00000000-0000-4000-8000-000000000001",
+            step_name="extract_kpi",
+            workflow_version=WORKFLOW_VERSION,
+            provider_ref="mock",
+            model_ref="mock-structured-v1",
+        )
+    assert budget.calls_used == 0
+    assert budget.input_tokens_used == 0
+    assert budget.output_tokens_used == 0
+    assert budget.cost_usd == Decimal("0")
 
 
 def test_refusal_is_not_abstention() -> None:

@@ -10,6 +10,11 @@ from collections.abc import Callable
 from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, Any
 
+from fel_providers._openai_http import (
+    classify_openai_http_error,
+    parse_retry_after,
+    read_error_body,
+)
 from fel_providers.interfaces import StructuredGenerationRequest, StructuredModelResult
 
 if TYPE_CHECKING:
@@ -23,13 +28,22 @@ Usage = tuple[int, int, int, Decimal]
 class OpenAIStructuredError(RuntimeError):
     """Safe failure; None usage/cost means unknown, never a free request."""
 
-    def __init__(self, code: str, usage: Usage | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        usage: Usage | None = None,
+        *,
+        status_code: int | None = None,
+        retry_after_seconds: float | None = None,
+    ) -> None:
         super().__init__(f"OpenAI structured generation failed: {code}")
         self.code = code
         self.input_tokens = usage[0] if usage else None
         self.output_tokens = usage[1] if usage else None
         self.cached_input_tokens = usage[2] if usage else None
         self.estimated_cost_usd = usage[3] if usage else None
+        self.status_code = status_code
+        self.retry_after_seconds = retry_after_seconds
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -85,6 +99,8 @@ class OpenAIStructuredProvider:
         validate_output: Validator,
         transport: httpx.BaseTransport | None = None,
         max_response_bytes: int = 2 * 1024 * 1024,
+        timeout_seconds: float = 30.0,
+        deadline_seconds: float = 60.0,
     ) -> None:
         valid = (
             isinstance(api_key, str)
@@ -96,6 +112,12 @@ class OpenAIStructuredProvider:
             and callable(validate_output)
             and type(max_response_bytes) is int
             and 1024 <= max_response_bytes <= 8 * 1024 * 1024
+            and type(timeout_seconds) in (int, float)
+            and math.isfinite(timeout_seconds)
+            and 0 < timeout_seconds <= 600
+            and type(deadline_seconds) in (int, float)
+            and math.isfinite(deadline_seconds)
+            and 0 < deadline_seconds <= 600
         )
         prices = (input_price_per_million, cached_input_price_per_million, output_price_per_million)
         if not valid or any(
@@ -112,6 +134,8 @@ class OpenAIStructuredProvider:
         self._validate = validate_output
         self._transport = transport
         self._max_response_bytes = max_response_bytes
+        self._timeout_seconds = float(timeout_seconds)
+        self._deadline_seconds = float(deadline_seconds)
 
     def _usage(self, data: dict[str, Any]) -> Usage:
         usage = data["usage"]
@@ -132,7 +156,12 @@ class OpenAIStructuredProvider:
     def generate_structured(self, request: StructuredGenerationRequest) -> StructuredModelResult:
         # Raise only outside the exception handler: neither cause nor context can
         # retain HTTP request headers, response bodies or validator diagnostics.
-        failure: tuple[str, Usage | None] = ("invalid_request", None)
+        failure: tuple[str, Usage | None, int | None, float | None] = (
+            "invalid_request",
+            None,
+            None,
+            None,
+        )
         try:
             return self._generate(request)
         except OpenAIStructuredError as exc:
@@ -149,10 +178,16 @@ class OpenAIStructuredProvider:
                     exc.cached_input_tokens,
                     exc.estimated_cost_usd,
                 )
-            failure = (exc.code, usage)
+            failure = (exc.code, usage, exc.status_code, exc.retry_after_seconds)
         except Exception:
-            failure = ("invalid_request", None)
-        raise OpenAIStructuredError(*failure)
+            failure = ("invalid_request", None, None, None)
+        code, preserved_usage, status_code, retry_after = failure
+        raise OpenAIStructuredError(
+            code,
+            preserved_usage,
+            status_code=status_code,
+            retry_after_seconds=retry_after,
+        )
 
     def _generate(self, request: StructuredGenerationRequest) -> StructuredModelResult:
         if (
@@ -200,14 +235,20 @@ class OpenAIStructuredProvider:
         import httpx
 
         wire: bytes | None = None
+        usage: Usage | None = None
         code = "transport_failure"
+        status_code: int | None = None
+        retry_after: float | None = None
         try:
             started = time.monotonic()
             with httpx.Client(
                 transport=self._transport,
                 trust_env=False,
                 follow_redirects=False,
-                timeout=httpx.Timeout(30, connect=5),
+                timeout=httpx.Timeout(
+                    self._timeout_seconds,
+                    connect=min(5.0, self._timeout_seconds),
+                ),
             ) as client:
                 with client.stream(
                     "POST",
@@ -220,8 +261,19 @@ class OpenAIStructuredProvider:
                         "Accept-Encoding": "identity",
                     },
                 ) as response:
+                    status_code = response.status_code
+                    retry_after = parse_retry_after(response.headers.get("retry-after"))
                     if response.status_code != 200:
-                        code = "http_failure"
+                        error_body = read_error_body(
+                            response,
+                            elapsed_seconds=lambda: time.monotonic() - started,
+                            deadline_seconds=self._deadline_seconds,
+                        )
+                        code = classify_openai_http_error(
+                            response.status_code, error_body, fallback="http_failure"
+                        )
+                        # Preserve the HTTP classification even if usage is absent or invalid.
+                        usage = self._usage(_json(error_body))
                     elif response.headers.get("content-encoding", "identity") != "identity":
                         code = "invalid_response"
                     else:
@@ -230,7 +282,7 @@ class OpenAIStructuredProvider:
                             if len(chunks) + len(chunk) > self._max_response_bytes:
                                 code = "response_too_large"
                                 break
-                            if time.monotonic() - started > 60:
+                            if time.monotonic() - started > self._deadline_seconds:
                                 code = "response_timeout"
                                 break
                             chunks.extend(chunk)
@@ -239,21 +291,39 @@ class OpenAIStructuredProvider:
         except Exception:
             wire = None
         if wire is None:
-            raise OpenAIStructuredError(code)
-        usage: Usage | None = None
+            raise OpenAIStructuredError(
+                code,
+                usage,
+                status_code=status_code,
+                retry_after_seconds=retry_after,
+            )
         code = "invalid_response"
         try:
             data = _json(wire)
-            usage = self._usage(data)
+            # A token-limit response can omit usage. Keep its cost unknown,
+            # but still classify the cutoff after checking response identity.
+            if data.get("usage") is not None:
+                usage = self._usage(data)
+            incomplete = data.get("incomplete_details")
+            truncated = (
+                data.get("status") == "incomplete"
+                and isinstance(incomplete, dict)
+                and incomplete.get("reason") in {"max_output_tokens", "max_tokens"}
+            )
+            valid_id = isinstance(data.get("id"), str) and re.fullmatch(
+                r"resp_[A-Za-z0-9_]{1,128}", data["id"]
+            )
             if (
-                usage[1] > request.max_output_tokens
+                (usage is not None and usage[1] > request.max_output_tokens)
                 or data.get("model") != self.model
-                or data.get("status") != "completed"
                 or data.get("error") is not None
-                or data.get("incomplete_details") is not None
-                or not isinstance(data.get("id"), str)
-                or re.fullmatch(r"resp_[A-Za-z0-9_]{1,128}", data["id"]) is None
+                or not valid_id
             ):
+                raise ValueError("invalid response")
+            if truncated:
+                code = "output_truncated"
+                raise ValueError("output token limit")
+            if usage is None or data.get("status") != "completed" or incomplete is not None:
                 raise ValueError("invalid response")
             contents = []
             for item in data["output"]:

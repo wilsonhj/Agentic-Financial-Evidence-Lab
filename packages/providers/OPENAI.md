@@ -29,11 +29,12 @@ package dependency. Invocation requires that runtime's HTTPX. Tests inject
 credential, proxy, alternate endpoint or owner-key fallback is read. There are
 no automatic retries (including 429/5xx), no redirects, and a fresh HTTP client
 is closed per call. An injected transport must support that lifecycle. HTTP
-operations have 30-second limits (connect five seconds); streamed body checks
-apply a 60-second elapsed budget and a 2 MiB default response cap (configurable
-from 1 KiB to 8 MiB). These are bounded transport operations, not a hard process
-wall-clock deadline: DNS, custom transports and a blocking read can overshoot
-an elapsed check. Compressed responses are rejected.
+operations have a 30-second default per-operation timeout and a 60-second
+default elapsed body budget (connect at most five seconds). Both are configurable
+within `(0, 600]` seconds as `timeout_seconds` and `deadline_seconds`; the response
+cap is configurable from 1 KiB to 8 MiB. These are bounded transport operations,
+not a hard process wall-clock deadline: DNS, custom transports and a blocking read
+can overshoot an elapsed check. Compressed responses are rejected.
 
 Only a completed response with the exact requested model, valid usage and one
 assistant text/refusal item succeeds. Reasoning items are ignored, never logged.
@@ -48,10 +49,17 @@ application data and must not be treated as a safe diagnostic/log payload.
 Cost is `(uncached_input * input_price + cached_input * cached_price +
 output * output_price) / 1_000_000`, computed with an isolated Decimal context.
 `OpenAIStructuredError` exposes safe code and optional input/output/cached counts
-and estimated cost. Valid usage remains attached to billable failures after
-response decoding. Missing, malformed or inconsistent usage, HTTP failures and
-transport failures have **None** usage/cost, not zero: the caller must retain
-its reservation and reconcile unknown spend. No unsuccessful call is evidence
+and estimated cost. HTTP failures distinguish `authentication_failed`,
+`quota_exceeded`, `rate_limited` and `server_error` from other `http_failure`
+statuses using only status codes and exact structured error type/code fields. A
+valid `Retry-After` header is exposed as numeric `.retry_after_seconds`, and the
+HTTP status as integer `.status_code`; the adapter still performs no automatic
+retry. An incomplete response whose exact
+incompletion reason is the output-token limit fails as `output_truncated`,
+distinct from malformed output. Valid usage remains attached to billable failures
+after response decoding, including bounded HTTP error bodies. Missing, malformed
+or inconsistent usage and transport failures have **None** usage/cost, not zero:
+the caller must retain its reservation and reconcile unknown spend. No unsuccessful call is evidence
 of free inference. Price/model attribution is caller-pinned; a response model
 mismatch fails and its estimate must be reconciled rather than treated as a
 verified invoice. No provider balance or budget enforcement is claimed here.

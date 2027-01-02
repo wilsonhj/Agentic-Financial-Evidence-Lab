@@ -55,7 +55,15 @@ still carries its charge. Unparseable/oversized/duplicate JSON, missing usage an
 HTTP errors remain unknown and require caller reconciliation. Never refund an
 unknown attempt merely because no vectors were returned.
 
-`OpenAIEmbeddingError.code` is a static classification. `.usage` preserves the
+`OpenAIEmbeddingError.code` is a static classification. HTTP failures distinguish
+`authentication_failed`, `quota_exceeded`, `rate_limited` and `server_error` from
+other `http_error` statuses using only status codes and exact structured error
+type/code fields; provider message text is never copied. A valid `Retry-After`
+header is exposed as numeric `.retry_after_seconds` for caller-controlled
+reconciliation; the adapter still performs no automatic retry. For compatibility
+with existing retrieval callers, the human-readable exception text also carries
+the broad `(http_error)` category for those HTTP causes; `.code` remains the exact
+machine-readable cause. `.usage` preserves the
 known or unknown attempted-call metadata; preflight errors have no usage. Callback
 failure raises `usage_sink_failed` with metadata for reconciliation and does not
 return vectors. The callback might have persisted before failing: use a caller-owned

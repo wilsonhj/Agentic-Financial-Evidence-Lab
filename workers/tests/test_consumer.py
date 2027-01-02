@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 
+import httpx
 import psycopg
 import pytest
 
@@ -421,6 +422,40 @@ _FETCH_PAYLOAD = {
     "filed_on": "2026-05-05",
     "url": "https://example.invalid/doc.htm",
 }
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "delay"),
+    [("120", 120), ("1", 5), pytest.param("9" * 400, None, id="unschedulable")],
+)
+def test_filing_retry_respects_provider_and_queue_delays(
+    corpus_conn: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    retry_after: str,
+    delay: int | None,
+) -> None:
+    from fel_workers.ingestion.sec_client import LiveSecClient
+
+    monkeypatch.setattr(queue, "RETRY_BACKOFF_JITTER", 0.0)
+    payload = {**_FETCH_PAYLOAD, "url": "https://www.sec.gov/Archives/fixture.htm"}
+    queue.enqueue(corpus_conn, kind=JOB_KIND_SEC_FILING_FETCH, payload=payload, queue="ingestion")
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(503, headers={"Retry-After": retry_after})
+    )
+    sec = LiveSecClient(transport=transport, max_retries=0)
+    try:
+        assert run_worker(corpus_conn, MockStorageProvider(), sec, max_iterations=1) == 0
+    finally:
+        sec.close()
+    row = corpus_conn.execute(
+        "SELECT status, attempts, lease, available_at - created_at, available_at - now() FROM jobs"
+    ).fetchone()
+    assert row is not None and row[1:3] == (1, None)
+    if delay is None:
+        assert row[0] == "failed"
+    else:
+        assert row[0] == "queued"
+        assert row[4].total_seconds() <= delay <= row[3].total_seconds()
 
 
 class SlowSecClient(FixtureSecClient):
