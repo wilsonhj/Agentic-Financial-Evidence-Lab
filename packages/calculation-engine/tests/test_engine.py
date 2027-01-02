@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, localcontext
+from decimal import Decimal, Inexact, localcontext
 
 import pytest
 from _fixtures import (
@@ -232,6 +232,42 @@ def test_validation_checks_report_pass_fail_and_residual() -> None:
     assert run.result("le").passed is True
     assert run.failed_checks == ("eq-strict", "nonneg")
     assert run.result("eq").kind is NodeKind.VALIDATION_CHECK
+
+
+@pytest.mark.parametrize("operands", [("a", "b"), ("b", "a")])
+@pytest.mark.parametrize("trap_inexact", [False, True])
+@pytest.mark.parametrize(
+    ("amount", "passed"),
+    [
+        ("100.009999999999999999999999999999", True),
+        ("100.01", True),
+        ("100.010000000000000000000000000001", False),
+    ],
+)
+def test_equals_tolerance_ignores_caller_context(
+    amount: str, passed: bool, trap_inexact: bool, operands: tuple[str, str]
+) -> None:
+    check = ValidationCheckNode(
+        node_id="eq",
+        label="eq",
+        unit=USD,
+        period=Q1,
+        check=CheckOp.EQUALS,
+        operands=operands,
+        tolerance=Decimal("0.01"),
+    )
+    snapshot = GraphSnapshot.build("m", [source("a", amount), source("b", "100"), check])
+    with localcontext(CALC_CONTEXT):
+        reference = evaluate(snapshot, cutoff=CUTOFF)
+    with localcontext(CALC_CONTEXT) as ctx:
+        ctx.prec = 28
+        ctx.traps[Inexact] = trap_inexact
+        run = evaluate(snapshot, cutoff=CUTOFF)
+
+    assert run.evaluation_id == reference.evaluation_id
+    assert run.result("eq").value == reference.result("eq").value
+    assert run.result("eq").passed is reference.result("eq").passed is passed
+    assert run.failed_checks == (() if passed else ("eq",))
 
 
 def test_rollup_year_sums_the_four_quarters() -> None:
