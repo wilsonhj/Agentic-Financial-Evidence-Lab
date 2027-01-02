@@ -82,11 +82,33 @@ def test_canonical_object_read_is_bounded(tmp_path, monkeypatch):
     from app import reader
 
     monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
-    (tmp_path / "large").write_bytes(b"x" * (16 * 1024 * 1024 + 1))
+    key = "text/sha256/" + "0" * 64
+    path = tmp_path / key
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x" * (16 * 1024 * 1024 + 1))
     with pytest.raises(Exception) as err:
-        reader._read_canonical_text("large")
+        reader._read_canonical_text(key)
     assert err.value.status_code == 413
     assert err.value.detail["code"] == "READER_TOO_LARGE"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "canonical/not-a-content-address",
+        "text/sha256/not-a-sha256-digest",
+        "text/sha256/" + "0" * 64 + "-suffix",
+    ],
+)
+def test_canonical_object_key_must_be_content_addressed(tmp_path, monkeypatch, key):
+    from app import reader
+
+    monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
+    with pytest.raises(Exception) as err:
+        reader._read_canonical_text(key)
+    assert err.value.status_code == 500
+    assert err.value.detail["code"] == "INTEGRITY_ERROR"
+    assert err.value.detail["details"]["reason"] == "invalid_canonical_text_key"
 
 
 def test_sections_cap_rejects_before_building_strings(

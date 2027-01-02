@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from decimal import Decimal
 from threading import Event
 from typing import Any
@@ -21,6 +22,7 @@ from app import retrieval
 from app.auth import TenantContext
 from app.costs import lock_query_budget, spend_snapshot
 from app.db import tenant_connection
+from app.errors import DatabaseUnavailableError
 from tests.conftest import TEST_DATABASE_URL, ensure_retrieval_database, requires_db
 from tests.test_retrieval_api import _headers, _seed_indexed_workspace
 
@@ -79,6 +81,95 @@ def _metered(db_url: str, org: tuple[str, str]) -> list[tuple[str, Decimal]]:
             (org[0],),
         ).fetchall()
     return [(str(row[0]), Decimal(row[1])) for row in rows]
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+@pytest.mark.parametrize("committed", [False, True])
+def test_admission_disconnect_reconciles_own_receipt(
+    client, org, seeded, db_url, monkeypatch, rerun, committed
+) -> None:
+    url = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    body = {"question": "What was revenue in fiscal 2025?"}
+    if rerun:
+        parent = _create(client, org, seeded["workspace_id"])
+        url = f"/v1/queries/{parent.json()['query_id']}/reruns"
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    disconnect = True
+
+    @contextmanager
+    def lose_ack(*args, **kwargs):
+        nonlocal disconnect
+        with tenant_connection(*args, **kwargs) as conn:
+            yield conn
+            if disconnect and not committed:
+                disconnect = False
+                raise DatabaseUnavailableError("connection_unavailable")
+        if disconnect:
+            disconnect = False
+            raise DatabaseUnavailableError("connection_unavailable")
+
+    monkeypatch.setattr(retrieval, "tenant_connection", lose_ack)
+    response = client.post(url, headers=headers, json=None if rerun else body)
+    if not committed:
+        assert response.status_code == 503
+        assert response.json()["error"]["details"]["retryable"] is True
+        response = client.post(url, headers=headers, json=None if rerun else body)
+    assert response.status_code == 202, response.text
+    replay = client.post(url, headers=headers, json=None if rerun else body)
+    assert replay.json() == response.json()
+    trace = client.get(
+        f"/v1/retrieval-runs/{response.json()['run_id']}", headers=_headers(*org)
+    ).json()
+    assert trace["status"] in {"succeeded", "abstained"}
+    assert len(_metered(db_url, org)) == (2 if rerun else 1)
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_receipt_write_outage_precedes_commit(client, org, seeded, monkeypatch, rerun):
+    url = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    if rerun:
+        parent = _create(client, org, seeded["workspace_id"])
+        url = f"/v1/queries/{parent.json()['query_id']}/reruns"
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+
+    def offline(*args, **kwargs):
+        raise DatabaseUnavailableError("connection_unavailable")
+
+    def disconnect(*args, **kwargs):
+        monkeypatch.setattr(retrieval, "tenant_connection", offline)
+        offline()
+
+    monkeypatch.setattr(retrieval, "_idempotent_store", disconnect)
+    body = None if rerun else {"question": "What was revenue in fiscal 2025?"}
+    response = client.post(url, headers=headers, json=body)
+    assert response.status_code == 503
+    assert response.json()["error"]["details"]["retryable"] is True
+    assert "run_id" not in response.json()["error"]["details"]
+
+
+def test_lost_pipeline_commit_ack_does_not_overwrite_success(
+    client, org, seeded, db_url, monkeypatch, caplog
+) -> None:
+    commits = 0
+
+    @contextmanager
+    def disconnect_after_pipeline(*args, **kwargs):
+        nonlocal commits
+        with tenant_connection(*args, **kwargs) as conn:
+            yield conn
+        commits += 1
+        if commits == 2:
+            raise DatabaseUnavailableError("connection_unavailable")
+
+    monkeypatch.setattr(retrieval, "tenant_connection", disconnect_after_pipeline)
+    response = _create(client, org, seeded["workspace_id"])
+    assert response.status_code == 202
+    assert f"retrieval run {response.json()['run_id']} failed" not in caplog.text
+    trace = client.get(
+        f"/v1/retrieval-runs/{response.json()['run_id']}", headers=_headers(*org)
+    ).json()
+    assert trace["status"] in {"succeeded", "abstained"}
+    assert len(_metered(db_url, org)) == 1
 
 
 def test_normal_run_is_metered_without_a_cost_warning(
@@ -303,3 +394,51 @@ def test_equivalent_organization_ids_share_the_budget_lock(org: tuple[str, str])
             (canonical.org_id,),
         ).fetchone()
         assert row is not None and row["acquired"] is True
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_admitted_run_outage_does_not_advise_retry(
+    client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+    org: tuple[str, str],
+    seeded: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    rerun: bool,
+) -> None:
+    url = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    body = {"question": "What was revenue in fiscal 2025?"}
+    if rerun:
+        parent = _create(client, org, seeded["workspace_id"])
+        assert parent.status_code == 202
+        url = f"/v1/queries/{parent.json()['query_id']}/reruns"
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    monkeypatch.setenv("FEL_DB_STATEMENT_TIMEOUT_MS", "200")
+    observed = []
+
+    def slow_meter(conn: Any, *args: Any) -> None:
+        # Exercise both the pipeline and the failure recorder after provider use.
+        observed.append(conn.execute("SHOW statement_timeout").fetchone()["statement_timeout"])
+        conn.execute("SELECT pg_sleep(0.4)")
+
+    monkeypatch.setattr(retrieval, "record_usage", slow_meter)
+    response = client.post(url, headers=headers, json=None if rerun else body)
+    assert observed == ["200ms", "200ms"]
+    assert response.status_code == 503
+    assert "Retry-After" not in response.headers
+    error = response.json()["error"]
+    assert error["code"] == "DATABASE_UNAVAILABLE"
+    assert error["details"]["cause"] == "query_timeout"
+    assert error["details"]["retryable"] is False
+    assert "retry" not in error["message"].lower()
+    assert (
+        f"retrieval run {error['details']['run_id']} outcome uncertain "
+        "(DatabaseUnavailableError; recorder=query_timeout)"
+    ) in caplog.text
+
+    # A replay returns only the original acceptance and cannot resume the work.
+    replay = client.post(url, headers=headers, json=None if rerun else body)
+    assert replay.status_code == 202
+    assert replay.json()["run_id"] == error["details"]["run_id"]
+    trace = client.get(f"/v1/retrieval-runs/{replay.json()['run_id']}", headers=_headers(*org))
+    assert trace.json()["status"] == "queued"
+    assert len(observed) == 2

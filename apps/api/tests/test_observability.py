@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 
-from app.observability import configure_error_reporting
+from app.observability import configure_error_reporting, configure_logging
+from fel_providers.provider_telemetry import sentry_before_breadcrumb, sentry_before_send
 
 
 class _FakeSentry(ModuleType):
@@ -47,6 +48,25 @@ def test_dsn_initialises_the_sdk_with_pii_disabled(monkeypatch: pytest.MonkeyPat
     assert call["send_default_pii"] is False
     assert call["include_local_variables"] is False
     assert call["max_request_body_size"] == "never"
+    assert call["before_breadcrumb"] is sentry_before_breadcrumb
+    assert call["before_send"] is sentry_before_send
+    assert call["before_send_transaction"] is sentry_before_send
+
+
+def test_configure_logging_suppresses_httpx_and_httpcore_info_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", list(root.handlers))
+    monkeypatch.setattr(root, "level", root.level)
+    for name in ("httpx", "httpcore"):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "level", logging.NOTSET)
+
+    configure_logging()
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
 
 
 def test_dsn_without_the_sdk_warns_and_keeps_booting(

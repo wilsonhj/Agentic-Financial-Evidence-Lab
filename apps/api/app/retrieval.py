@@ -10,6 +10,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import Annotated, Any, cast
 
@@ -26,7 +27,7 @@ from app.costs import (
 )
 from app.db import tenant_connection
 from app.dependencies import get_tenant_context
-from app.errors import api_error
+from app.errors import DatabaseUnavailableError, api_error
 from app.pagination import Order
 from app.ratelimit import rate_limit
 from app.retrieval_pipeline import PipelineDependencies, _lane_query, _RunUsage
@@ -123,8 +124,8 @@ _LANE_FUNCS: dict[str, Callable[[Any, LaneQuery], list[LaneCandidate]]] = {
 # between polls) so a client sees liveness within the contract's 15-30s window.
 _HEARTBEAT = ": keep-alive\n\n"
 
-# Statement-timeout applied to every retrieval connection (tenant writes and the
-# per-lane corpus reads) so a pathological query can never wedge a request.
+# Dedicated corpus reads use their own limit. Pooled writes inherit the configured
+# statement timeout from tenant_connection, including during failure recording.
 _STATEMENT_TIMEOUT = "15s"
 
 
@@ -136,7 +137,10 @@ class UnsupportedEmbeddingProvider(RuntimeError):
     """
 
     def __init__(self, provider: str, model: str) -> None:
-        super().__init__(f"embedding provider {provider!r} (model {model!r}) is not available")
+        # Provider/model pins are persisted configuration, but their values are
+        # not constrained identifiers and this text is stored verbatim. Keep the
+        # pins on the exception for callers while omitting them from the message.
+        super().__init__("the pinned embedding provider is not available")
         self.provider = provider
         self.model = model
 
@@ -292,7 +296,7 @@ def _run_pipeline_or_fail(
     The query/run were committed by the caller; the pipeline runs here in its own
     tenant transaction. A pipeline exception rolls that transaction back (no
     partial trace) and is then recorded as a terminal ``failed`` run in a fresh
-    transaction, so a failure is always durably observable.
+    transaction when the database is available.
 
     The terminal trace and usage event commit together. If either write fails,
     both roll back and the fresh failure transaction records any provider spend
@@ -303,7 +307,6 @@ def _run_pipeline_or_fail(
 
     try:
         with tenant_connection(ctx) as conn:
-            conn.execute("SELECT set_config('statement_timeout', %s, true)", (_STATEMENT_TIMEOUT,))
             _, cost_usd = _execute_pipeline(
                 conn,
                 run_id=run_id,
@@ -316,14 +319,30 @@ def _run_pipeline_or_fail(
             )
             record_usage(conn, ctx, usage_kind, cost_usd)
     except Exception as exc:
-        _record_run_failure(
-            ctx,
-            run_id=run_id,
-            exc=exc,
-            usage_kind=usage_kind,
-            cost_usd=usage.cost_usd,
-            generation=usage.generation,
-        )
+        try:
+            _record_run_failure(
+                ctx,
+                run_id=run_id,
+                exc=exc,
+                usage_kind=usage_kind,
+                cost_usd=usage.cost_usd,
+                generation=usage.generation,
+            )
+        except DatabaseUnavailableError as outage:
+            # Admission committed. Replaying the key only returns acceptance,
+            # and submitting a new key could repeat provider spend.
+            _log.error(
+                "retrieval run %s outcome uncertain (%s; recorder=%s)",
+                run_id,
+                type(exc).__name__,
+                outage.cause,
+            )
+            raise api_error(
+                503,
+                "DATABASE_UNAVAILABLE",
+                "Research run already accepted. Check its status before taking further action.",
+                {"cause": outage.cause, "retryable": False, "run_id": run_id},
+            ) from outage
 
 
 def _record_run_failure(
@@ -337,16 +356,22 @@ def _record_run_failure(
 ) -> None:
     """Append ``run_failed`` and move the run to ``failed`` in a fresh transaction."""
     error = _failure_envelope(exc)
-    # Error reporting receives this log record. Keep exception messages and
-    # causes out of it because opaque secrets may have no recognizable pattern.
-    _log.error(
-        "retrieval run %s failed (%s): %s",
-        run_id,
-        error["code"],
-        type(exc).__name__,
-    )
     with tenant_connection(ctx) as conn:
-        conn.execute("SELECT set_config('statement_timeout', %s, true)", (_STATEMENT_TIMEOUT,))
+        if isinstance(exc, DatabaseUnavailableError):
+            # The terminal event and metering may already have committed.
+            # Wait for any in-flight commit before deciding to append failure.
+            run = conn.execute(
+                "SELECT finished_at FROM retrieval_runs WHERE id = %s FOR UPDATE", (run_id,)
+            ).fetchone()
+            if run is not None and run["finished_at"] is not None:
+                return
+        # Only report an actual failure, without provider or database messages.
+        _log.error(
+            "retrieval run %s failed (%s): %s",
+            run_id,
+            error["code"],
+            type(exc).__name__,
+        )
         _RunWriter(conn, run_id=run_id, org_id=ctx.org_id).fail(
             error, cost_usd=cost_usd, generation=generation
         )
@@ -369,6 +394,33 @@ def _enforce_query_ceilings(conn: psycopg.Connection[Any], ctx: TenantContext) -
     return enforce_ceilings(conn, ctx, cfg, cfg.research_query_cost_usd)
 
 
+@contextmanager
+def _research_admission(
+    ctx: TenantContext, endpoint: str, key: str, request: dict[str, Any], accepted: dict[str, Any]
+) -> Iterator[psycopg.Connection[Any]]:
+    """Only the request that created the run may continue after a lost commit ACK."""
+    try:
+        with tenant_connection(ctx) as conn:
+            yield conn
+    except DatabaseUnavailableError as outage:
+        if not accepted:
+            raise
+        try:
+            # The receipt lock waits for the original transaction. A concurrent
+            # retry that won after rollback will have a different run UUID.
+            with tenant_connection(ctx) as fresh:
+                receipt = _idempotent_replay(fresh, ctx, endpoint, key, request)
+        except DatabaseUnavailableError as unavailable:
+            raise api_error(
+                503,
+                "DATABASE_UNAVAILABLE",
+                "Admission uncertain. Check the run status before taking further action.",
+                {"cause": unavailable.cause, "retryable": False, "run_id": accepted["run_id"]},
+            ) from unavailable
+        if receipt != accepted:
+            raise outage
+
+
 # --- Endpoints --------------------------------------------------------------
 @router.post(
     "/workspaces/{workspace_id}/queries",
@@ -386,7 +438,8 @@ def create_query(
         "resource": str(workspace_id),
         "body": body.model_dump(mode="json", exclude_none=True),
     }
-    with tenant_connection(ctx) as conn:
+    accepted: dict[str, Any] = {}
+    with _research_admission(ctx, "createQuery", idempotency_key, request, accepted) as conn:
         lock_query_budget(conn, ctx)
         replay = _idempotent_replay(conn, ctx, "createQuery", idempotency_key, request)
         if replay is not None:
@@ -451,8 +504,9 @@ def create_query(
         run_id = _insert_run(
             conn, ctx, query_id=query_id, index=index, mode="execute", parent_run_id=None
         )
-        accepted = _accepted_body(query_id, run_id)
-        _idempotent_store(conn, ctx, "createQuery", idempotency_key, request, 202, accepted)
+        receipt = _accepted_body(query_id, run_id)
+        _idempotent_store(conn, ctx, "createQuery", idempotency_key, request, 202, receipt)
+        accepted.update(receipt)
 
     # Query + run are committed (status queued); execute the pipeline in its own
     # transaction so a pipeline failure is recorded as a durable ``failed`` run.
@@ -483,7 +537,8 @@ def create_query_rerun(
     response: Response,
 ) -> dict[str, Any]:
     request = {"resource": str(query_id)}
-    with tenant_connection(ctx) as conn:
+    accepted: dict[str, Any] = {}
+    with _research_admission(ctx, "createQueryRerun", idempotency_key, request, accepted) as conn:
         lock_query_budget(conn, ctx)
         replay = _idempotent_replay(conn, ctx, "createQueryRerun", idempotency_key, request)
         if replay is not None:
@@ -521,11 +576,12 @@ def create_query_rerun(
             mode="rerun",
             parent_run_id=str(parent["id"]),
         )
-        accepted = _accepted_body(str(query_id), run_id)
-        _idempotent_store(conn, ctx, "createQueryRerun", idempotency_key, request, 202, accepted)
+        receipt = _accepted_body(str(query_id), run_id)
+        _idempotent_store(conn, ctx, "createQueryRerun", idempotency_key, request, 202, receipt)
         plan_dict = dict(query["plan"])
         embedding_provider = index["embedding_provider"]
         embedding_model = index["embedding_model"]
+        accepted.update(receipt)
 
     _run_pipeline_or_fail(
         ctx,

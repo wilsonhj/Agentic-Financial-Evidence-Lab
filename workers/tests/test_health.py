@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from fel_providers.provider_telemetry import sentry_before_breadcrumb, sentry_before_send
 from fel_workers import health
 from fel_workers.__main__ import init_sentry, resolve_health_port
 from fel_workers.health import Liveness, start_health_server
@@ -213,13 +214,15 @@ def test_sentry_init_pins_pii_off_and_reads_the_sample_rate(
     fake = _FakeSentry()
     monkeypatch.setitem(sys.modules, "sentry_sdk", fake)
     assert init_sentry() is True
-    assert fake.kwargs == {
-        "dsn": "https://public@sentry.invalid/1",
-        "send_default_pii": False,
-        "include_local_variables": False,
-        "max_request_body_size": "never",
-        "traces_sample_rate": 0.25,
-    }
+    assert fake.kwargs is not None
+    assert fake.kwargs["dsn"] == "https://public@sentry.invalid/1"
+    assert fake.kwargs["send_default_pii"] is False
+    assert fake.kwargs["include_local_variables"] is False
+    assert fake.kwargs["max_request_body_size"] == "never"
+    assert fake.kwargs["traces_sample_rate"] == 0.25
+    assert fake.kwargs["before_breadcrumb"] is sentry_before_breadcrumb
+    assert fake.kwargs["before_send"] is sentry_before_send
+    assert fake.kwargs["before_send_transaction"] is sentry_before_send
 
 
 def test_sentry_traces_default_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -13,6 +13,7 @@ through ``cancel_requested_at`` / :func:`is_cancel_requested`.
 from __future__ import annotations
 
 import json
+import math
 import random
 import uuid
 from dataclasses import dataclass
@@ -44,6 +45,10 @@ RETRY_BACKOFF_JITTER = 0.25
 _REAPED_EXHAUSTED_MESSAGE = redact_job_error_text(
     "stale claim reaped with no attempts remaining; the worker holding this job"
     " stopped heartbeating and the job has exhausted max_attempts"
+)
+
+_JOB_DEFERRED_MESSAGE = redact_job_error_text(
+    "job deferred because a bounded resource was unavailable; the attempt was returned"
 )
 
 
@@ -100,6 +105,8 @@ class ClaimedJob:
     org_id: str | None = None
     """Tenant binding from the jobs row when present; handlers should reject
     payloads whose org_id disagrees with this value."""
+    error: dict[str, Any] | None = None
+    """Durable error envelope as it stood when this claim was made."""
 
 
 def enqueue(
@@ -160,9 +167,9 @@ def claim_one(conn: psycopg.Connection, *, queue: str = "default") -> ClaimedJob
         cur = conn.cursor(row_factory=dict_row)
         row = cur.execute(
             """
-            SELECT id, kind, queue, payload, attempts, max_attempts, org_id FROM jobs
+            SELECT id, kind, queue, payload, attempts, max_attempts, org_id, error FROM jobs
             WHERE queue = %s AND status = 'queued' AND available_at <= now()
-            ORDER BY priority, created_at
+            ORDER BY priority, created_at, id
             FOR UPDATE SKIP LOCKED
             LIMIT 1
             """,
@@ -186,6 +193,7 @@ def claim_one(conn: psycopg.Connection, *, queue: str = "default") -> ClaimedJob
             max_attempts=row["max_attempts"],
             lease=lease,
             org_id=str(org_raw) if org_raw is not None else None,
+            error=dict(row["error"]) if row["error"] is not None else None,
         )
 
 
@@ -210,6 +218,17 @@ def complete(conn: psycopg.Connection, job: ClaimedJob) -> bool:
     return bool(cur.rowcount)
 
 
+def _error_deferred_since(error: dict[str, Any] | None) -> str | None:
+    """The first deferral instant carried by a queue error envelope, if any."""
+    if not isinstance(error, dict):
+        return None
+    envelope = error.get("error")
+    if not isinstance(envelope, dict):
+        return None
+    value = envelope.get("deferred_since")
+    return value if isinstance(value, str) and value else None
+
+
 def fail(
     conn: psycopg.Connection,
     job: ClaimedJob,
@@ -229,6 +248,21 @@ def fail(
     """
     terminal = job.attempts >= job.max_attempts
     delay_seconds = 0.0 if terminal else backoff_seconds(job.attempts, rng=rng)
+    error_body: dict[str, Any] = {
+        "code": "JOB_FAILED",
+        # Queue-specific sanitization keeps quoted operational identifiers
+        # readable while masking credential forms. Arbitrary payload/document
+        # values are removed at the source; the queue remains a
+        # defense-in-depth boundary.
+        "message": redact_job_error_text(message),
+        "request_id": job.id,
+    }
+    deferred_since = _error_deferred_since(job.error)
+    if deferred_since is not None:
+        # A lock-timeout deferral clock must survive the first ordinary retry
+        # failure after the bound. Otherwise the next timeout would look like a
+        # brand-new starvation period and the job would never finish failing.
+        error_body["deferred_since"] = deferred_since
     cur = conn.execute(
         "UPDATE jobs SET status = %s, finished_at = CASE WHEN %s THEN now() END,"
         " available_at = COALESCE(%s::timestamptz, now()) + make_interval(secs => %s),"
@@ -238,22 +272,58 @@ def fail(
             terminal,
             now,
             delay_seconds,
-            json.dumps(
-                {
-                    "error": {
-                        "code": "JOB_FAILED",
-                        # Queue-specific sanitization keeps quoted operational
-                        # identifiers readable while masking credential forms.
-                        # Arbitrary payload/document values are removed at the
-                        # source; the queue remains a defense-in-depth boundary.
-                        "message": redact_job_error_text(message),
-                        "request_id": job.id,
-                    }
-                }
-            ),
+            json.dumps({"error": error_body}),
             job.id,
             job.lease,
         ),
+    )
+    return bool(cur.rowcount)
+
+
+def defer(
+    conn: psycopg.Connection,
+    job: ClaimedJob,
+    delay_seconds: float,
+    *,
+    message: str | None = None,
+) -> bool:
+    """Fenced requeue that returns the current claim's spent attempt.
+
+    Unlike :func:`fail`, this is for a bounded wait in which the handler never
+    ran its mutation: the job becomes queued again after ``delay_seconds`` and
+    ``attempts`` is decremented to undo the increment made by
+    :func:`claim_one`. The ``JOB_DEFERRED`` envelope records the first
+    ``deferred_since`` instant and preserves it across later deferrals so a
+    consumer can bound indefinite starvation. False means the lease was lost
+    and nothing was written.
+    """
+    if not math.isfinite(delay_seconds) or delay_seconds <= 0:
+        raise ValueError("deferral delay must be a positive finite number of seconds")
+    detail = redact_job_error_text(message) if message is not None else _JOB_DEFERRED_MESSAGE
+    cur = conn.execute(
+        """
+        UPDATE jobs SET
+            status = 'queued',
+            attempts = attempts - 1,
+            available_at = now() + make_interval(secs => %s),
+            error = jsonb_build_object(
+                'error', jsonb_build_object(
+                    'code', 'JOB_DEFERRED',
+                    'message', %s::text,
+                    'request_id', id::text,
+                    'deferred_since', COALESCE(
+                        CASE
+                            WHEN jsonb_typeof(error->'error'->'deferred_since') = 'string'
+                            THEN error->'error'->'deferred_since'
+                        END,
+                        to_jsonb(now())
+                    )
+                )
+            ),
+            lease = NULL
+        WHERE id = %s AND lease = %s AND status = 'running'
+        """,
+        (delay_seconds, detail, job.id, job.lease),
     )
     return bool(cur.rowcount)
 
@@ -295,14 +365,23 @@ class PermanentFailure(RuntimeError):
     """
 
 
-def dead_letter(conn: psycopg.Connection, job: ClaimedJob, message: str) -> bool:
+def dead_letter(
+    conn: psycopg.Connection,
+    job: ClaimedJob,
+    message: str,
+    *,
+    code: str = "JOB_DEAD_LETTERED",
+) -> bool:
     """Park the job ``failed`` NOW, regardless of attempts left (#146).
 
     ``fail`` requeues until ``max_attempts``; that is wrong for a job whose
-    extraction run is already terminal, because frozen 0004 will never let a
-    retry reopen the run. False means the lease was lost and nothing was written.
+    domain outcome is already terminal. Frozen 0004 never lets a retry reopen a
+    terminal extraction run, and an unchanged parser/normalizer pair cannot
+    repair an ingestion quarantine. False means the lease was lost and nothing
+    was written. ``code`` is the bounded operator-facing cause in the durable
+    error envelope.
     """
-    return _terminal_write(conn, job, status="failed", code="JOB_DEAD_LETTERED", message=message)
+    return _terminal_write(conn, job, status="failed", code=code, message=message)
 
 
 def cancel(conn: psycopg.Connection, job: ClaimedJob, message: str) -> bool:

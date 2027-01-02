@@ -29,13 +29,13 @@ const encoder = new TextEncoder();
  * so fixture data can never leak into a configured HTTP deployment.
  */
 export class MockObservatorySource implements ObservatoryQuerySource {
-  private readonly events: readonly (typeof MOCK_EVENTS)[number][];
+  private readonly eventOverride: readonly (typeof MOCK_EVENTS)[number][] | undefined;
   private readonly heartbeatEvery: number;
 
   constructor(
     options: { events?: readonly (typeof MOCK_EVENTS)[number][]; heartbeatEvery?: number } = {},
   ) {
-    this.events = options.events ?? MOCK_EVENTS;
+    this.eventOverride = options.events;
     this.heartbeatEvery = options.heartbeatEvery ?? 0;
   }
 
@@ -64,9 +64,9 @@ export class MockObservatorySource implements ObservatoryQuerySource {
   }
 
   async getEventHistory(runId: string, options: PageOptions = {}): Promise<RetrievalEventPage> {
-    await this.getRun(runId);
+    const trace = await this.getRun(runId);
     const page = fixturePage(
-      [...this.events].sort((a, b) => a.seq - b.seq),
+      [...(this.eventOverride ?? trace.events)].sort((a, b) => a.seq - b.seq),
       options,
       `events:${runId}`,
       ObservatoryContractError,
@@ -88,15 +88,17 @@ export class MockObservatorySource implements ObservatoryQuerySource {
   }
 
   getRun(runId: string): Promise<RetrievalTrace> {
-    if (runId === MOCK_ABSTAINED_RUN_ID) {
-      return Promise.resolve(structuredClone(MOCK_ABSTAINED_TRACE));
-    }
-    if (runId !== MOCK_RUN_ID && runId !== MOCK_RERUN_ID) {
+    if (runId !== MOCK_RUN_ID && runId !== MOCK_RERUN_ID && runId !== MOCK_ABSTAINED_RUN_ID) {
       return Promise.reject(
         new ObservatoryApiError(404, `/v1/retrieval-runs/${runId}`, "unavailable"),
       );
     }
-    return Promise.resolve({ ...structuredClone(MOCK_TRACE), run_id: runId });
+    const trace = structuredClone(
+      runId === MOCK_ABSTAINED_RUN_ID ? MOCK_ABSTAINED_TRACE : MOCK_TRACE,
+    );
+    trace.run_id = runId;
+    for (const event of trace.events) event.run_id = runId;
+    return Promise.resolve(trace);
   }
 
   submitFeedback(): Promise<void> {
@@ -104,7 +106,7 @@ export class MockObservatorySource implements ObservatoryQuerySource {
   }
 
   openEventStream(): RetrievalStreamOpener {
-    const events = this.events;
+    const events = this.eventOverride ?? MOCK_EVENTS;
     const heartbeatEvery = this.heartbeatEvery;
     return (lastEventId) => {
       const pending = events.filter((event) => lastEventId === null || event.seq > lastEventId);
