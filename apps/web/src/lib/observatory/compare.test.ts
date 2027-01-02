@@ -21,4 +21,28 @@ describe("compareRuns", () => {
     expect(supported?.a).toBe("3");
     expect(supported?.changed).toBe(false);
   });
+
+  it("uses the recorded API total without adding the individual stages again", () => {
+    const a = { ...MOCK_TRACE, timings_ms: { planning: 5, retrieving: 40, total: 45 } };
+    const b = { ...MOCK_TRACE, timings_ms: { planning: 10, retrieving: 20, total: 30 } };
+
+    expect(compareRuns(a, b)).toContainEqual({
+      label: "Total latency (ms)",
+      a: "45",
+      b: "30",
+      changed: true,
+    });
+  });
+
+  it("sums stage-only timings and reports zero for empty timings", () => {
+    const a = { ...MOCK_TRACE, timings_ms: { planning: 5, retrieving: 40 } };
+    const b = { ...MOCK_TRACE, timings_ms: {} };
+
+    expect(compareRuns(a, b)).toContainEqual({
+      label: "Total latency (ms)",
+      a: "45",
+      b: "0",
+      changed: true,
+    });
+  });
 });

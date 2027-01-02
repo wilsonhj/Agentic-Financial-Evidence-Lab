@@ -91,6 +91,14 @@ describe("deployment gate", () => {
         "reader-smoke",
       );
   });
+  it("accepts the Vercel service binding as the reader upstream", () => {
+    const env = {
+      ...reader,
+      FEL_API_SERVICE_URL: "https://api-service.vercel.internal",
+    } as Record<string, string>;
+    delete env.FEL_API_BASE_URL;
+    expect(assertDeploymentMode(env)).toBe("reader-smoke");
+  });
   it.each(["", "jwt.secret.signature", "mock.bad", "mock." + "x".repeat(8192), token("admin")])(
     "rejects a malformed/nonmock bearer",
     (bearer) => denied({ ...reader, FEL_API_BEARER_TOKEN: bearer }),
