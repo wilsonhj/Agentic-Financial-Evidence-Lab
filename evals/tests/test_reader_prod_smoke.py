@@ -167,7 +167,7 @@ def test_real_worker_setup_and_blob_recovery(database, monkeypatch, tmp_path):
 
     monkeypatch.setenv("FEL_DATABASE_URL", database)
     monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
-    body = get_document_reader(
+    response = get_document_reader(
         UUID(manifest["documents"]["original"]["id"]),
         TenantContext(manifest["org"], manifest["user"], "owner"),
         as_of=datetime.fromisoformat(manifest["as_of"]),
@@ -178,6 +178,7 @@ def test_real_worker_setup_and_blob_recovery(database, monkeypatch, tmp_path):
         sibling_cursor=None,
         sibling_order=None,
     )
+    body = json.loads(response.body)
     assert body["document"]["meta"]["id"] == manifest["documents"]["original"]["id"]
     siblings = [block["meta"] for block in body["siblings"]]
     assert {doc["id"] for doc in siblings} == {
