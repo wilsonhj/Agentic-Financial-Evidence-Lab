@@ -7,6 +7,16 @@ reserved for JSON escaping and the [adapter's request envelope](../providers/OPE
 Texts are never split or truncated. Distinct source anchors still get their
 own item and embedding rows.
 
+For paid calls, pass `admit_batch=reserve` to `build_index`, `build_and_publish`,
+`embed_batches` or `embed_drafts`. Immediately before each provider request,
+`reserve(texts)` receives an immutable tuple of that batch's distinct texts.
+Use a separate connection to reserve budget durably for the pinned model and
+return `True` only after approval. Any other result or callback exception raises
+`EmbeddingAdmissionError` from `fel_retrieval.embeddings` without sending that
+batch. The index stays `building`; explicitly resuming requests approval only for
+pending batches. The standalone embedding helpers have no checkpoints. Omitting
+the callback leaves admission to the caller, as before; it does not approve spend.
+
 Only one builder may run per index version. `build_index` holds a session-level
 advisory lock across its provider calls; a second builder gets an
 `IndexBuildError` before it makes any request. Connect directly or through a
