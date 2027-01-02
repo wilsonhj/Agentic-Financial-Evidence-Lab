@@ -357,6 +357,7 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("$100 million BP investment", "100", 9),
         ("FY2025 (in millions), sales $3 million", "2025", 6),
         ("Year ended December 31, 2025 (in millions), sales $3 million", "2025", 6),
+        ("As of December 31, 2025 (in millions), sales $3 million", "2025", 6),
     ],
 )
 def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:
@@ -372,6 +373,7 @@ def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: i
         ("$100 million", "100", 6),
         ("FY2026 (in millions): 100", "100", 6),
         ("Year ended December 31, 2025 (in millions): Revenue 100", "100", 6),
+        ("As of December 31, 2025 (in millions): Revenue 100", "100", 6),
         ("$100 million", "100000000", 0),
         ("$4.2 million", "4200", 3),
         ("$(4.2) million", "-4.2", 6),
@@ -421,12 +423,15 @@ def test_guidance_floor_does_not_require_a_ceiling() -> None:
     assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
 
 
-def test_eps_in_cents_is_not_contradicted_by_revenue() -> None:
+@pytest.mark.parametrize(
+    ("unit", "value"), [("USD/share", "0.85"), ("cents", "85"), ("cents/share", "85")]
+)
+def test_eps_in_cents_is_not_contradicted_by_revenue(unit: str, value: str) -> None:
     out = normalize_payload(
         _kpi(
             raw_value="EPS 85 cents on revenue of $100 million",
-            unit="USD/share",
-            value="0.85",
+            unit=unit,
+            value=value,
             scale=0,
         )
     )
@@ -442,6 +447,8 @@ def test_declared_currency_with_freeform_unit_still_checks_dollar_magnitude() ->
     ("raw", "unit", "currency", "low", "high", "scale"),
     [
         ("EPS 85 to 90 cents on revenue of $100 million", "USD/share", "USD", ".85", ".90", 0),
+        ("EPS $0.85 to 90 cents on revenue of $100 million", "USD/share", "USD", ".85", ".90", 0),
+        ("EPS $0.85 to 90 cents on revenue of $100 million", "cents", "USD", "85", "90", 0),
         ("between 5 and 3 million subscribers", "subscribers", None, "3", "5", 6),
     ],
 )
@@ -505,6 +512,17 @@ def test_dollar_comparator_cannot_substitute_for_a_sized_count(
         ("between $120 and $125 million", "120", "125", 6, []),
         ("$900 million to $1.2 billion", "900", "1200", 6, []),
         ("$120 million, plus or minus $2 million", "118", "122", 6, []),
+        ("$120 ± $2 million", "118", "122", 6, []),
+        ("$2,000,000 ± $100 thousand", "1.9", "2.1", 6, []),
+        ("$120 +/- $2 million", "118", "122", 6, []),
+        ("$120 plus or minus $2 million", "118", "122", 6, []),
+        ("$120 ± $2 million", "118", "122", 9, ["low", "high"]),
+        ("Net loss of $2 million plus or minus $1.9 million", "-3.9", "-.1", 6, []),
+        ("−$1.9 million ± $2 million", "-3.9", ".1", 6, []),
+        ("−$1.9 million ± $2 million", "-.1", "3.9", 6, ["low"]),
+        ("$5 million ± 5%, versus $4.9 million last year", "4.75", "5.25", 6, []),
+        ("$5 million ± 5%, versus $4.9 million last year", ".1", "9.9", 6, ["low"]),
+        ("$2 million ± $1.9 million, vs $4 million last year", ".1", "3.9", 6, []),
         ("$2 million plus or minus $1.9 million", ".1", "3.9", 6, []),
         ("$2 million plus or minus $1.9 million", ".1", "3.9", 9, ["low", "high"]),
         ("net loss $150 to $120 million", "120", "150", 6, []),

@@ -93,7 +93,7 @@ _PERCENT_LABEL_RE = re.compile(
     r"[\s-]*(?:percent(?:age)?|pct|bps?|basis[\s-]+points?)\b", re.IGNORECASE
 )
 _FISCAL_YEAR_RE = re.compile(
-    r"\b(?:(?:fiscal(?:\s+year)?|fy)\s*|ended\s+[a-z]+\.?\s+\d{1,2},?\s+)\d{4}\b",
+    r"\b(?:(?:fiscal(?:\s+year)?|fy)\s*|(?:ended|as\s+of)\s+[a-z]+\.?\s+\d{1,2},?\s+)\d{4}\b",
     re.IGNORECASE,
 )
 _CENTS_RE = re.compile(r"\s*cents?\b", re.IGNORECASE)
@@ -312,6 +312,8 @@ _RANGE_JOINER_RE = re.compile(
     re.IGNORECASE,
 )
 _AND_JOINER_RE = re.compile(rf"\s*\)?\s*and\s+{_BOUND_LEAD}", re.IGNORECASE)
+_TOLERANCE_RE = re.compile(r"\s*,?\s*(?:plus\s+or\s+minus|±|\+/-)\s*", re.IGNORECASE)
+_NEGATIVE_MIDPOINT_RE = re.compile(r"(?:\bloss(?:\s+of)?|[-\u2212(])\s*$", re.IGNORECASE)
 # The other wording that makes two sized figures the two ends of one range, as in
 # '$80 million to a profit of $5 million'. A bare 'to' ('subject to') does not.
 _RESULT_WORDS = r"(?:(?:net|operating)\s+)?(?:loss|profit|income|gain)"
@@ -328,6 +330,7 @@ class StatedAmount(NamedTuple):
     amount: Decimal  # unsigned, with its magnitude word applied
     sized: bool  # whether a magnitude word applies to it
     opens_range: bool  # whether a range runs from it to the next number
+    signed_midpoint: Decimal | None = None  # only when the next amount is its tolerance
 
 
 def shift_decimal(value: Decimal, places: int) -> Decimal:
@@ -363,7 +366,11 @@ def _currency_bounds(text: str, matches: list[re.Match[str]], between: bool) -> 
 
 
 def stated_magnitudes(
-    raw_value: str, *, exclude_currency: bool = False, positive_range: bool = False
+    raw_value: str,
+    *,
+    exclude_currency: bool = False,
+    positive_range: bool = False,
+    in_cents: bool = False,
 ) -> list[StatedAmount]:
     """Unsigned full amounts in ``raw_value``, in text order.
 
@@ -379,9 +386,8 @@ def stated_magnitudes(
     text = _FISCAL_YEAR_RE.sub("fiscal", text)
     if exclude_currency:
         text = _COUNT_WORD_RE.sub(lambda m: str(_COUNT_WORDS.index(m[1].lower())), text)
-    # Retain currency markers for nonmonetary rows so "$100k" cannot
-    # substantiate (or contradict) a customer count in the same sentence.
-    cleaned = _CURRENCY_MARKER_RE.sub("$" if exclude_currency else _remove_currency_markers, text)
+    # Keep explicit denominations distinct from a shared suffix ("$0.85 to 90 cents").
+    cleaned = _CURRENCY_MARKER_RE.sub("$", text)
     cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned)
     # Only an inline table qualifier sizes this number, not a distant header.
     cleaned = _TABLE_SCALE_RE.sub(r" \1", cleaned)
@@ -397,17 +403,19 @@ def stated_magnitudes(
         if i in excluded or (not suffix and _PERCENT_LABEL_RE.match(cleaned, match.end())):
             following = None
             continue
-        joined = opens_range = False
+        currency_prefix = cleaned[match.start() - 1 : match.start()] == "$"
+        joined = opens_range = tolerance = False
         if following is not None:
-            gap = cleaned[match.end() : following.start("body")]
+            gap = cleaned[match.end() : following.start("body")].replace("$", "")
             joined = _joined_bounds(gap, between)
             opens_range = joined or _TO_BOUND_RE.fullmatch(gap) is not None
+            tolerance = _TOLERANCE_RE.fullmatch(gap) is not None
         if suffix:
             scale = _SCALE_SUFFIX[suffix.lower()]
         elif _CENTS_RE.match(cleaned, match.end()):
             # A trailing "cents" also applies to the first bound ("85 to 90 cents").
             scale = -2
-        elif following is None or not joined:
+        elif following is None or not (joined or tolerance) or (scale == -2 and currency_prefix):
             scale = 0
         else:
             bound = Decimal(following.group("body").replace(",", ""))
@@ -417,12 +425,20 @@ def stated_magnitudes(
             # A modest descent ("$150 to $120 million") can share the
             # suffix. A tenfold gap in a positive range ("$500 to $1
             # million") suggests the first figure is already in full.
-            if bound and first >= shift_decimal(bound, 1 if positive_range else 3):
+            # Tolerances can be small relative to their midpoint; use the
+            # full-unit threshold there, not the positive-range heuristic.
+            if bound and first >= shift_decimal(bound, 1 if positive_range and joined else 3):
                 scale = 0
         start = match.start("body")
         if suffix or not cleaned[start - 1 : start].isalpha():
             amount = shift_decimal(Decimal(match.group("body").replace(",", "")), scale)
-            magnitudes.append(StatedAmount(amount, scale > 0, opens_range))
+            if in_cents and (scale == -2 or currency_prefix):
+                amount = shift_decimal(amount, 2)
+            midpoint = None
+            if tolerance:
+                prefix = cleaned[matches[i - 1].end() if i else 0 : start].replace("$", "")
+                midpoint = amount.copy_negate() if _NEGATIVE_MIDPOINT_RE.search(prefix) else amount
+            magnitudes.append(StatedAmount(amount, scale > 0, opens_range, midpoint))
         following = match
     return magnitudes[::-1] if any(item.sized for item in magnitudes) else []
 

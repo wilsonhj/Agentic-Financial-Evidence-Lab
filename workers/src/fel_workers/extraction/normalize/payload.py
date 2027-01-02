@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import re
 from decimal import Decimal
 from itertools import pairwise
 from typing import Any
@@ -22,7 +21,6 @@ from fel_workers.extraction.normalize.period import normalize_period
 from fel_workers.extraction.types import NORMALIZER_BLOCKERS_KEY, NORMALIZER_VERSION
 from fel_workers.extraction.validate.range import scale_blockers
 
-_TOLERANCE_RE = re.compile(r"\bplus\s+or\s+minus\b|±|\+/-", re.IGNORECASE)
 _COUNT_UNITS = frozenset({"count", "customers", "shares", "subscribers", "users"})
 _DRIVER_CATEGORIES = frozenset(
     {
@@ -221,13 +219,7 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
             "basis point",
             "basis points",
         }:
-            blockers = _magnitude_blockers(
-                out["raw_value"],
-                restated,
-                common_scale,
-                exclude_currency=unit.casefold() in _COUNT_UNITS
-                or (currency is None and not is_monetary_unit(unit)),
-            )
+            blockers = _magnitude_blockers(out["raw_value"], restated, common_scale, unit, currency)
 
     # Re-normalizing a normalized payload is a no-op: the mantissa carries no
     # suffix of its own, so the declared scale round-trips unchanged.
@@ -237,7 +229,7 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
 
 
 def _magnitude_blockers(
-    raw_value: str, mantissas: dict[str, Decimal], scale: int, *, exclude_currency: bool
+    raw_value: str, mantissas: dict[str, Decimal], scale: int, unit: str, currency: str | None
 ) -> list[str]:
     """Report fields whose scaled amount is 10x or more away from what the text states.
 
@@ -251,32 +243,31 @@ def _magnitude_blockers(
     ("a loss of $10 million to $20 million" is low -20, high -10).
     """
     is_range = list(mantissas) == ["low", "high"]
+    in_cents = unit.partition("/")[0].casefold() in {"cent", "cents"}
     stated = stated_magnitudes(
         raw_value,
-        exclude_currency=exclude_currency,
+        exclude_currency=unit.casefold() in _COUNT_UNITS
+        or (currency is None and not in_cents and not is_monetary_unit(unit)),
         positive_range=is_range and min(mantissas.values()) >= 0,
+        in_cents=in_cents,
     )
     if not stated:
         return []
-    amounts = {
-        key: shift_decimal(mantissa.copy_abs(), scale) for key, mantissa in mantissas.items()
-    }
+    signed = {key: shift_decimal(mantissa, scale) for key, mantissa in mantissas.items()}
+    amounts = {key: value.copy_abs() for key, value in signed.items()}
     candidates = {key: stated for key in mantissas}
     # The first end can be in full units ("$50,000 to $1.2 million").
     # A midpoint and tolerance can describe a different range in the same text.
     ranges = [(left, right) for left, right in pairwise(stated) if left.opens_range]
-    tolerance = _TOLERANCE_RE.search(raw_value)
-    if is_range and tolerance and len(stated) == 2:
-        # A narrow lower bound can be far below either operand ($2M ± $1.9M).
-        midpoint, delta = (item.amount for item in stated)
-        if amounts["low"] == (midpoint - delta).copy_abs() and amounts["high"] == midpoint + delta:
-            return []
-    if (
-        is_range
-        and len(ranges) == 1
-        and (ranges[0][0].sized or ranges[0][1].sized)
-        and not tolerance
-    ):
+    if is_range:
+        for left, right in pairwise(stated):
+            midpoint, delta = left.signed_midpoint, right.amount
+            if midpoint is not None and (signed["low"], signed["high"]) == (
+                midpoint - delta,
+                midpoint + delta,
+            ):
+                return []
+    if is_range and len(ranges) == 1 and (ranges[0][0].sized or ranges[0][1].sized):
         low, high = ranges[0]
         if _supported(amounts["low"], [high]) and _supported(amounts["high"], [low]):
             return []
