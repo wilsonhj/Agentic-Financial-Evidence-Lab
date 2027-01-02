@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from psycopg import sql
+from psycopg.errors import ForeignKeyViolation
 from pydantic import Field
 
 from app.auth import TenantContext
@@ -172,9 +173,15 @@ def update_workspace(
         sets=sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(col)) for col in changes)
     )
     with tenant_connection(ctx) as conn:
-        row = conn.execute(
-            statement, (*changes.values(), workspace_id, expected_version)
-        ).fetchone()
+        try:
+            row = conn.execute(
+                statement, (*changes.values(), workspace_id, expected_version)
+            ).fetchone()
+        except ForeignKeyViolation as exc:
+            if exc.diag.constraint_name != "workspaces_active_scenario_fk":
+                raise
+            # Keep inaccessible and nonexistent revisions indistinguishable.
+            raise api_error(404, "NOT_FOUND", "Scenario not found.") from exc
         if row is None:
             exists = conn.execute(
                 "SELECT 1 FROM workspaces WHERE id = %s", (workspace_id,)
