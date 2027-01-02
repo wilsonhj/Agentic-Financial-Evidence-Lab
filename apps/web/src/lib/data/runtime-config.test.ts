@@ -55,6 +55,18 @@ describe("loadEvidenceRuntimeConfig", () => {
     });
   });
 
+  it("uses the Vercel service binding when FEL_API_BASE_URL is absent", () => {
+    const env = {
+      ...HTTP_ENV,
+      FEL_API_SERVICE_URL: "https://api-service.vercel.internal/",
+    } as Record<string, string>;
+    delete env.FEL_API_BASE_URL;
+    expect(loadEvidenceRuntimeConfig(env)).toMatchObject({
+      mode: "http",
+      baseUrl: "https://api-service.vercel.internal",
+    });
+  });
+
   it("rejects unsafe URLs, naive cutoffs, and invalid UUID scope values", () => {
     expect(() =>
       loadEvidenceRuntimeConfig({ ...HTTP_ENV, FEL_API_BASE_URL: "file:///etc/passwd" }),
