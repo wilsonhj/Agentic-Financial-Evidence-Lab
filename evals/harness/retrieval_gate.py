@@ -144,8 +144,14 @@ _NOT_EVALUABLE_REASON = (
 
 
 def _parse_dt(value: str) -> datetime:
-    text = value[:-1] + "+00:00" if value.endswith("Z") else value
-    return datetime.fromisoformat(text)
+    message = "as_of must be an ISO 8601 timestamp with an explicit UTC offset or Z"
+    try:
+        cutoff = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise GateBuildError(message) from exc
+    if cutoff.utcoffset() is None:
+        raise GateBuildError(message)
+    return cutoff
 
 
 def _file_sha256(path: Path) -> str:
@@ -192,13 +198,15 @@ def _accession_plans(
     future_as_of: dict[str, list[datetime]] = {}
     entity_of: dict[str, str] = {}
     for record in records:
+        # Validate every question before staging the corpus, including uncited ones.
+        cutoff = _parse_dt(record.get("as_of", ""))
         issuer = record.get("issuer", {})
         cited = {e["accession"] for e in record["evidence"]} | set(record["documents_reviewed"])
         for accession in cited:
-            cited_as_of.setdefault(accession, []).append(_parse_dt(record["as_of"]))
+            cited_as_of.setdefault(accession, []).append(cutoff)
             entity_of.setdefault(accession, _issuer_entity_id(issuer))
         for accession in record.get("future_revisions", []):
-            future_as_of.setdefault(accession, []).append(_parse_dt(record["as_of"]))
+            future_as_of.setdefault(accession, []).append(cutoff)
             entity_of.setdefault(accession, _issuer_entity_id(issuer))
 
     plans: dict[str, _AccessionPlan] = {}
