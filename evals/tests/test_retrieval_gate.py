@@ -294,8 +294,13 @@ def test_conflicting_stored_publication_instant_is_refused() -> None:
     url = retrieval_gate.ensure_retrieval_gate_database(TEST_DATABASE_URL)
     with psycopg.connect(url) as conn, conn.transaction(force_rollback=True):
         conn.execute("SET LOCAL TIME ZONE 'America/New_York'")
-        doc["_public_at"] = retrieval_gate._parse_dt("2026-11-01T06:30:00Z")
+        # Same fallback instant as 06:30Z, written in a different local day.
+        doc["_public_at"] = retrieval_gate._parse_dt("2026-10-31T23:30:00-07:00")
         retrieval_gate._insert_document(conn, accession, doc)
+        (midnight,) = conn.execute(
+            "SELECT published_at FROM documents WHERE id = %s", (doc["document_id"],)
+        ).fetchone()
+        assert midnight == retrieval_gate._parse_dt("2026-11-01T00:00:00Z")
         retrieval_gate._insert_document(conn, accession, doc)
         moved = {**doc, "_public_at": doc["_public_at"] + timedelta(days=30)}
         with pytest.raises(retrieval_gate.GateBuildError, match="already stored"):

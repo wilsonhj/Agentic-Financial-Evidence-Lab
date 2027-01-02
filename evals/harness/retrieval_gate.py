@@ -372,7 +372,7 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
             f"https://synthetic.invalid/retrieval-gate/{accession}",
             expected_hash,
             f"retrieval-gate/{doc['document_id']}",
-            public_at.replace(hour=0, minute=0, second=0, microsecond=0),
+            public_at.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0),
             public_at,
             public_at,
         ),
