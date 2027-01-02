@@ -228,6 +228,28 @@ _URL_USERINFO = re.compile(
 _QUOTED = re.compile(_quoted("lit_quote"))
 
 
+def _literal_masks(
+    text: str, credentials: list[tuple[int, int, str]]
+) -> Iterator[tuple[int, int, str]]:
+    """Pair visible quotes without letting a credential open a literal."""
+    chars = list(text)
+    for start, end, _ in credentials:
+        # Preserve offsets and line boundaries for the subsequent range merge.
+        chars[start:end] = re.sub(r"[^\r\n]", " ", text[start:end])
+    visible = "".join(chars)
+    pos = 0
+    for opener in re.finditer(r"""['"]""", visible):
+        start = opener.start()
+        if start < pos:
+            continue
+        # A line-tail mask can hide a closing delimiter. Only retry from an
+        # unmatched visible opener (at most one of each kind per line).
+        literal = _QUOTED.match(visible, start) or _QUOTED.match(text, start)
+        if literal:
+            pos = literal.end()
+            yield start, pos, "'[redacted]'"
+
+
 def _mask_credentials(message: str, *, mask_quotes: bool = False) -> str:
     """Combine overlapping masks before changing the original text.
 
@@ -241,13 +263,11 @@ def _mask_credentials(message: str, *, mask_quotes: bool = False) -> str:
         _assignment_masks(text),
         ((m.start(), m.end(), "[redacted]") for m in _AUTH_SCHEME.finditer(text)),
         ((m.end("scheme"), m.end() - 1, "[redacted]") for m in _URL_USERINFO.finditer(text)),
-        (
-            ((m.start(), m.end(), "'[redacted]'") for m in _QUOTED.finditer(text))
-            if mask_quotes
-            else ()
-        ),
         key=itemgetter(0),
     )
+    if mask_quotes:
+        credentials = list(masks)
+        masks = merge(credentials, _literal_masks(text, credentials), key=itemgetter(0))
     pieces: list[str] = []
     pos = 0
     for start, end, replacement in masks:

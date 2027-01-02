@@ -52,6 +52,20 @@ def test_strict_literal_mask_survives_line_tail_masking(credential: str) -> None
     assert redact_error_text(message) == "no numeric token in raw_value: '[redacted]'"
 
 
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_userinfo_quote_does_not_consume_a_later_document_delimiter(quote: str) -> None:
+    prefix = f"connect postgres://u:FAKE{quote}PW@host/db failed for "
+    masked = "connect postgres://[redacted]@host/db failed for "
+    literal = f"{quote}FIXTURE-DOCUMENT-TEXT{quote}"
+    assert redact_error_text(prefix + literal) == masked + "'[redacted]'"
+    assert redact_job_error_text(prefix + literal) == masked + literal
+
+
+def test_strict_literal_between_userinfo_quote_and_line_tail_is_masked() -> None:
+    message = "postgres://u:FAKE'PW@host/db failed for 'FIXTURE-DOCUMENT-TEXT password=FAKE'"
+    assert redact_error_text(message) == "postgres://[redacted]@host/db failed for '[redacted]'"
+
+
 @pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
 @pytest.mark.parametrize("key", ["api_key=", "Authorization: Bearer ", "Authorization: Basic "])
 def test_dsn_does_not_hide_a_later_credential_from_redaction(redact, key: str) -> None:
