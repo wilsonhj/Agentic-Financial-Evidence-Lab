@@ -9,6 +9,7 @@ as the rest of the suite (see ``evals/tests/conftest.py``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -136,6 +137,28 @@ def test_report_json_is_sorted_and_stable() -> None:
     assert first == second
 
 
+def test_revised_seed_isolates_accessions_and_their_evidence_ids() -> None:
+    record = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)[0]
+
+    def fixture(as_of: str) -> tuple[str, dict[str, Any]]:
+        records = [{**record, "as_of": as_of}]
+        digest = hashlib.sha256(json.dumps(records).encode()).hexdigest()
+        plans = retrieval_gate._accession_plans(
+            records, corpus_version_id=retrieval_gate._corpus_version_id(digest)
+        )
+        _, spans = retrieval_gate._build_json_corpus(records, plans)
+        documents = retrieval_gate._accession_documents(records, plans, spans)
+        return next(iter(documents.items()))
+
+    accession, first = fixture("2026-05-28T20:06:39Z")
+    revised_accession, revised = fixture("2026-06-27T20:06:39Z")
+    assert first["_public_at"] != revised["_public_at"]
+    assert accession != revised_accession
+    for key in ("document_id", "document_version_id", "_section_id"):
+        assert first[key] != revised[key]
+    assert first["source_spans"][0]["id"] != revised["source_spans"][0]["id"]
+
+
 def test_live_provider_is_refused_before_any_work(tmp_path: Path) -> None:
     out = tmp_path / "report.json"
     code = retrieval_gate.main(["--provider", "live", "--out", str(out)])
@@ -191,6 +214,34 @@ def test_cli_end_to_end_is_deterministic_and_matches_golden(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
+def test_building_a_revised_seed_preserves_the_original_index_cutoff(tmp_path: Path) -> None:
+    assert TEST_DATABASE_URL is not None
+    record = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)[0]
+    url = retrieval_gate.ensure_retrieval_gate_database(TEST_DATABASE_URL)
+    with psycopg.connect(url, autocommit=True) as conn:
+
+        def build(as_of: str) -> retrieval_gate.BuiltCorpus:
+            seed = tmp_path / "questions.jsonl"
+            seed.write_text(json.dumps({**record, "as_of": as_of}) + "\n")
+            return retrieval_gate.build_and_index_corpus(
+                conn,
+                retrieval_gate.load_seed(seed),
+                questions_sha256=retrieval_gate._file_sha256(seed),
+            )
+
+        first = build("2026-05-28T20:06:39Z")
+        revised = build("2026-06-27T20:06:39Z")
+        for built in (first, revised):
+            result = retrieval_gate.run_question(
+                conn,
+                built.manifest_entries[0],
+                index_version_id=built.index_version_id,
+                corpus_version_id=built.corpus_version_id,
+            )
+            assert result.outcome == QuestionOutcome(recall_at_10=Decimal(1), temporal_ok=True)
+
+
+@pytest.mark.skipif(TEST_DATABASE_URL is None, reason="TEST_DATABASE_URL not configured")
 def test_temporal_gate_detects_a_same_day_publication_leak(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -201,7 +252,10 @@ def test_temporal_gate_detects_a_same_day_publication_leak(
     """
     assert TEST_DATABASE_URL is not None
     records = retrieval_gate.load_seed(retrieval_gate.DEFAULT_QUESTIONS)
-    plans = retrieval_gate._accession_plans(records)
+    digest = retrieval_gate._file_sha256(retrieval_gate.DEFAULT_QUESTIONS)
+    plans = retrieval_gate._accession_plans(
+        records, corpus_version_id=retrieval_gate._corpus_version_id(digest)
+    )
     quoted = {evidence["accession"] for record in records for evidence in record["evidence"]}
     public_at = [plans[accession].public_at for accession in quoted]
     traps = {
