@@ -13,8 +13,8 @@
 
 Source references verified against commit `437ce55`.
 
-The current producer target is `extraction-workflow/v3`; follow the
-[signed guidance range rollout](guidance-range-policy-migration.md). The v2
+The current producer target is `extraction-workflow/v4`; follow the
+[normalizer cutover](guidance-range-policy-migration.md#normalizer-cutover). The v2
 instructions below describe the original unit-policy release and remain relevant
 only to its pinned historical runs. `unit-comparison/v1` is unchanged.
 

@@ -247,7 +247,7 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
         match.group("close_bare") is not None or match.group("close_suffixed") is not None
     )
     if negated or parenthesized:
-        value = -abs(value)
+        value = value.copy_negate()
     if value > 0:
         sign = "positive"
     elif value < 0:
@@ -259,8 +259,9 @@ def parse_numeric(raw_value: str) -> tuple[Decimal, int, str]:
 
 def format_decimal(value: Decimal) -> str:
     """Normalize Decimal to a contract decimal-string (no exponent, no float)."""
-    normalized = value.normalize() if value != 0 else Decimal("0")
-    text = format(normalized, "f")
+    if value.is_zero():
+        return "0"
+    text = format(value, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return text or "0"
