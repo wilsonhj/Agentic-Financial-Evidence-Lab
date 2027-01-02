@@ -6714,10 +6714,31 @@ def test_a_fact_lies_in_one_section_when_a_heading_opens_in_it() -> None:
     ):
         parsed = _parse(fact(content))  # It checks the section of each span.
         assert [section.heading for section in parsed.sections][1:] == titles
-        (found,), last = parsed.facts, parsed.sections[-1]
-        assert found.section_id == last.id and last.start_char == found.start_char
+        (found,), first = parsed.facts, parsed.sections[1]
+        assert found.section_id == first.id and first.start_char == found.start_char
+        (after,) = (span for span in parsed.spans if span.text == "After.")
+        assert after.section_id == parsed.sections[-1].id
     (found,) = _parse(f"{_IX_HEADER}<p>x</p>{_FACT.format('7<h2>Results<div>8</div>')}").facts
     assert found.raw_text.startswith("7")
+
+
+@pytest.mark.parametrize(
+    ("content", "title"),
+    [
+        (f"0<h2>Results</h2><p>Up.</p>{_ROW}<h2>Costs</h2><p>Down.</p>", "Results"),
+        (f"0<h2>Results</h2><p>Up.</p><h2>Costs</h2>{_ROW}", "Results"),
+        (f"0{_ROW}<p>Up.</p><h2>Costs</h2><p>Down.</p>", "Costs"),
+        (f"{_ROW}<p>Up.</p><h2>Costs</h2><p>Down.</p>", "Costs"),
+    ],
+)
+def test_a_table_in_a_fact_that_holds_headings_keeps_its_rows(content: str, title: str) -> None:
+    fact = _FACT.replace(">{", ' format="ixt:fixed-zero">{').format(content)
+    parsed = _parse(f"{_IX_HEADER}<h2>First</h2><p>Before.</p>{fact}<p>After.</p>{_ROW}")
+    titles = {section.id: section.heading for section in parsed.sections}
+    found = {span.text: titles[span.section_id] for span in parsed.spans}
+    assert found["Up."] == title and found["Before."] == "First" and found["After."] == "Costs"
+    rows = [titles[span.section_id] for span in parsed.spans if span.text == "Cash 12"]
+    assert rows == [title, "Costs"] == [titles[table.section_id] for table in parsed.tables]
 
 
 def test_a_heading_left_open_takes_only_the_text_before_its_first_block() -> None:

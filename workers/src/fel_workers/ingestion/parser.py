@@ -6686,11 +6686,9 @@ def parse_filing(
             start, end = whole_facts[-1][0], max(end, whole_facts.pop()[1])
         whole_facts.append((start, end))
 
-    def section_start(start: int) -> int:
-        # A section that a heading starts inside a fact takes in the whole fact.
+    def fact_around(start: int) -> tuple[int, int] | None:
         before = bisect_right(whole_facts, start, key=lambda found: found[0]) - 1
-        inside = before >= 0 and start < whole_facts[before][1]
-        return whole_facts[before][0] if inside else start
+        return whole_facts[before] if before >= 0 and start < whole_facts[before][1] else None
 
     total = len(text)
     section_ids: list[str] = []
@@ -6698,10 +6696,15 @@ def parse_filing(
     ordered = parser.sections
     for section in ordered:
         section_ids.append(str(uuid.uuid5(ID_NAMESPACE, f"{seed}|section|{section.order}")))
+    # A fact lies in one section: that of the first heading in it. Those of others follow it.
+    starts = [0]
+    for before, section in itertools.pairwise(ordered):
+        fact_range = fact_around(section.start_char)
+        if fact_range is None:
+            starts.append(section.start_char)
+        else:
+            starts.append(fact_range[before.start_char >= fact_range[0] and len(starts) > 1])
     for index, section in enumerate(ordered):
-        next_start = total
-        if index + 1 < len(ordered):
-            next_start = section_start(ordered[index + 1].start_char)
         parent_id = section_ids[section.parent_index] if section.parent_index is not None else None
         sections.append(
             Section(
@@ -6710,13 +6713,12 @@ def parse_filing(
                 heading=section.heading,
                 heading_path=section.heading_path,
                 order=section.order,
-                start_char=section_start(section.start_char) if index else 0,
-                end_char=next_start,
+                start_char=starts[index],
+                end_char=starts[index + 1] if index + 1 < len(starts) else total,
             )
         )
 
     span_by_range: dict[tuple[int, int], SourceSpan] = {}
-    starts = [section.start_char for section in sections]
 
     def section_at(start: int) -> Section:
         # A heading starts its section where it opens, but only once it ends.
@@ -6752,6 +6754,10 @@ def parse_filing(
             if table.heading_start is None
             else section_at(table.heading_start)
         )
+        if table.row_ranges:
+            fact_range = fact_around(_trim_range(text, *table.row_ranges[0])[0])
+            if fact_range is not None:
+                table_section = section_at(fact_range[0])
         tables.append(
             ExtractedTable(
                 id=str(table_id),
