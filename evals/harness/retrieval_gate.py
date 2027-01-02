@@ -378,7 +378,7 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
         raise GateBuildError(
             f"filing {accession} is already stored with different content. Use a fresh database."
         )
-    if stored != public_at:
+    if stored.astimezone(UTC) != public_at.astimezone(UTC):
         raise GateBuildError(
             f"filing {accession} is already stored with publication instant "
             f"{stored.isoformat()}, not {public_at.isoformat()}: an earlier gate version "

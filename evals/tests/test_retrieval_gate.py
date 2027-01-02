@@ -262,6 +262,8 @@ def test_conflicting_stored_publication_instant_is_refused() -> None:
     accession, doc = next(iter(retrieval_gate._accession_documents(records, plans, spans).items()))
     url = retrieval_gate.ensure_retrieval_gate_database(TEST_DATABASE_URL)
     with psycopg.connect(url) as conn, conn.transaction(force_rollback=True):
+        conn.execute("SET LOCAL TIME ZONE 'America/New_York'")
+        doc["_public_at"] = retrieval_gate._parse_dt("2026-11-01T06:30:00Z")
         retrieval_gate._insert_document(conn, accession, doc)
         retrieval_gate._insert_document(conn, accession, doc)
         moved = {**doc, "_public_at": doc["_public_at"] + timedelta(days=30)}
