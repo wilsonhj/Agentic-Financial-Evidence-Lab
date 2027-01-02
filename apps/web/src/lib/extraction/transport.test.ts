@@ -132,6 +132,8 @@ describe("extraction action and stream integrity", () => {
     [401, "UNAUTHORIZED"],
     [403, "FORBIDDEN"],
     [500, "INTEGRITY_ERROR"],
+    [503, "INVALID_RESPONSE"],
+    [502, "DATABASE_UNAVAILABLE"],
   ])("keeps typed upstream HTTP %i errors fatal", async (status, code) => {
     const fetcher = vi.fn(async () =>
       Response.json(
@@ -179,7 +181,7 @@ describe("extraction action and stream integrity", () => {
     expect(fetcher).toHaveBeenCalledOnce();
     expect(wait).not.toHaveBeenCalled();
   });
-  it.each([502, 503, 504])("retries a real proxied gateway HTTP %i and resumes", async (status) => {
+  it.each([502, 503, 504, "database"] as const)("resumes after %s outage", async (status) => {
     const terminal = {
       schema_version: "extraction-event/v1",
       id: 8,
@@ -192,10 +194,22 @@ describe("extraction action and stream integrity", () => {
     const fetcher = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(new ReadableStream({ cancel }), {
-          status,
-          headers: { "content-type": "text/html" },
-        }),
+        status === "database"
+          ? Response.json(
+              {
+                error: {
+                  code: "DATABASE_UNAVAILABLE",
+                  message: "Unavailable",
+                  request_id: "test",
+                  details: { retryable: true },
+                },
+              },
+              { status: 503 },
+            )
+          : new Response(new ReadableStream({ cancel }), {
+              status,
+              headers: { "content-type": "text/html" },
+            }),
       )
       .mockResolvedValueOnce(
         new Response(`id: 8\ndata: ${JSON.stringify(terminal)}\n\n`, {
@@ -223,7 +237,7 @@ describe("extraction action and stream integrity", () => {
     expect(seen).toEqual([8]);
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(wait).toHaveBeenCalledOnce();
-    expect(cancel).toHaveBeenCalledOnce();
+    if (status !== "database") expect(cancel).toHaveBeenCalledOnce();
     expect(
       fetcher.mock.calls.map(([, init]) => new Headers(init.headers).get("last-event-id")),
     ).toEqual(["7", "7"]);

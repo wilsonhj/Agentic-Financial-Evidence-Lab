@@ -468,6 +468,9 @@ class ThrottledRetryingClient:
                     return decoded, receipt
                 finally:
                     response.close()
+            except httpx.DecodingError as exc:
+                last_error = f"decoding error: {self._scrub(str(exc), secrets)}"
+                continue
             except httpx.TransportError as exc:
                 last_error = f"transport error: {self._scrub(str(exc), secrets)}"
                 continue

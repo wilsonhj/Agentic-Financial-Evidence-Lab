@@ -99,6 +99,27 @@ changes, filings keep their old parse until they are ingested again:
 4. Publish a corpus version with the new document versions and rebuild its
    index. Published corpus versions keep serving the old parse.
 
+## Quarantined ingestion
+
+A quarantined filing-fetch job is not a clean success. The worker dead-letters
+it as `failed` with `error.error.code = 'INGESTION_QUARANTINED'`. The message
+carries the stable quarantine reason code, while filing text and the full
+diagnostic stay in the internal `ingestion_quarantine` table. The job does not
+retry under unchanged parser/normalizer versions. Operators can measure
+quarantines from the queue without reading filing content, for example:
+
+```sql
+SELECT count(*)
+FROM jobs
+WHERE status = 'failed'
+  AND error -> 'error' ->> 'code' = 'INGESTION_QUARANTINED';
+```
+
+Recovery is the versioned re-ingest path above: deploy the fixed worker with
+bumped versions, stop old workers, then enqueue discovery. The versioned fetch
+key queues each filing once more, and the ingestion ledger prevents repeat runs
+from duplicating versions that already succeeded.
+
 ## Job lifecycle
 
 ```mermaid

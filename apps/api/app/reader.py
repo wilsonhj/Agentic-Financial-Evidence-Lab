@@ -1,21 +1,23 @@
 """Composite version-pinned evidence reader (ADR-0005).
 
 The endpoint assembles one cutoff-safe database snapshot, selects exactly one
-parsed version per visible filing, and verifies canonical section/span
-provenance before returning it. A corrupt or unavailable canonical object is
-an integrity failure; the API never serves unverifiable evidence.
+parsed version per visible filing, and verifies the canonical object content
+address plus section/span provenance before returning evidence. A corrupt or
+unavailable canonical object is an integrity failure; the API never serves
+unverifiable evidence.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from psycopg import Connection
 from pydantic import AwareDatetime
 
@@ -33,6 +35,7 @@ router = APIRouter(prefix="/v1", tags=["corpus"])
 _TARGET_DOCUMENT_SQL = """
     SELECT id, entity_id, form, accession, source_url, content_hash,
            published_at, filed_at, period_start, period_end, ingested_at,
+           accepted_at, public_at, public_at_basis, timestamp_precision,
            valid_from, valid_to
     FROM documents
     WHERE id = %s AND GREATEST(COALESCE(public_at, published_at), published_at) <= %s
@@ -72,6 +75,7 @@ MAX_FACTS = 10000
 MAX_CANONICAL_BYTES = 16 * 1024 * 1024
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_VERIFIED_BYTES = 32 * 1024 * 1024
+_CANONICAL_TEXT_KEY = re.compile(r"^text/sha256/([0-9a-f]{64})$")
 
 _LATEST_PARSED_SQL = """
     SELECT id, document_id, parser_version, normalizer_version,
@@ -178,16 +182,52 @@ def _bound(count: int, limit: int, resource: str, kind: str) -> None:
         raise _too_large(resource, kind, limit)
 
 
-def _json_bytes(body: Any, resource: str, budget: int = MAX_RESPONSE_BYTES) -> int:
-    total = 0
-    for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(body):
-        total += len(chunk.encode("utf-8"))
-        _bound(total, budget, resource, "response_bytes")
-    return total
+def _encode_json(body: Any) -> bytes:
+    return json.dumps(
+        body,
+        ensure_ascii=False,
+        allow_nan=False,
+        indent=None,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _reader_response_bytes(
+    *,
+    as_of: str,
+    corpus_version_id: str | None,
+    selection_policy: str,
+    document: bytes,
+    siblings: list[bytes],
+    sibling_page: dict[str, Any] | None,
+    resource: str,
+) -> bytes:
+    parts = [
+        b'{"as_of":',
+        _encode_json(as_of),
+        b',"corpus_version_id":',
+        _encode_json(corpus_version_id),
+        b',"selection_policy":',
+        _encode_json(selection_policy),
+        b',"document":',
+        document,
+        b',"siblings":[',
+        b",".join(siblings),
+        b"]",
+    ]
+    if sibling_page is not None:
+        parts.extend((b',"sibling_page":', _encode_json(sibling_page)))
+    parts.append(b"}")
+    payload = b"".join(parts)
+    _bound(len(payload), MAX_RESPONSE_BYTES, resource, "response_bytes")
+    return payload
 
 
 def _read_canonical_text(key: str, resource: str = "canonical_object") -> str:
-    """Read one immutable canonical object without allowing path traversal."""
+    """Read one immutable canonical object and verify its content address."""
+    address = _CANONICAL_TEXT_KEY.fullmatch(key)
+    if address is None:
+        raise _integrity_error("invalid_canonical_text_key")
     configured_root = settings().storage_dir
     if not configured_root:
         raise _integrity_error("canonical_text_storage_unavailable")
@@ -199,6 +239,8 @@ def _read_canonical_text(key: str, resource: str = "canonical_object") -> str:
         with candidate.open("rb") as source:
             raw = source.read(MAX_CANONICAL_BYTES + 1)
         _bound(len(raw), MAX_CANONICAL_BYTES, resource, "canonical_bytes")
+        if hashlib.sha256(raw).hexdigest() != address.group(1):
+            raise _integrity_error("canonical_text_hash_mismatch")
         return raw.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise _integrity_error("canonical_text_unavailable") from exc
@@ -411,17 +453,20 @@ def _build_document_block(
     return block
 
 
-def _close_fact_links(blocks: list[dict[str, Any]]) -> None:
-    """Expose optional duplicate/restatement links only when response-local."""
+def _close_fact_links(blocks: list[dict[str, Any]]) -> list[bool]:
+    """Expose response-local links only; report blocks mutated by that closure."""
     fact_ids = {fact["id"] for block in blocks for fact in block["facts"]}
-    for block in blocks:
+    changed = [False for _ in blocks]
+    for index, block in enumerate(blocks):
         for fact in block["facts"]:
             for link in ("duplicate_of", "restates"):
                 if link in fact and fact[link] not in fact_ids:
+                    changed[index] = True
                     del fact[link]
+    return changed
 
 
-@router.get("/documents/{document_id}/reader")
+@router.get("/documents/{document_id}/reader", response_model=dict[str, Any])
 def get_document_reader(
     document_id: uuid.UUID,
     ctx: Annotated[TenantContext, Depends(get_tenant_context)],
@@ -432,7 +477,7 @@ def get_document_reader(
     sibling_limit: Annotated[int | None, Query(ge=1, le=20)] = None,
     sibling_cursor: Annotated[str | None, Query(max_length=2048)] = None,
     sibling_order: Annotated[Order | None, Query()] = None,
-) -> dict[str, Any]:
+) -> Response:
     """Complete target evidence plus explicitly bounded related evidence."""
     continuation = decode_cursor(sibling_cursor) if sibling_cursor is not None else None
     if continuation and (
@@ -477,8 +522,11 @@ def get_document_reader(
         if sibling_cursor is not None:
             decode_cursor(sibling_cursor, request_scope)
         target_block = _build_document_block(conn, target, target_version, include_sections=True)
-        budget = _json_bytes(target_block, str(document_id))
+        serialized_target = _encode_json(target_block)
+        budget = len(serialized_target)
+        _bound(budget, MAX_RESPONSE_BYTES, str(document_id), "response_bytes")
         sibling_blocks: list[dict[str, Any]] = []
+        serialized_siblings: list[bytes] = []
         page = None
         if include_siblings:
             params: tuple[Any, ...] = (target["entity_id"], document_id, effective_as_of)
@@ -514,8 +562,16 @@ def get_document_reader(
                         "canonical_text_key": sibling["canonical_text_key"],
                     }
                 block = _build_document_block(conn, sibling, version, include_sections=False)
-                budget += _json_bytes(block, str(sibling["id"]), MAX_RESPONSE_BYTES - budget)
+                serialized = _encode_json(block)
+                _bound(
+                    len(serialized),
+                    MAX_RESPONSE_BYTES - budget,
+                    str(sibling["id"]),
+                    "response_bytes",
+                )
+                budget += len(serialized)
                 sibling_blocks.append(block)
+                serialized_siblings.append(serialized)
         else:
             page = {
                 "limit": sibling_limit or 10,
@@ -524,15 +580,24 @@ def get_document_reader(
                 "next_cursor": None,
                 "previous_cursor": None,
             }
-        _close_fact_links([target_block, *sibling_blocks])
-    body = {
-        "as_of": effective_as_of.isoformat(),
-        "corpus_version_id": str(corpus_version_id) if corpus_version_id else None,
-        "selection_policy": "corpus_pinned" if corpus_version_id else "latest_parsed",
-        "document": target_block,
-        "siblings": sibling_blocks,
-    }
-    if page is not None:
-        body["sibling_page"] = {"scope": "page" if include_siblings else "excluded", **page}
-    _json_bytes(body, str(document_id))
-    return body
+        blocks = [target_block, *sibling_blocks]
+        changed_blocks = _close_fact_links(blocks)
+    if changed_blocks[0]:
+        serialized_target = _encode_json(target_block)
+    for index, block in enumerate(sibling_blocks, start=1):
+        if changed_blocks[index]:
+            serialized_siblings[index - 1] = _encode_json(block)
+    payload = _reader_response_bytes(
+        as_of=effective_as_of.isoformat(),
+        corpus_version_id=str(corpus_version_id) if corpus_version_id else None,
+        selection_policy="corpus_pinned" if corpus_version_id else "latest_parsed",
+        document=serialized_target,
+        siblings=serialized_siblings,
+        sibling_page=(
+            {"scope": "page" if include_siblings else "excluded", **page}
+            if page is not None
+            else None
+        ),
+        resource=str(document_id),
+    )
+    return Response(content=payload, media_type="application/json")

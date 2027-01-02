@@ -5,7 +5,7 @@ import { fixtureEvidenceSource } from "../lib/data";
 import { linkAmendments } from "../lib/amendments";
 import { duplicateGroupIndex, groupDuplicateFacts } from "../lib/facts";
 import { loadReaderData, type ReaderData } from "../lib/reader-loader";
-import { DOC_10Q_ID } from "../lib/fixtures/synthetic-filing";
+import { DOC_10Q_ID, LONG_DIMENSIONED_CONCEPT } from "../lib/fixtures/synthetic-filing";
 import { FactPanel, type FactPanelProps } from "./FactPanel";
 
 async function readyData(documentId: string): Promise<ReaderData> {
@@ -45,6 +45,19 @@ describe("FactPanel rendering", () => {
     expect(markup).toContain("Revenue");
     expect(markup).toContain("Diluted EPS");
     expect(markup).toContain(`(${propsFor(data).facts.length} in this filing)`);
+  });
+
+  it("adds word-break opportunities to an unlabeled long concept heading", async () => {
+    const data = await readyData(DOC_10Q_ID);
+    const markup = renderToStaticMarkup(<FactPanel {...propsFor(data)} />);
+    const headings = [...markup.matchAll(/<h3>(.*?)<\/h3>/g)].map((match) => match[1] ?? "");
+    const longHeading = headings.find((heading) =>
+      heading.replaceAll("<wbr/>", "").includes("meridian:RevenueFromContract"),
+    );
+
+    expect(longHeading).toBeDefined();
+    expect(longHeading).toContain("<wbr/>");
+    expect(longHeading?.replaceAll("<wbr/>", "")).toBe(LONG_DIMENSIONED_CONCEPT);
   });
 
   it("shows the empty state when no fact matches the current selection", async () => {

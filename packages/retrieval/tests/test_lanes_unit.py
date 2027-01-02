@@ -102,6 +102,39 @@ def test_dense_lane_sets_iterative_scan() -> None:
 
 
 @pytest.mark.parametrize(
+    "override",
+    [
+        {"entity_id": "22222222-2222-4222-8222-222222222222"},
+        {"document_ids": ("33333333-3333-4333-8333-333333333333",)},
+    ],
+)
+def test_dense_lane_uses_exact_scan_for_entity_or_document_filters(
+    override: dict[str, Any],
+) -> None:
+    conn = FakeConn()
+    dense_lane(conn, _base_query(**override))
+    sql, _ = conn.select_call()
+    assert "filtered AS MATERIALIZED" in sql
+    assert "(re.embedding <=> v.qv) AS distance" in sql
+    assert "filtered.embedding" not in sql
+    assert "filtered.distance AS distance" in sql
+    assert "ORDER BY filtered.distance ASC, filtered.id ASC" in sql
+
+
+def test_dense_lane_keeps_hnsw_shape_without_entity_or_document_filters() -> None:
+    conn = FakeConn()
+    dense_lane(
+        conn,
+        _base_query(corpus_version_id="44444444-4444-4444-8444-444444444444"),
+    )
+    sql, _ = conn.select_call()
+    assert "filtered AS MATERIALIZED" not in sql
+    assert "(re.embedding <=> v.qv) AS distance" in sql
+    assert "ORDER BY distance ASC, ri.id ASC" in sql
+    assert "corpus_version_documents" in sql
+
+
+@pytest.mark.parametrize(
     "lane_fn, expected_kind",
     [(lexical_lane, None), (facts_lane, "fact"), (tables_lane, "table_row")],
 )

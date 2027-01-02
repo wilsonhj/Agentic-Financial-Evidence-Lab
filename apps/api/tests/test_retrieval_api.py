@@ -79,6 +79,7 @@ def _seed_indexed_workspace(
     org_id: str,
     *,
     embedding_provider: str = _PROVIDER,
+    embedding_model: str = _MODEL,
     more_facts: Sequence[tuple[str, str | None]] = (),
 ) -> dict[str, str]:
     """Seed one entity's corpus, publish an active index, create a workspace.
@@ -218,7 +219,7 @@ def _seed_indexed_workspace(
     spec = make_index_version_spec(
         corpus_version_id=corpus_version_id,
         embedding_provider=embedding_provider,
-        embedding_model=_MODEL,
+        embedding_model=embedding_model,
     )
     build_and_publish(
         conn, spec=spec, corpus=corpus, provider=MockEmbeddingProvider(512), activate=True
@@ -506,13 +507,21 @@ def test_question_containing_refuse_still_answers(
     assert trace["events"][-1]["type"] == "run_completed"
 
 
-@pytest.mark.parametrize("invalid_kind", ["schema", "unknown_citation"])
+@pytest.mark.parametrize(
+    ("invalid_kind", "expected_code"),
+    [
+        ("schema", "CLAIMS_OUTPUT_SCHEMA_INVALID"),
+        ("unknown_citation", "UNKNOWN_CONTEXT_ITEM"),
+        ("scale_12", "CLAIM_NUMERIC_SCALE_UNSUPPORTED"),
+    ],
+)
 def test_invalid_generation_abstains_with_usage_and_retrieval_trace(
     client: TestClient,
     org: tuple[str, str],
     seeded: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     invalid_kind: str,
+    expected_code: str,
 ) -> None:
     from dataclasses import replace
 
@@ -535,6 +544,13 @@ def test_invalid_generation_abstains_with_usage_and_retrieval_trace(
                     ],
                     "abstain": None,
                 }
+            elif invalid_kind == "scale_12":
+                assert result.parsed is not None
+                parsed = result.parsed
+                numeric = next(
+                    claim["numeric"] for claim in parsed["claims"] if claim["numeric"] is not None
+                )
+                numeric["scale"] = 12
             return replace(result, parsed=parsed, input_tokens=17, output_tokens=9)
 
     monkeypatch.setattr(retrieval, "MockStructuredLLMProvider", InvalidProvider)
@@ -550,9 +566,7 @@ def test_invalid_generation_abstains_with_usage_and_retrieval_trace(
     assert event["type"] == "run_abstained"
     assert {key: event["payload"][key] for key in ("reason", "code")} == {
         "reason": "generation_contract_invalid",
-        "code": (
-            "CLAIMS_OUTPUT_SCHEMA_INVALID" if invalid_kind == "schema" else "UNKNOWN_CONTEXT_ITEM"
-        ),
+        "code": expected_code,
     }
     generation = event["payload"]["generation"]
     assert {key: generation[key] for key in ("provider", "model", "estimated_cost_usd")} == {
@@ -768,8 +782,15 @@ def _run_row(db_url: str, run_id: str) -> dict[str, Any]:
 def test_unknown_pinned_provider_persists_failed_run(
     client: TestClient, org: tuple[str, str], db_url: str
 ) -> None:
+    provider = "openai FAKE-PROVIDER-PIN"
+    model = "embed FAKE-MODEL-PIN password=FAKE-EMBEDDED-SECRET"
     with psycopg.connect(db_url, autocommit=True) as conn:
-        seeded = _seed_indexed_workspace(conn, org[0], embedding_provider="openai")
+        seeded = _seed_indexed_workspace(
+            conn,
+            org[0],
+            embedding_provider=provider,
+            embedding_model=model,
+        )
 
     created = _create(client, org, seeded["workspace_id"])
 
@@ -783,6 +804,15 @@ def test_unknown_pinned_provider_persists_failed_run(
     assert trace.status_code == 200, trace.text
     assert trace.json()["status"] == "failed"
     assert "generation" not in trace.json()["events"][-1]["payload"]
+
+    exposed = "\n".join(
+        [
+            str(row["error"]),
+            str(trace.json()["events"][-1]["payload"]["error"]),
+        ]
+    )
+    for marker in (provider, model, "FAKE-PROVIDER-PIN", "FAKE-MODEL-PIN", "FAKE-EMBEDDED-SECRET"):
+        assert marker not in exposed
 
 
 def test_lane_failure_persists_failed_run(

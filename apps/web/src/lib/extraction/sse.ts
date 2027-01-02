@@ -21,8 +21,8 @@ async function retryableResponse(response: Response): Promise<boolean> {
     await response.body?.cancel().catch(() => {});
     return [502, 503, 504].includes(response.status);
   }
-  // The proxy also uses 502 for invalid upstream data. Only its explicit
-  // outage envelope is retryable; never turn protocol/integrity errors into retries.
+  // The proxy also uses 502 for invalid upstream data. Only retry explicit
+  // gateway outages and the API's database outage on this read-only stream.
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let text = "",
@@ -44,7 +44,11 @@ async function retryableResponse(response: Response): Promise<boolean> {
     } catch {
       throw new InvalidStream("Malformed extraction error");
     }
-    return guards.error(data) && data.error.code === "UPSTREAM_UNAVAILABLE";
+    return (
+      guards.error(data) &&
+      (data.error.code === "UPSTREAM_UNAVAILABLE" ||
+        (response.status === 503 && data.error.code === "DATABASE_UNAVAILABLE"))
+    );
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();

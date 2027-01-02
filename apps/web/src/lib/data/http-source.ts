@@ -138,8 +138,15 @@ function assertDocumentMeta(value: unknown, path: string): asserts value is Docu
   }
   assertTimestamp(meta.published_at, `${path}.published_at`);
   assertTimestamp(meta.ingested_at, `${path}.ingested_at`);
+  if (meta.accepted_at !== undefined) assertTimestamp(meta.accepted_at, `${path}.accepted_at`);
+  if (meta.public_at !== undefined) assertTimestamp(meta.public_at, `${path}.public_at`);
+  if ((meta.public_at === undefined) !== (meta.public_at_basis === undefined)) {
+    throw new EvidenceContractError(`${path}.public_at and public_at_basis must appear together`);
+  }
   for (const key of [
     "form",
+    "public_at_basis",
+    "timestamp_precision",
     "filed_at",
     "period_start",
     "period_end",
@@ -148,6 +155,12 @@ function assertDocumentMeta(value: unknown, path: string): asserts value is Docu
   ] as const) {
     optionalString(meta[key], `${path}.${key}`);
   }
+}
+
+function visibilityTimestamp(meta: DocumentMeta): number {
+  const publishedAt = Date.parse(meta.published_at);
+  if (meta.public_at === undefined) return publishedAt;
+  return Math.max(Date.parse(meta.public_at), publishedAt);
 }
 
 function assertSpan(value: unknown, path: string): asserts value is SourceSpan {
@@ -300,7 +313,7 @@ function validateReaderResponse(
   }
 
   const cutoff = Date.parse(effectiveAsOf);
-  if (Date.parse(document.meta.published_at) > cutoff) {
+  if (visibilityTimestamp(document.meta) > cutoff) {
     throw new EvidenceContractError("target document is newer than the effective cutoff");
   }
 
@@ -317,7 +330,7 @@ function validateReaderResponse(
       throw new EvidenceContractError(`${siblingPath} is not a unique same-entity sibling`);
     }
     siblingIds.add(sibling.meta.id);
-    if (Date.parse(sibling.meta.published_at) > cutoff) {
+    if (visibilityTimestamp(sibling.meta) > cutoff) {
       throw new EvidenceContractError(`${siblingPath} is newer than the effective cutoff`);
     }
   }
@@ -455,7 +468,7 @@ export class HttpEvidenceSource implements EvidenceSource {
       if (
         value.entity_id !== entityId ||
         ids.has(value.id) ||
-        (this.asOf && Date.parse(value.published_at) > Date.parse(this.asOf))
+        (this.asOf && visibilityTimestamp(value) > Date.parse(this.asOf))
       ) {
         throw new EvidenceContractError(
           "document page violates entity, uniqueness or cutoff scope",
@@ -502,7 +515,7 @@ export class HttpEvidenceSource implements EvidenceSource {
     assertDocumentMeta(meta, "document metadata");
     if (meta.id !== documentId) throw new EvidenceContractError("metadata document differs");
     const cutoff = scope.asOf ?? this.asOf;
-    if (cutoff && Date.parse(meta.published_at) > Date.parse(cutoff)) return null;
+    if (cutoff && visibilityTimestamp(meta) > Date.parse(cutoff)) return null;
     return meta;
   }
 

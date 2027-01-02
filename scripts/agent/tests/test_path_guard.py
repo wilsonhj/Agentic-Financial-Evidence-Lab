@@ -195,8 +195,18 @@ def test_canonical_case_uses_the_on_disk_spelling(
     )
 
 
-def test_canonical_case_keeps_a_new_file_on_a_case_sensitive_filesystem(tmp_path: Path) -> None:
+def test_canonical_case_keeps_a_new_file_on_a_case_sensitive_filesystem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (tmp_path / "AGENTS.md").write_text("x", encoding="utf-8")
+    # Model a case-sensitive lookup even when the host volume folds case.
+    real_lexists = os.path.lexists
+
+    def case_sensitive_lexists(path: str) -> bool:
+        parent, name = os.path.split(path)
+        return real_lexists(path) and name in os.listdir(parent)
+
+    monkeypatch.setattr(guard.os.path, "lexists", case_sensitive_lexists)
     assert guard.canonical_case(str(tmp_path / "agents.md")) == str(tmp_path / "agents.md")
 
 

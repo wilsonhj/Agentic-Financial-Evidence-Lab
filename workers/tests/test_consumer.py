@@ -17,12 +17,21 @@ import pytest
 
 from fel_providers.mocks import MockStorageProvider, MockStructuredLLMProvider
 from fel_workers import consumer, queue
-from fel_workers.consumer import entity_id_for_cik, handle_sec_filing_fetch, run_worker
+from fel_workers.consumer import (
+    INGESTION_QUARANTINED_JOB_CODE,
+    entity_id_for_cik,
+    handle_sec_filing_fetch,
+    run_worker,
+)
 from fel_workers.extraction.handler import JOB_KIND_EXTRACTION_RUN
+from fel_workers.ingestion import discovery, pipeline
 from fel_workers.ingestion.discovery import (
     JOB_KIND_SEC_DISCOVERY,
     JOB_KIND_SEC_FILING_FETCH,
+    fetch_job_key,
+    run_discovery_job,
 )
+from fel_workers.ingestion.errors import ParseError, ReasonCode
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
@@ -52,6 +61,11 @@ class FixtureSecClient:
 class ExplodingSecClient(FixtureSecClient):
     def fetch_document(self, url: str) -> bytes:
         raise RuntimeError("synthetic transport failure")
+
+
+class MalformedSecClient(FixtureSecClient):
+    def fetch_document(self, url: str) -> bytes:
+        return b"\xff"
 
 
 def test_entity_id_for_cik_is_deterministic() -> None:
@@ -163,6 +177,227 @@ def test_handler_exception_requeues_until_attempts_exhausted(
     assert row[0] == "failed"
     assert row[1] == 2
     assert "synthetic transport failure" in row[2]["error"]["message"]
+
+
+def test_quarantined_fetch_dead_letters_and_replays_as_quarantined(
+    corpus_conn: psycopg.Connection,
+) -> None:
+    """Quarantine is terminal and visible, never a clean success or a retry.
+
+    The second manually enqueued fetch is the same parser/normalizer job, so
+    the pipeline replays the recorded quarantine as ``noop``; the consumer must
+    still recognize the reason code and dead-letter that attempt too.
+    """
+    payload = {
+        "cik": "9999999",
+        "accession": "0009999999-26-000010",
+        "form": "10-Q",
+        "filed_on": "2026-05-05",
+        "url": "https://example.invalid/doc.htm",
+    }
+    queue.enqueue(
+        corpus_conn,
+        kind=JOB_KIND_SEC_FILING_FETCH,
+        payload=payload,
+        queue="ingestion",
+        max_attempts=5,
+    )
+    completed = run_worker(
+        corpus_conn,
+        MockStorageProvider(),
+        MalformedSecClient(),
+        queue_name="ingestion",
+        max_iterations=5,
+    )
+    assert completed == 0
+    row = corpus_conn.execute("SELECT status, attempts, error, lease FROM jobs").fetchone()
+    assert row is not None
+    assert row[0] == "failed"
+    assert row[1] == 1, "an unchanged parser cannot fix a quarantine by retrying"
+    assert row[2]["error"]["code"] == INGESTION_QUARANTINED_JOB_CODE
+    assert "reason_code=ENCODING_ERROR" in row[2]["error"]["message"]
+    assert "unchanged parser/normalizer versions" in row[2]["error"]["message"]
+    assert row[3] is None
+    run_status = corpus_conn.execute("SELECT status FROM ingestion_runs").fetchone()
+    assert run_status == ("quarantined",)
+    versions = corpus_conn.execute("SELECT count(*) FROM document_versions").fetchone()
+    assert versions is not None and versions[0] == 0
+
+    queue.enqueue(
+        corpus_conn,
+        kind=JOB_KIND_SEC_FILING_FETCH,
+        payload=payload,
+        queue="ingestion",
+        max_attempts=5,
+    )
+    completed = run_worker(
+        corpus_conn,
+        MockStorageProvider(),
+        MalformedSecClient(),
+        queue_name="ingestion",
+        max_iterations=5,
+    )
+    assert completed == 0
+    statuses = corpus_conn.execute(
+        "SELECT status, error->'error'->>'code' FROM jobs ORDER BY created_at"
+    ).fetchall()
+    assert statuses == [
+        ("failed", INGESTION_QUARANTINED_JOB_CODE),
+        ("failed", INGESTION_QUARANTINED_JOB_CODE),
+    ]
+    quarantines = corpus_conn.execute("SELECT count(*) FROM ingestion_quarantine").fetchone()
+    assert quarantines is not None and quarantines[0] == 1
+
+
+def test_version_bump_recovers_a_quarantined_filing_exactly_once(
+    corpus_conn: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end recovery: a dead-lettered quarantine is not retried under the
+    same version, discovery after a parser bump queues one replacement fetch,
+    and reruns add no second bumped-parser version for either the recovered or
+    the already-clean filing."""
+    clean_payload = {
+        "cik": "9999999",
+        "accession": "0009999999-26-000007",
+        "form": "10-Q",
+        "filed_on": "2026-05-04",
+        "url": "https://example.invalid/clean.htm",
+    }
+    target_payload = {
+        "cik": "9999999",
+        "accession": "0009999999-26-000010",
+        "form": "10-Q",
+        "filed_on": "2026-05-05",
+        "url": "https://example.invalid/target.htm",
+    }
+    storage = MockStorageProvider()
+    original_parser_version = pipeline.PARSER_VERSION
+    queue.enqueue(
+        corpus_conn,
+        kind=JOB_KIND_SEC_FILING_FETCH,
+        payload=clean_payload,
+        queue="ingestion",
+        idempotency_key=fetch_job_key(clean_payload["accession"]),
+    )
+    assert (
+        run_worker(
+            corpus_conn,
+            storage,
+            FixtureSecClient(),
+            queue_name="ingestion",
+            max_iterations=2,
+        )
+        == 1
+    )
+
+    real_parse = pipeline.parse_filing
+    diagnostic_sentinel = "quarantine diagnostic sentinel must not reach jobs.error"
+
+    def broken_parse(*args: object, **kwargs: object) -> object:
+        raise ParseError(ReasonCode.UNKNOWN_FORMAT, diagnostic_sentinel)
+
+    monkeypatch.setattr(pipeline, "parse_filing", broken_parse)
+    queue.enqueue(
+        corpus_conn,
+        kind=JOB_KIND_SEC_FILING_FETCH,
+        payload=target_payload,
+        queue="ingestion",
+        idempotency_key=fetch_job_key(target_payload["accession"]),
+    )
+    assert (
+        run_worker(
+            corpus_conn,
+            storage,
+            FixtureSecClient(),
+            queue_name="ingestion",
+            max_iterations=2,
+        )
+        == 0
+    )
+    initial_error = corpus_conn.execute(
+        "SELECT error FROM jobs WHERE payload->>'accession' = %s",
+        (target_payload["accession"],),
+    ).fetchone()
+    assert initial_error is not None
+    assert initial_error[0]["error"]["code"] == INGESTION_QUARANTINED_JOB_CODE
+    assert diagnostic_sentinel not in initial_error[0]["error"]["message"]
+
+    fixed_version = "fel-parser/quarantine-recovery-test"
+    monkeypatch.setattr(pipeline, "parse_filing", real_parse)
+    monkeypatch.setattr(pipeline, "PARSER_VERSION", fixed_version)
+    monkeypatch.setattr(discovery, "PARSER_VERSION", fixed_version)
+    for _ in range(2):
+        run_discovery_job(
+            corpus_conn, FixtureSecClient(), {"cik": "9999999"}, job_queue="ingestion"
+        )
+    job_rows = corpus_conn.execute(
+        "SELECT payload->>'accession', idempotency_key FROM jobs"
+        " WHERE kind = %s ORDER BY created_at",
+        (JOB_KIND_SEC_FILING_FETCH,),
+    ).fetchall()
+    assert len(job_rows) == 5  # two original-version jobs plus three bumped-version jobs
+    assert (
+        sum(
+            1
+            for accession, key in job_rows
+            if accession == target_payload["accession"] and fixed_version in key
+        )
+        == 1
+    )
+
+    assert (
+        run_worker(
+            corpus_conn,
+            storage,
+            FixtureSecClient(),
+            queue_name="ingestion",
+            max_iterations=5,
+        )
+        == 3
+    )
+    target_statuses = corpus_conn.execute(
+        "SELECT status FROM jobs WHERE payload->>'accession' = %s ORDER BY created_at",
+        (target_payload["accession"],),
+    ).fetchall()
+    assert [row[0] for row in target_statuses] == ["failed", "succeeded"]
+    target_runs = corpus_conn.execute(
+        "SELECT ir.status, count(*) FROM ingestion_runs ir"
+        " JOIN documents d ON d.id = ir.document_id"
+        " WHERE d.accession = %s GROUP BY ir.status",
+        (target_payload["accession"],),
+    ).fetchall()
+    assert dict(target_runs) == {"quarantined": 1, "succeeded": 1}
+    target_versions = corpus_conn.execute(
+        "SELECT dv.parser_version FROM document_versions dv"
+        " JOIN documents d ON d.id = dv.document_id WHERE d.accession = %s",
+        (target_payload["accession"],),
+    ).fetchall()
+    assert target_versions == [(fixed_version,)]
+    clean_versions = corpus_conn.execute(
+        "SELECT dv.parser_version, count(*) FROM document_versions dv"
+        " JOIN documents d ON d.id = dv.document_id WHERE d.accession = %s"
+        " GROUP BY dv.parser_version",
+        (clean_payload["accession"],),
+    ).fetchall()
+    assert dict(clean_versions) == {original_parser_version: 1, fixed_version: 1}
+
+    run_discovery_job(corpus_conn, FixtureSecClient(), {"cik": "9999999"}, job_queue="ingestion")
+    assert (
+        run_worker(
+            corpus_conn,
+            storage,
+            FixtureSecClient(),
+            queue_name="ingestion",
+            max_iterations=3,
+        )
+        == 0
+    )
+    counts = corpus_conn.execute(
+        "SELECT (SELECT count(*) FROM jobs WHERE kind = %s),"
+        " (SELECT count(*) FROM document_versions)",
+        (JOB_KIND_SEC_FILING_FETCH,),
+    ).fetchone()
+    assert counts == (5, 4)
 
 
 def test_fetch_payload_validation_fails_closed(corpus_conn: psycopg.Connection) -> None:

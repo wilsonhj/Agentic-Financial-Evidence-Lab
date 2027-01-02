@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
+
+DatabaseUnavailableCause = Literal["pool_wait_timeout", "query_timeout", "connection_unavailable"]
+
+
+class DatabaseUnavailableError(Exception):
+    """A retryable database/pool failure, with a safe operational category."""
+
+    def __init__(self, cause: DatabaseUnavailableCause) -> None:
+        self.cause = cause
+        super().__init__(cause)
 
 
 def api_error(

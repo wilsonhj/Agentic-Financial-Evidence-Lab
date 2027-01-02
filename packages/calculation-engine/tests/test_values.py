@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 
 from fel_calculation_engine.errors import LineageError, UnitError, ValueTypeError
+from fel_calculation_engine.periods import PeriodKind
 from fel_calculation_engine.units import COUNT, PERCENT, RATIO, currency
 from fel_calculation_engine.values import (
     Lineage,
@@ -80,6 +81,15 @@ def test_percent_normalization_is_exact_and_symmetric() -> None:
     with pytest.raises(UnitError):
         _ = margin * Quantity(Decimal("100"), USD)
     assert (ratio * Quantity(Decimal("100"), USD)).value == Decimal("62.500")
+
+
+@pytest.mark.parametrize("period", [PeriodKind.YEAR, PeriodKind.QUARTER])
+def test_rate_normalization_is_idempotent(period: PeriodKind) -> None:
+    rate = Quantity(Decimal("5"), PERCENT.per(period))
+    ratio = rate.to_ratio()
+    assert ratio == Quantity(Decimal("0.05"), RATIO.per(period))
+    assert ratio.to_ratio() == ratio
+    assert ratio.to_percent() == rate
 
 
 def test_canonical_decimal_collapses_representation_but_not_value() -> None:
