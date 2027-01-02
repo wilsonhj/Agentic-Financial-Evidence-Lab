@@ -47,6 +47,22 @@ describe("loadObservatoryRuntimeConfig", () => {
     });
   });
 
+  it("uses the Vercel service binding when FEL_API_BASE_URL is absent", () => {
+    const env = {
+      ...SMOKE,
+      FEL_EVIDENCE_SOURCE: "http",
+      FEL_API_SERVICE_URL: "https://api-service.vercel.internal/",
+      FEL_API_BEARER_TOKEN: TOKEN,
+      FEL_WORKSPACE_ID: WORKSPACE,
+    } as Record<string, string>;
+    expect(loadObservatoryRuntimeConfig(env)).toEqual({
+      mode: "http",
+      baseUrl: "https://api-service.vercel.internal",
+      token: TOKEN,
+      workspaceId: WORKSPACE,
+    });
+  });
+
   it("rejects HTTP mode that is missing the token, base url, or workspace id", () => {
     const base = {
       ...SMOKE,
