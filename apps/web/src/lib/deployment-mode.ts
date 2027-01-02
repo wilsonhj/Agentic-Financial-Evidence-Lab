@@ -50,9 +50,9 @@ function mockClaims(token: string | undefined): Record<string, unknown> {
   return claims;
 }
 function upstream(env: DeploymentEnvironment): URL {
-  if (env.FEL_EVIDENCE_SOURCE !== "http" || env.FEL_AUTH_MODE !== "mock" || !env.FEL_API_BASE_URL)
-    refuse();
-  const url = new URL(env.FEL_API_BASE_URL);
+  const baseUrl = env.FEL_API_BASE_URL?.trim() || env.FEL_API_SERVICE_URL?.trim();
+  if (!baseUrl) refuse();
+  const url = new URL(baseUrl);
   if (
     !["http:", "https:"].includes(url.protocol) ||
     url.username ||
@@ -100,14 +100,35 @@ function manifest(path: string | undefined): Record<string, string> {
 export function assertDeploymentMode(
   env: DeploymentEnvironment = serverEnvironment,
 ): "fixture" | "reader-smoke" | "synthetic-http" {
+  return checkDeploymentMode(env, false);
+}
+
+/** Routing Middleware lacks Vercel bindings. Only a trusted web function can
+ * confirm the missing URL after the proxy has verified all other settings. */
+export function assertProxyDeploymentMode(): "ready" | "check-binding" {
+  const env = serverEnvironment;
+  const needsBindingCheck =
+    env.FEL_DEPLOYMENT_MODE === "reader-smoke" &&
+    env.VERCEL === "1" &&
+    env.FEL_API_BASE_URL === undefined &&
+    env.FEL_API_SERVICE_URL === undefined;
+  checkDeploymentMode(env, needsBindingCheck);
+  return needsBindingCheck ? "check-binding" : "ready";
+}
+
+function checkDeploymentMode(
+  env: DeploymentEnvironment,
+  deferReaderUrl: boolean,
+): "fixture" | "reader-smoke" | "synthetic-http" {
   try {
     const mode = env.FEL_DEPLOYMENT_MODE;
     if (mode === "fixture") {
       if (env.FEL_EVIDENCE_SOURCE !== "fixture" || env.FEL_API_BEARER_TOKEN) refuse();
       return mode;
     }
+    if (env.FEL_EVIDENCE_SOURCE !== "http" || env.FEL_AUTH_MODE !== "mock") refuse();
     if (mode === "reader-smoke") {
-      upstream(env);
+      if (!deferReaderUrl) upstream(env);
       if (!TARGET.test(env.FEL_READER_SMOKE_TARGET ?? "")) refuse();
       if (env.FEL_API_BEARER_TOKEN !== "invalid") mockClaims(env.FEL_API_BEARER_TOKEN);
       return mode;
@@ -137,4 +158,19 @@ export function assertDeploymentMode(
     /* Discard all parser/filesystem diagnostics and their sensitive inputs. */
   }
   return refuse();
+}
+/** Fixture mode serves only invented companies and filings, so pages must say so. */
+export function isFixtureMode(env: DeploymentEnvironment = serverEnvironment): boolean {
+  return env.FEL_DEPLOYMENT_MODE === "fixture";
+}
+/**
+ * Fixture visitors are anonymous and share one server process, so a public
+ * host must keep nothing that one of them enters. Read-only is the default:
+ * `next dev` and unit tests may write, a local production build must opt in
+ * with FEL_FIXTURE_WRITES=1, and Vercel is read-only whatever else is set.
+ */
+export function isFixtureReadOnly(env: DeploymentEnvironment = serverEnvironment): boolean {
+  if (env.VERCEL) return true;
+  if (env.NODE_ENV === "development" || env.NODE_ENV === "test") return false;
+  return env.FEL_FIXTURE_WRITES !== "1";
 }

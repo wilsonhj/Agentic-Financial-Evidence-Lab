@@ -5,6 +5,7 @@ import Link from "next/link";
 import { SiteNav } from "../components/SiteNav";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { themeBootScript } from "../components/theme";
+import { assertDeploymentMode, isFixtureMode, isFixtureReadOnly } from "../lib/deployment-mode";
 
 import "./globals.css";
 
@@ -15,9 +16,17 @@ export const metadata: Metadata = {
   },
   description:
     "Filings, extraction review, earnings updates, and search runs, each figure linked to its source evidence.",
+  robots: { index: false, follow: false },
 };
 
+// The notice depends on the running server's mode. A prerendered page would
+// freeze whatever the build environment said.
+export const dynamic = "force-dynamic";
+
 export default function RootLayout({ children }: { children: ReactNode }) {
+  // The function has the private binding. Cover pages such as Desk that do
+  // not construct a data source. Actions and API handlers guard independently.
+  if (process.env.FEL_DEPLOYMENT_MODE === "reader-smoke") assertDeploymentMode();
   return (
     // The boot script replaces the server default with the saved theme before
     // first paint, so the attribute can legitimately differ at hydration.
@@ -37,6 +46,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <SiteNav />
           <ThemeSwitcher />
         </header>
+        {isFixtureMode() && (
+          <aside className="demo-notice" aria-label="Demo notice">
+            <strong>Demo:</strong> fictional companies and figures.
+            {isFixtureReadOnly() && " Read-only."}
+          </aside>
+        )}
         {children}
       </body>
     </html>

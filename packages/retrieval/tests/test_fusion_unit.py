@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -90,6 +91,12 @@ def test_rrf_tie_break_is_item_id_ascending() -> None:
 
 
 # --- Dedupe ----------------------------------------------------------------
+def test_a_fact_precedes_text_of_the_same_score() -> None:
+    fact = _cand("b", LANE_FACTS, 1, kind="fact", financial_fact_id="f")
+    result = fuse({LANE_DENSE: [_cand("a", LANE_DENSE, 1)], LANE_FACTS: [fact]}, fused_top_k=1)
+    assert [c.item_id for c in result.candidates] == ["b"]
+
+
 def test_dedupe_survivor_is_best_rank() -> None:
     # Two distinct items on the SAME span; best (lowest) rank survives.
     span = "shared-span"
@@ -143,6 +150,119 @@ def test_distinct_provenance_not_merged() -> None:
     result = fuse(lane_results, fused_top_k=10)
     assert {c.item_id for c in result.candidates} == {"A", "B"}
     assert [d for d in result.decisions if d.stage == "dedupe"] == []
+
+
+def test_one_slot_per_versioned_span_preserves_structured_hit_and_real_ranks() -> None:
+    passage = _cand("cell", LANE_LEXICAL, 1, source_span_id="number")
+    fact = _cand(
+        "numeric", LANE_FACTS, 2, kind="fact", source_span_id="number", financial_fact_id="f"
+    )
+    other = replace(passage, item_id="other", document_version_id="dv-2", lane_rank=3)
+    result = fuse(
+        {
+            LANE_LEXICAL: [passage, replace(fact, lane=LANE_LEXICAL), other],
+            LANE_FACTS: [fact],
+        },
+        fused_top_k=3,
+    )
+    assert [hit.item_id for hit in result.candidates] == ["numeric", "cell", "other"]
+    assert result.context_ids(2) == ["numeric", "other"]
+    assert result.candidates[0].financial_fact_id == "f"
+    assert [(c.lane, c.lane_rank) for c in result.candidates[0].contributions] == [
+        (LANE_LEXICAL, 2),
+        (LANE_FACTS, 2),
+    ]
+    # Even if the passage wins the rank, retain the numeric tuple for generation.
+    lower_fact = fuse({LANE_LEXICAL: [passage], LANE_FACTS: [fact]}, fused_top_k=2)
+    assert lower_fact.candidates[0].item_id == "cell"
+    assert lower_fact.context_ids(1) == ["numeric"]
+
+
+def test_context_keeps_every_fact_that_shares_one_printed_number() -> None:
+    def on_span(item_id: str, rank: int, kind: str = "fact") -> LaneCandidate:
+        fact_id = item_id if kind == "fact" else None
+        return _cand(
+            item_id, LANE_FACTS, rank, kind=kind, source_span_id="eps", financial_fact_id=fact_id
+        )
+
+    hits = [
+        on_span("cell", 1, "passage"),
+        on_span("basic", 2),
+        _cand("other", LANE_FACTS, 3),
+        on_span("diluted", 4),
+    ]
+    result = fuse({LANE_FACTS: hits}, fused_top_k=4)
+    assert result.context_ids(4) == ["basic", "other", "diluted"]
+    assert result.context_ids(1) == ["basic"]
+
+
+def test_context_keeps_distinct_facts_on_one_span_in_budget_order() -> None:
+    # Two periods can point to the same printed number.
+    passage = _cand("text", LANE_LEXICAL, 1, source_span_id="number")
+    row = replace(
+        passage, item_id="row", lane_rank=2, kind="table_row", table_id="t", table_row_index=1
+    )
+    other = _cand("other", LANE_LEXICAL, 3)
+    first = replace(passage, item_id="current", lane_rank=4, kind="fact", financial_fact_id="fy24")
+    second = replace(first, item_id="prior", lane_rank=5, financial_fact_id="fy23")
+    duplicate = replace(second, item_id="copy", lane_rank=6)
+    result = fuse({LANE_LEXICAL: [passage, row, other, first, second, duplicate]}, fused_top_k=10)
+    assert result.context_ids(1) == ["current"]
+    assert result.context_ids(2) == ["current", "other"]
+    assert result.context_ids(10) == ["current", "other", "prior"]
+
+
+def test_the_facts_lane_alone_orders_the_facts_in_the_context() -> None:
+    def fact(item_id: str, lane: str, rank: int) -> LaneCandidate:
+        return _cand(item_id, lane, rank, kind="fact", financial_fact_id=item_id)
+
+    result = fuse(
+        {
+            LANE_DENSE: [
+                fact("unmatched", LANE_DENSE, 1),
+                fact("original", LANE_DENSE, 2),
+                _cand("text", LANE_DENSE, 3),
+                fact("restated", LANE_DENSE, 9),
+            ],
+            LANE_FACTS: [fact("restated", LANE_FACTS, 1), fact("original", LANE_FACTS, 4)],
+        },
+        fused_top_k=4,
+    )
+    # Ranks, scores and the trace stay as fused; only the facts change places.
+    assert [c.item_id for c in result.candidates] == ["original", "restated", "unmatched", "text"]
+    assert result.context_ids(4) == ["restated", "original", "unmatched", "text"]
+    assert result.context_ids(1) == ["restated"]
+
+
+def test_a_table_row_never_precedes_as_many_facts() -> None:
+    def rows(lane: str) -> list[LaneCandidate]:
+        return [
+            _cand(f"row{n}", lane, n, kind="table_row", table_id="t", table_row_index=n)
+            for n in range(1, 5)
+        ]
+
+    facts = [
+        _cand(f"fact{n}", LANE_FACTS, n, kind="fact", financial_fact_id=f"f{n}") for n in (1, 2)
+    ]
+    text = _cand("text", LANE_DENSE, 1)
+    lanes = {
+        LANE_DENSE: [text],
+        LANE_LEXICAL: [replace(text, lane=LANE_LEXICAL), *rows(LANE_LEXICAL)],
+        LANE_FACTS: facts,
+        LANE_TABLES: rows(LANE_TABLES),
+    }
+    result = fuse(lanes, fused_top_k=9)
+    # A row's text matches two lanes, so the fused order puts every row first.
+    assert [c.item_id for c in result.candidates][-2:] == ["fact1", "fact2"]
+    assert result.context_ids(9) == ["fact1", "row1", "text", "fact2", "row2", "row3", "row4"]
+    # A fact that says only a part of the question lets one row that says it all go first.
+    lanes[LANE_FACTS] = [replace(fact, partial=True) for fact in facts]
+    for budget in (1, 9):
+        partial = fuse(lanes, fused_top_k=budget).context_ids(9)
+        assert partial == ["row1", "text", "fact1", "row2", "fact2", "row3", "row4"][:budget]
+    # Text that does not end in a number, such as a heading, does not.
+    headings = [replace(row, partial=True) for row in rows(LANE_TABLES)]
+    assert fuse({**lanes, LANE_TABLES: headings}, fused_top_k=9).context_ids(1) == ["fact1"]
 
 
 # --- Reranker hook ---------------------------------------------------------
@@ -200,6 +320,35 @@ def test_budget_truncates_to_fused_top_k() -> None:
     # Fusion decision still lists the full fused set before truncation.
     fusion = [d for d in result.decisions if d.stage == "fusion"][0]
     assert len(fusion.item_ids) == 5
+
+
+def test_the_budget_keeps_what_the_context_would_choose_from_the_whole_list() -> None:
+    def rows(lane: str) -> list[LaneCandidate]:
+        return [
+            _cand(f"row{n:02}", lane, n, kind="table_row", table_id="t", table_row_index=n)
+            for n in range(1, 21)
+        ]
+
+    lanes = {
+        LANE_DENSE: [_cand("text", LANE_DENSE, 1)],
+        LANE_LEXICAL: rows(LANE_LEXICAL),
+        LANE_FACTS: [
+            _cand(f"fact{n}", LANE_FACTS, n, kind="fact", financial_fact_id=f"f{n}")
+            for n in range(1, 10)
+        ],
+        LANE_TABLES: rows(LANE_TABLES),
+    }
+    everything = fuse(lanes, fused_top_k=100)
+    ranks = {c.item_id: c.fused_rank for c in everything.candidates}
+    assert ranks["fact1"] > 20
+    for budget in range(1, 31):
+        result = fuse(lanes, fused_top_k=budget)
+        assert len(result.candidates) == min(budget, 30)
+        assert result.context_ids(budget) == everything.context_ids(budget)
+        # The trace still tells where fusion had put each candidate.
+        assert {c.item_id: c.fused_rank for c in result.candidates}.items() <= ranks.items()
+    assert fuse(lanes, fused_top_k=1).context_ids(1) == ["fact1"]
+    assert fuse(lanes, fused_top_k=5).context_ids(5)[:2] == ["fact1", "row01"]
 
 
 # --- Lane failure ----------------------------------------------------------

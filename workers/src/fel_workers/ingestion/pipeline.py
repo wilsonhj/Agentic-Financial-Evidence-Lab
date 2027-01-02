@@ -486,12 +486,14 @@ def ingest_filing(
                     for fact in sorted(facts, key=lambda f: f.duplicate_of is not None)
                 ],
             )
-        result = {
+        result: dict[str, Any] = {
             "sections": len(parsed.sections),
             "spans": len(parsed.spans),
             "tables": len(parsed.tables),
             "facts": len(facts),
         }
+        if parsed.reader_warning:
+            result["diagnostic"] = parsed.reader_warning
         conn.execute(
             "UPDATE ingestion_runs SET status = 'succeeded', document_id = %s,"
             " document_version_id = %s, result = %s WHERE job_key = %s",
@@ -506,6 +508,7 @@ def ingest_filing(
             spans=len(parsed.spans),
             tables=len(parsed.tables),
             facts=len(facts),
+            diagnostic=parsed.reader_warning,
         )
 
 

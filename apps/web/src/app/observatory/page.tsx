@@ -33,6 +33,7 @@ export default async function ObservatoryPage({
       <ObservatoryControls error={safeError} />
       {isMock && (
         <p>
+          In this demo every question opens the same stored run.{" "}
           <Link href={`/observatory/runs/${MOCK_RUN_ID}`}>Open the demo retrieval run →</Link>
         </p>
       )}

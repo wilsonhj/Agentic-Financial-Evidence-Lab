@@ -15,6 +15,8 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -23,6 +25,7 @@ from typing import Any, cast
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
 
 from app.auth import make_mock_token
 from tests.conftest import TEST_DATABASE_URL, ensure_retrieval_database, requires_db
@@ -72,13 +75,18 @@ def _headers(org_id: str, user_id: str, role: str = "owner") -> dict[str, str]:
 
 
 def _seed_indexed_workspace(
-    conn: Any, org_id: str, *, embedding_provider: str = _PROVIDER
+    conn: Any,
+    org_id: str,
+    *,
+    embedding_provider: str = _PROVIDER,
+    more_facts: Sequence[tuple[str, str | None]] = (),
 ) -> dict[str, str]:
     """Seed one entity's corpus, publish an active index, create a workspace.
 
     ``embedding_provider`` pins the published index's provider column; it defaults
     to the mock. A non-mock pin still builds with the mock embedder (512-dim
     vectors) so the run's pin resolves to an unavailable provider at query time.
+    ``more_facts`` adds ``(concept, indexed period)`` facts on the first span.
     """
     entity_id = str(uuid.uuid4())
     document_id = str(uuid.uuid4())
@@ -158,6 +166,14 @@ def _seed_indexed_workspace(
             "revenues:FY2025:USD",
         ),
     )
+    extra = [(str(uuid.uuid4()), concept, period) for concept, period in more_facts]
+    for extra_id, concept, _ in extra:
+        conn.execute(
+            "INSERT INTO financial_facts (id, entity_id, document_version_id, concept, value, "
+            "unit, period_type, period_start, period_end, source_span_id, fact_key) VALUES "
+            "(%s, %s, %s, %s, '100000000', 'USD', 'duration', '2024-01-01', '2024-12-31', %s, %s)",
+            (extra_id, entity_id, document_version_id, concept, spans[0]["id"], extra_id),
+        )
     conn.execute(
         "INSERT INTO tables_meta (id, document_version_id, section_id, ord, headers, rows) "
         "VALUES (%s, %s, %s, 0, %s::jsonb, %s::jsonb)",
@@ -186,7 +202,10 @@ def _seed_indexed_workspace(
         "form": "10-K",
         "canonical_text": canonical,
         "source_spans": spans,
-        "financial_facts": [{"id": fact_id, "source_span_id": spans[0]["id"], "period": "FY2025"}],
+        "financial_facts": [
+            {"id": f, "source_span_id": spans[0]["id"], "period": period}
+            for f, _, period in [(fact_id, "Revenues", "FY2025"), *extra]
+        ],
         "tables": [
             {
                 "id": table_id,
@@ -282,6 +301,57 @@ def test_create_read_trace_happy_path(
         "input_tokens",
         "output_tokens",
     }
+
+
+def test_context_deduplicates_spans_without_dropping_ranked_candidates(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    created = _create(client, org, seeded["workspace_id"])
+    trace = client.get(f"/v1/retrieval-runs/{created['run_id']}", headers=_headers(*org)).json()
+    candidates = trace["candidates"]
+    fact = next(c for c in candidates if c["kind"] == "fact")
+    assert fact["accepted"]
+    passage = next(
+        c
+        for c in candidates
+        if c["source_span_id"] == fact["source_span_id"] and c["kind"] == "passage"
+    )
+    assert not passage["accepted"]
+    assert passage["rejection_code"] == "duplicate_source_span"
+    accepted = [c for c in candidates if c["accepted"]]
+    assert len(accepted) == len({c["source_span_id"] for c in accepted})
+    assert len(accepted) == trace["budget_usage"]["context_items"]
+
+
+def test_facts_on_one_span_all_reach_the_answer_without_an_indexed_period(
+    client: TestClient, db_url: str, org: tuple[str, str]
+) -> None:
+    """One printed number tagged twice is two facts, and an index row without a
+    period label takes the fact's own dates instead of failing the run."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        seeded = _seed_indexed_workspace(conn, org[0], more_facts=[("CostOfRevenue", None)])
+    created = _create(client, org, seeded["workspace_id"])
+    trace = client.get(f"/v1/retrieval-runs/{created['run_id']}", headers=_headers(*org)).json()
+    assert trace["status"] == "succeeded"
+    facts = [c for c in trace["candidates"] if c["kind"] == "fact"]
+    assert len(facts) == 2 and len({c["source_span_id"] for c in facts}) == 1
+    assert all(c["accepted"] for c in facts)
+    with psycopg.connect(db_url, row_factory=dict_row) as conn:
+        items = retrieval._load_context_items(conn, [c["item_id"] for c in facts])
+    periods = {item.numeric.period for item in items if item.numeric}
+    assert periods == {"FY2025", "2024-01-01/2024-12-31"}
+
+
+def test_query_accepts_exact_indexed_fact_periods(
+    client: TestClient, db_url: str, org: tuple[str, str]
+) -> None:
+    period = "2024-01-01/2024-12-31"
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        seeded = _seed_indexed_workspace(conn, org[0], more_facts=[("CostOfRevenue", period)])
+    for key, expected in [(period, 1), ("2024-12-31", 0)]:
+        created = _create(client, org, seeded["workspace_id"], periods=[key], lanes=["facts"])
+        trace = client.get(f"/v1/retrieval-runs/{created['run_id']}", headers=_headers(*org)).json()
+        assert len(trace["candidates"]) == expected
 
 
 def test_claims_generated_and_persisted(
@@ -639,12 +709,13 @@ def test_feedback_append(client: TestClient, org: tuple[str, str], seeded: dict[
     assert resp.status_code == 201, resp.text
 
 
+@pytest.mark.parametrize("period", ["not-a-period", "2024-02-31", "2024-12-31/2024-01-01"])
 def test_planner_validation_returns_422(
-    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], period: str
 ) -> None:
     resp = client.post(
         f"/v1/workspaces/{seeded['workspace_id']}/queries",
-        json={"question": "revenue?", "periods": ["not-a-period"]},
+        json={"question": "revenue?", "periods": [period]},
         headers={**_headers(*org), "Idempotency-Key": "idempotency-test-badplan-key"},
     )
     assert resp.status_code == 422, resp.text
@@ -993,7 +1064,8 @@ class _CountingConnection:
         return getattr(self._conn, name)
 
 
-_RETRIEVAL_QUERY_BUDGET = 6
+# The timeout, four lanes, and one session setting each for the dense and facts lanes.
+_RETRIEVAL_QUERY_BUDGET = 7
 
 
 def _create_with_retrieval_query_budget(
@@ -1224,3 +1296,202 @@ def test_failure_text_straddling_the_bound_keeps_no_secret_prefix() -> None:
     for inside in range(1, len(secret)):
         text = "x" + " " * (MAX_INPUT_CHARS - 2 - inside) + " " + secret
         assert "FAKE" not in retrieval._safe_text(ValueError(text))
+
+
+def _feedback_target(client: TestClient, org: tuple[str, str], ws: str) -> tuple[str, list[str]]:
+    run_id = _create(client, org, ws)["run_id"]
+    trace = client.get(f"/v1/retrieval-runs/{run_id}", headers=_headers(*org)).json()
+    items = [candidate["item_id"] for candidate in trace["candidates"]]
+    return f"/v1/retrieval-runs/{run_id}/feedback", items
+
+
+def test_query_key_reused_for_another_request_is_a_conflict(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    path = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    body = {"question": "What was revenue in fiscal 2025?"}
+    first = client.post(path, json=body, headers=headers)
+    assert first.status_code == 202, first.text
+    for other_path, other_body in (
+        (path, {"question": "What was net income?"}),
+        (path, {**body, "top_k": 5}),
+        (f"/v1/workspaces/{uuid.uuid4()}/queries", body),
+    ):
+        response = client.post(other_path, json=other_body, headers=headers)
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    assert client.post(path, json=body, headers=headers).json() == first.json()
+
+
+def test_rerun_key_reused_for_another_query_is_a_conflict(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    first, second = (_create(client, org, seeded["workspace_id"]) for _ in range(2))
+    path = f"/v1/queries/{first['query_id']}/reruns"
+    rerun = client.post(path, headers=headers)
+    assert rerun.status_code == 202, rerun.text
+    other = client.post(f"/v1/queries/{second['query_id']}/reruns", headers=headers)
+    assert other.status_code == 409, other.text
+    assert other.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    assert client.post(path, headers=headers).json() == rerun.json()
+
+
+def test_key_reused_by_another_member_is_a_conflict(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    member = str(uuid.uuid4())
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO memberships (org_id, user_id, role) VALUES (%s, %s, 'editor')",
+            (org[0], member),
+        )
+    key = {"Idempotency-Key": str(uuid.uuid4())}
+    respelled = _headers(org[0], "{" + org[1].upper() + "}")
+    query = f"/v1/workspaces/{seeded['workspace_id']}/queries"
+    rerun = f"/v1/queries/{_create(client, org, seeded['workspace_id'])['query_id']}/reruns"
+    for path, body in ((query, {"question": "What was revenue?"}), (rerun, None)):
+        first = client.post(path, json=body, headers={**_headers(*org), **key})
+        assert first.status_code == 202, first.text
+        other = client.post(path, json=body, headers={**_headers(org[0], member, "editor"), **key})
+        assert other.status_code == 409, other.text
+        assert other.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+        assert client.post(path, json=body, headers={**respelled, **key}).json() == first.json()
+
+
+def test_query_receipt_stored_before_request_hashes_still_replays(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    key = str(uuid.uuid4())
+    stored = {"query_id": "q", "run_id": "r", "events_url": "e"}
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO idempotency_keys (key, org_id, endpoint, response_status, response_body)"
+            " VALUES (%s, %s, 'createQuery', 202, %s)",
+            (key, org[0], json.dumps(stored)),
+        )
+    response = client.post(
+        f"/v1/workspaces/{seeded['workspace_id']}/queries",
+        json={"question": "revenue?"},
+        headers={**_headers(*org), "Idempotency-Key": key},
+    )
+    assert response.status_code == 202 and response.json() == stored
+
+
+def test_parallel_feedback_with_one_key_appends_once(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    path, items = _feedback_target(client, org, seeded["workspace_id"])
+    lenient = TestClient(client.app, raise_server_exceptions=False)
+    headers = {**_headers(*org), "Idempotency-Key": str(uuid.uuid4())}
+    body = {"item_id": items[0], "label": "relevant", "reason": "on point"}
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        responses = list(
+            pool.map(lambda _: lenient.post(path, json=body, headers=headers), range(10))
+        )
+    assert [r.status_code for r in responses] == [201] * 10
+    with psycopg.connect(db_url) as conn:
+        row = conn.execute(
+            "SELECT count(*) FROM retrieval_feedback WHERE org_id = %s", (org[0],)
+        ).fetchone()
+    assert row == (1,)
+    for change in ({"label": "irrelevant"}, {"item_id": items[1]}, {"reason": "changed"}):
+        reused = client.post(path, json={**body, **change}, headers=headers)
+        assert reused.status_code == 409, reused.text
+        assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"question": "a\x00b"},
+        {"forms": ["10-K\x00"]},
+        {"forms": ["\ud800"]},
+        {"parent_query_id": str(uuid.UUID(int=1))},
+        {"as_of": "0001-01-01T00:00:00+05:00"},
+    ],
+)
+def test_unstorable_query_values_are_validation_errors(
+    client: TestClient,
+    org: tuple[str, str],
+    seeded: dict[str, str],
+    db_url: str,
+    changes: dict[str, Any],
+) -> None:
+    lenient = TestClient(client.app, raise_server_exceptions=False)
+    response = lenient.post(
+        f"/v1/workspaces/{seeded['workspace_id']}/queries",
+        content=json.dumps({"question": "revenue?", **changes}),
+        headers={
+            **_headers(*org),
+            "Idempotency-Key": str(uuid.uuid4()),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    with psycopg.connect(db_url) as conn:
+        row = conn.execute("SELECT count(*) FROM queries WHERE org_id = %s", (org[0],)).fetchone()
+    assert row == (0,)
+
+
+def test_query_accepts_its_own_parent_and_hides_another_tenants(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    parent = _create(client, org, seeded["workspace_id"])["query_id"]
+    child = _create(client, org, seeded["workspace_id"], parent_query_id=parent)
+    assert child["query_id"] != parent
+    other = (str(uuid.uuid4()), str(uuid.uuid4()))
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute("INSERT INTO organizations (id, name) VALUES (%s, 'other')", (other[0],))
+        conn.execute(
+            "INSERT INTO memberships (org_id, user_id, role) VALUES (%s, %s, 'owner')", other
+        )
+        foreign = _seed_indexed_workspace(conn, other[0])
+    response = client.post(
+        f"/v1/workspaces/{foreign['workspace_id']}/queries",
+        json={"question": "revenue?", "parent_query_id": parent},
+        headers={**_headers(*other), "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_nul_in_feedback_reason_is_a_validation_error(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str]
+) -> None:
+    path, items = _feedback_target(client, org, seeded["workspace_id"])
+    response = TestClient(client.app, raise_server_exceptions=False).post(
+        path,
+        json={"item_id": items[0], "label": "relevant", "reason": "a\x00b"},
+        headers={**_headers(*org), "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_feedback_from_another_member_is_never_silently_dropped(
+    client: TestClient, org: tuple[str, str], seeded: dict[str, str], db_url: str
+) -> None:
+    path, items = _feedback_target(client, org, seeded["workspace_id"])
+    member = str(uuid.uuid4())
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO memberships (org_id, user_id, role) VALUES (%s, %s, 'editor')",
+            (org[0], member),
+        )
+    body = {"item_id": items[0], "label": "relevant", "reason": "on point"}
+    key = {"Idempotency-Key": str(uuid.uuid4())}
+    assert client.post(path, json=body, headers={**_headers(*org), **key}).status_code == 201
+    second = _headers(org[0], member, "editor")
+    reused = client.post(path, json=body, headers={**second, **key})
+    assert reused.status_code == 409, reused.text
+    assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    own_key = {"Idempotency-Key": str(uuid.uuid4())}
+    assert client.post(path, json=body, headers={**second, **own_key}).status_code == 201
+    with psycopg.connect(db_url) as conn:
+        actors = conn.execute(
+            "SELECT actor_user_id::text FROM retrieval_feedback WHERE org_id = %s", (org[0],)
+        ).fetchall()
+    assert sorted(actors) == sorted([(org[1],), (member,)])

@@ -129,18 +129,42 @@ workspace ID. A thrown `DeploymentGuardError` returns 503 with
 ## Deployment modes
 
 `FEL_DEPLOYMENT_MODE` is operator configuration; no header, query parameter or
-hostname selects it. `src/proxy.ts` runs `assertDeploymentMode` on `/`,
+hostname selects it. `src/proxy.ts` runs `assertProxyDeploymentMode` on `/`,
 `/desk`, `/reader`, `/observatory`, `/extractions`, `/extraction-runs`,
 `/approved-extractions` and `/api/extraction`. Any refusal returns HTTP 503
 with `Cache-Control: no-store` before the page, action or stream runs (a JSON
 error with code `PUBLIC_AUTH_NOT_READY` on API paths). `/api/health`, static
 assets and the telemetry route are not matched.
 
+Vercel supplies [service bindings](https://vercel.com/docs/services/bindings)
+to web functions. Routing Middleware can lack the binding even in the same
+deployment. When both URL variables are absent for a Vercel reader, Proxy first
+verifies the mode, HTTP source, mock authentication, target and bearer. It then
+asks the web function at `/api/reader-ready` to run the full guard. The function
+makes no API call and returns an empty, uncached 204 only for a ready reader.
+A timeout, a redirect or a missing binding produces the same 503 refusal.
+
+Keep [Vercel Authentication](https://vercel.com/docs/deployment-protection)
+enabled for all deployments using this reader. The readiness request keeps the
+visitor's cookie on the same HTTPS origin and never follows redirects. Only
+the Vercel-provided deployment, production and branch hosts under `vercel.app`
+are supported for this check. Hosted checks must use a signed-in session.
+Header-only automation bypass is unsupported because the check forwards
+neither bypass headers nor the API bearer.
+The server layout and data factories also validate the URL independently.
+
 | Mode | Accepted when |
 | ---- | ------------- |
 | `fixture` | `FEL_EVIDENCE_SOURCE=fixture` and `FEL_API_BEARER_TOKEN` is empty |
-| `reader-smoke` | HTTP source, `FEL_AUTH_MODE=mock`, a valid `FEL_API_BASE_URL` and `FEL_READER_SMOKE_TARGET`, and a mock bearer token (or the literal `invalid`) |
+| `reader-smoke` | HTTP source, `FEL_AUTH_MODE=mock`, a valid API origin and `FEL_READER_SMOKE_TARGET`, and a mock bearer token (or the literal `invalid`) |
 | `synthetic-http` | HTTP source, `FEL_AUTH_MODE=mock`, a valid loopback `FEL_API_BASE_URL`, `FEL_ALLOW_MOCK_LLM=1`, `FEL_SYNTHETIC_HTTP_TARGET`, and a `CROSS_STACK_MANIFEST` whose identities match `FEL_WORKSPACE_ID` and `FEL_ENTITY_IDS`; the mock token must parse and match the manifest, and the `invalid` sentinel is `reader-smoke` only |
+
+Fixture mode is read-only on any public host, because its visitors are anonymous
+and share one process: extraction writes return 403 and the forms say why. That
+is the default for a production server, and Vercel (`VERCEL` set) can never
+override it. `next dev` stays writable; a local production build needs
+`FEL_FIXTURE_WRITES=1`, as `playwright.config.ts` sets. Every page of a fixture
+deployment carries a notice that its data is fictional.
 
 Any other value, including unset (which ADR-0027 defines as `public`), is
 refused with 503 until request-scoped sessions exist. The full policy is in the
@@ -155,7 +179,9 @@ only. Never expose the bearer token through a `NEXT_PUBLIC_` variable.
 | -------- | ------- |
 | `FEL_DEPLOYMENT_MODE` | `fixture`, `reader-smoke` or `synthetic-http`; anything else returns 503 |
 | `FEL_EVIDENCE_SOURCE` | `fixture` or `http`; no default |
-| `FEL_API_BASE_URL` | API origin for `http`; HTTPS required in production except on loopback |
+| `FEL_FIXTURE_WRITES` | `1` lets a local production build accept fixture writes; ignored on Vercel |
+| `FEL_API_BASE_URL` | Explicit API origin for HTTP mode. HTTPS required in production except on loopback |
+| `FEL_API_SERVICE_URL` | Private API origin supplied by the Vercel service binding when the explicit URL is absent. Leave both URL settings unset in the hosted project so Vercel supplies this at runtime. |
 | `FEL_API_BEARER_TOKEN` | Bearer token for `http`; must be empty in `fixture` mode |
 | `FEL_ENTITY_IDS` | Comma-separated entity UUIDs for the filing list |
 | `FEL_WORKSPACE_ID` | Workspace UUID for the Observatory and extraction sources |

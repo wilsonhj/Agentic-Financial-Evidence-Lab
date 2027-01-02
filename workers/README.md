@@ -28,6 +28,8 @@ a worker. Extraction operations (payload, budgets, review semantics) are in the
 extraction architecture is in
 [System design](../docs/architecture/system-design.md#extraction-boundary).
 
+See [table row anchors](../packages/retrieval/TABLE_ROWS.md) for parser versioning and reindexing.
+
 ## Entrypoints
 
 | Command                                                         | What it does                                                    |

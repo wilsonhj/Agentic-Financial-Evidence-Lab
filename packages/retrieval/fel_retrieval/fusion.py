@@ -16,7 +16,7 @@ single, deterministically ordered candidate set with an ordered decision trace
    deterministic: best (lowest) rank across lane appearances, ties broken by
    ascending item id.
 3. **RRF k=60.** Each surviving item scores ``Σ_lanes 1/(60 + lane_rank)``.
-   Fused order is RRF descending with an ascending-item-id stable tie-break, and
+   Fused order is RRF descending; ties put facts first, then ascending item id, and
    every per-lane contribution (lane, rank, raw score, RRF term) stays attached
    for the trace.
 4. **Reranker hook.** The top-100 fused candidates are handed to a ``Reranker``
@@ -33,6 +33,7 @@ for the persistence layer to stamp).
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -124,6 +125,7 @@ class FusedCandidate:
     financial_fact_id: str | None = None
     table_id: str | None = None
     table_row_index: int | None = None
+    partial: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -139,6 +141,12 @@ class FusedCandidate:
             "table_id": self.table_id,
             "table_row_index": self.table_row_index,
         }
+
+
+def _facts_lane_rank(candidate: FusedCandidate) -> int:
+    """Rank in the facts lane; facts that only other lanes found come last."""
+    ranks = (c.lane_rank for c in candidate.contributions if c.lane == LANE_FACTS)
+    return min(ranks, default=sys.maxsize)
 
 
 @dataclass(frozen=True)
@@ -172,6 +180,53 @@ class FusionResult:
 
     candidates: tuple[FusedCandidate, ...]
     decisions: tuple[RetrievalDecision, ...]
+
+    def context_ids(self, limit: int) -> list[str]:
+        """Promote the first fact to its span's rank; keep other facts at their own ranks.
+
+        The facts lane then decides which fact fills which of those ranks. It alone
+        compares metric, segment, period and restatement; to the other lanes a fact
+        is only a bare number, so their votes must not reorder facts.
+
+        A table row matches the lexical and the tables lane with the same text, so
+        for a short question a hundred rows can outscore every fact. No row is
+        placed before as many facts of the facts lane, while there are any left. The
+        exception is a row that says every word of the question and ends in a number,
+        when even the best fact says only a part: it goes first.
+        """
+        priority = {"fact": 0, "table_row": 1, "passage": 2}
+        selected: dict[tuple[str, ...], FusedCandidate] = {}
+        for candidate in self.candidates:
+            key = (candidate.document_version_id, candidate.source_span_id)
+            previous = selected.get(key)
+            if previous is None or priority[candidate.kind] < priority[previous.kind]:
+                selected[key] = candidate
+            elif (
+                candidate.financial_fact_id is not None
+                and candidate.financial_fact_id != previous.financial_fact_id
+            ):
+                selected.setdefault((*key, candidate.financial_fact_id), candidate)
+        chosen = list(selected.values())
+        facts = sorted((c for c in chosen if c.kind == "fact"), key=_facts_lane_rank)
+        ranked = [c for c in facts if _facts_lane_rank(c) < sys.maxsize]
+        context: list[str] = []
+        taken = rows = 0
+        if ranked and ranked[0].partial:
+            tables = [c for c in chosen if any(x.lane == LANE_TABLES for x in c.contributions)]
+            if row := next((c for c in tables if not c.partial), None):
+                chosen.remove(row)
+                chosen.insert(0, row)
+                rows = -1
+        for candidate in chosen:
+            if candidate.kind == "table_row":
+                rows += 1
+            wanted = candidate.kind == "fact" or rows > taken and taken < len(ranked)
+            if wanted and taken < len(facts):
+                context.append(facts[taken].item_id)
+                taken += 1
+            if candidate.kind != "fact":
+                context.append(candidate.item_id)
+        return context[:limit]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -253,7 +308,7 @@ def _provenance_key(candidate: LaneCandidate) -> tuple[str, ...]:
         return ("fact", candidate.financial_fact_id)
     if candidate.table_id is not None:
         return ("table", candidate.table_id, str(candidate.table_row_index))
-    return ("span", candidate.source_span_id)
+    return ("span", candidate.document_version_id, candidate.source_span_id)
 
 
 def _best_rank(appearances: Sequence[LaneCandidate]) -> int:
@@ -307,7 +362,7 @@ def _rrf_term(lane_rank: int) -> Decimal:
 def _fuse_survivors(
     survivors: Mapping[str, list[LaneCandidate]],
 ) -> list[FusedCandidate]:
-    """Score each survivor with RRF k=60 and order RRF-desc, item-id-asc.
+    """Score each survivor with RRF k=60 and order RRF-desc, facts first, item-id-asc.
 
     Contributions are attached in ``LANE_ORDER`` so the candidate is byte-stable
     regardless of the order lanes were collected in.
@@ -346,11 +401,13 @@ def _fuse_survivors(
             financial_fact_id=representative.financial_fact_id,
             table_id=representative.table_id,
             table_row_index=representative.table_row_index,
+            partial=any(app.partial for app in ordered),
         )
         scored.append((total, item_id, fused))
 
-    # RRF descending; ascending item id is the stable tie-break.
-    scored.sort(key=lambda entry: (-entry[0], entry[1]))
+    # RRF descending. On a tie a fact precedes text, because the first hit of one lane
+    # ties with the first of another; ascending item id is the stable tie-break.
+    scored.sort(key=lambda entry: (-entry[0], entry[2].kind != "fact", entry[1]))
     ranked: list[FusedCandidate] = []
     for rank, (_total, _item_id, fused) in enumerate(scored, start=1):
         ranked.append(_with_rank(fused, rank))
@@ -371,6 +428,7 @@ def _with_rank(candidate: FusedCandidate, rank: int) -> FusedCandidate:
         financial_fact_id=candidate.financial_fact_id,
         table_id=candidate.table_id,
         table_row_index=candidate.table_row_index,
+        partial=candidate.partial,
     )
 
 
@@ -402,10 +460,12 @@ def fuse(
     """Dedupe, RRF-fuse, rerank-hook and truncate ``lane_results``.
 
     ``fused_top_k`` is the plan budget the final candidate list is truncated to
-    (after the reranker sees the top-100). ``reranker`` defaults to
-    ``NoopReranker``. ``now`` optionally stamps each decision's ``occurred_at``;
-    when ``None`` the persistence layer stamps them. The result is deterministic
-    for any iteration order of ``lane_results``.
+    (after the reranker sees the top-100). Candidates that ``context_ids`` would
+    choose from the whole list survive the cut, and come first if the budget alone
+    would have dropped one. ``reranker`` defaults to ``NoopReranker``. ``now``
+    optionally stamps each decision's ``occurred_at``; when ``None`` the persistence
+    layer stamps them. The result is deterministic for any iteration order of
+    ``lane_results``.
     """
     if fused_top_k < 0:
         raise ValueError("fused_top_k must be non-negative")
@@ -439,7 +499,15 @@ def fuse(
 
     # A no-op rerank leaves fused order intact; a real reranker's output order is
     # honored while the tail beyond top-100 keeps its fused order.
-    final = [*reranked, *fused[RERANK_TOP_N:]][:fused_top_k]
+    ordered = [*reranked, *fused[RERANK_TOP_N:]]
+    final = ordered[:fused_top_k]
+    # The budget must not drop what the context would choose from the whole list:
+    # table rows alone can fill a small one. Scores and fused ranks do not change.
+    by_id = {c.item_id: c for c in ordered}
+    context = FusionResult(tuple(ordered), ()).context_ids(fused_top_k)
+    if not {c.item_id for c in final}.issuperset(context):
+        rest = [c for c in final if c.item_id not in context]
+        final = [*(by_id[item_id] for item_id in context), *rest][:fused_top_k]
 
     if now is not None:
         stamp = now()

@@ -739,7 +739,7 @@ packages:
     depends_on: [M3-REVIEW-API, M3-REVIEW-WEB]
     team: experience
     branch: agent/m3-review # Integration acceptance only; implementation uses the disjoint children below.
-    status: blocked # #290/#306/#313 supply functional and teardown evidence; the documented load-acceptance boundary still precedes closure. Do not redispatch implementation.
+    status: merged # Functional, concurrency and teardown acceptance merged in #290/#306/#313. ADR-0037 decision 1 (2026-12-28): the 25-user load acceptance is a performance gate owned solely by M3-REVIEW-LOAD-ACCEPTANCE below and is no longer part of this package; issue #61 stays open on that gate and the closure criterion audit. Do not redispatch implementation.
     allowed_paths: []
   - id: EXTRACTION-EVENT-ORDERING
     issue: 135
@@ -818,40 +818,61 @@ packages:
       - docs/superpowers/plans/2026-09-13-production-auth-verifier.md
       - docs/handoff/workstreams.yaml
       - docs/handoff/production-auth.md
-  - id: M3-CONFIDENCE-GATE # confidence scoring + extraction quality gate
+  # ADR-0037. Only final acceptance carries the live credential. Do not run
+  # overlapping worker/eval lanes (#108, #177) concurrently with #62.
+  - id: M3-CONFIDENCE-OFFLINE
     issue: 62
-    tasks: [T0306, T0307, T0310]
-    depends_on: [M3-REVIEW, RELEASE-LIVE-CUTOVER] # M3-EXTRACTION-CORE inherited via M3-REVIEW; live-cutover edge added 2026-09-03 per spec 004 §6.2 / A-14 (see ORDERING below)
+    tasks: [] # #544 prepares scoring and synthetic tests. Acceptance stays below.
+    depends_on: [M3-REVIEW]
     team: trust
     branch: agent/m3-confidence-gate
-    # This package CANNOT complete mock-only, so it must not inherit
-    # defaults.credentials. M3-304 (specs/003-agentic-extraction/tasks.md:36)
-    # requires a "live OpenAI structured-output smoke with approved secret", and
-    # #62's own issue body closes "Request `FEL_OPENAI_API_KEY` only for
-    # credentialed smoke". Until this key was added the file asserted #62 was
-    # mock-only, which is false. Adding it changes no status and dispatches
-    # nothing; it records a precondition that already existed.
-    #
-    # TWO CONSEQUENCES, one ruled here and one conditional:
-    # (1) ORDERING — RULED 2026-09-03 by the integration lead. specs/004 §6.2, as
-    #     reconciled by PR #187, places RELEASE-LIVE-CUTOVER (which owns
-    #     provisioning) at wave 2 and #62 at wave 3, conditioned on "#61 merged
-    #     and RELEASE-LIVE-CUTOVER merged" (finding A-14). This entry's depends_on
-    #     now carries that edge so the constraint lives in the graph rather than
-    #     in prose. It is cycle-free (the cutover depends only on merged
-    #     packages), and the two packages contend on evals/** and workers/tests/**
-    #     anyway, so the edge fixes an order that path contention already forced.
-    #     The alternative that was weighed — provisioning FEL_OPENAI_API_KEY as a
-    #     wave-0 lead action with no edge — was declined because it would leave
-    #     #62 dispatchable before the credential existed.
-    # (2) PROVIDER — CONDITIONAL. M3-304 names OpenAI and ADR-0002 (Accepted)
-    #     approves that baseline; ADR-0012 is not a prerequisite for it. If #132's
-    #     claude-opus-4-8 substitution is selected, principle V requires benchmark
-    #     evidence plus an approved ADR-0012 first. In either case #62 still waits
-    #     for the selected provider's real credential and live adapter.
-    credentials: hosted-required # override defaults.credentials mock-only; M3-304 only
+    status: ready
+    credentials: mock-only
     allowed_paths:
       - workers/src/fel_workers/extraction/**
+      - workers/tests/**
+      - evals/**
+  - id: M3-CONFIDENCE-CONTRACT
+    issue: 62
+    tasks: [] # #547. Shared changes still require ADR-0038 and lead review.
+    depends_on: [M3-REVIEW]
+    team: trust
+    branch: agent/62-confidence-contract-slice
+    status: review
+    credentials: mock-only
+    allowed_paths:
+      - apps/api/app/extraction/__init__.py
+      - apps/api/app/extraction/policies.py
+      - apps/api/app/extraction/routes_policies.py
+      - apps/api/tests/extraction/test_policies.py
+      - apps/api/tests/test_list_contract.py
+      - db/migrations/0015_confidence_evaluation_role.sql
+      - db/migrations/tests/0015_confidence_evaluation_role.test.sql
+      - packages/contracts/**
+      - docs/handoff/CONTRACTS.md
+  - id: M3-CONFIDENCE-PINS
+    issue: 62
+    tasks: [] # Atomic API selection, worker hydration, replay and policy tests.
+    depends_on: [M3-CONFIDENCE-OFFLINE, M3-CONFIDENCE-CONTRACT]
+    team: trust
+    branch: agent/62-confidence-pins
+    status: blocked
+    credentials: mock-only
+    allowed_paths:
+      - apps/api/app/extraction/runs.py
+      - apps/api/app/extraction/calibration.py
+      - apps/api/tests/extraction/**
+      - workers/src/fel_workers/extraction/**
+      - workers/tests/**
+  - id: M3-CONFIDENCE-GATE
+    issue: 62
+    tasks: [T0306, T0307, T0310]
+    depends_on: [M3-CONFIDENCE-PINS]
+    team: trust
+    branch: agent/62-confidence-acceptance
+    status: blocked # Two-reviewer labels and owner-provisioned evaluation key.
+    credentials: hosted-required # FEL_EVAL_OPENAI_API_KEY in the evaluation harness only.
+    allowed_paths:
       - workers/tests/**
       - evals/**
 
@@ -935,17 +956,10 @@ packages:
       - docs/handoff/CREDENTIALS.md # record provisioned groups; not a shared path
   - id: M5-AUDIT-RELEASE # audit/export + release evals incl. frozen 300-question benchmark
     issue: 68
-    # Fact/scenario dependency is inherited via M5-BACKTEST -> M5-FORECASTING ->
-    # M4-FACT-SCENARIOS; the former lineage-UI edge was removed by the audit.
     tasks: [T0509, T0510, T0511, T0512, T0513, T0214b]
-    # RELEASE-LIVE-CUTOVER is inherited via M5-BACKTEST -> M5-FORECASTING ->
-    # M4-FACT-SCENARIOS -> M3-CONFIDENCE-GATE, which gained the edge in this
-    # same commit. A direct edge was added here first, under spec 004 §5.1
-    # (#68 owns T0214b/T0513 but inherited defaults.credentials mock-only) and
-    # was not redundant then, because #62 carried no such edge; adding #62's
-    # made it so. Dropped per this file's own rule at the top: "Dependency
-    # edges are minimal: transitively implied dependencies are not repeated."
-    depends_on: [M5-BACKTEST]
+    # Verify the immutable live evidence supplied by #177 and #62 offline.
+    # The 25-user load proof and the model UI must both reach release.
+    depends_on: [M5-BACKTEST, M4-MODEL-UI, M3-REVIEW-LOAD-ACCEPTANCE, RELEASE-LIVE-CUTOVER]
     team: trust
     branch: agent/m5-audit-release
     allowed_paths:
@@ -1798,6 +1812,29 @@ packages:
   # is a dispatch decision reserved to the integration lead, within the
   # current ADR-0034 Amendment 2 cap of three implementation agents total
   # plus the coordinator; read-only reviewers are exempt.
+  - id: RETRIEVAL-FACT-CONTENT
+    issue: 483
+    tasks: [] # Search normalized facts without replacing citation text or changing stored contracts.
+    depends_on: []
+    team: retrieval
+    branch: agent/retrieval-fact-content-483
+    status: review # Owner-requested retrieval repair. Registration and code require lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml # Coordinator: this registration only.
+      - packages/retrieval/fel_retrieval/lanes.py
+      - packages/retrieval/fel_retrieval/fact_search.py
+      - packages/retrieval/fel_retrieval/planner.py # Accept the exact period keys stored on facts.
+      - packages/retrieval/fel_retrieval/generation.py # Separate fact descriptions from citation text.
+      - packages/retrieval/fel_retrieval/fusion.py
+      - packages/retrieval/tests/test_fact_search*.py
+      - packages/retrieval/tests/test_lanes*.py
+      - packages/retrieval/tests/test_fusion*.py
+      - apps/api/app/retrieval_pipeline.py # Select one candidate per span after ranking.
+      - apps/api/app/retrieval_run_store.py # Distinguish duplicate and budget rejections.
+      - apps/api/tests/test_retrieval_api.py # Check the persisted selection and trace.
+      - apps/api/tests/test_retrieval_generation_runtime.py # Exercise selection with real fusion.
+      - packages/retrieval/FACT_SEARCH.md
+      - packages/retrieval/README.md # Coordinator: link the package note.
   - id: FIX-REVIEW-CITATION-BLOCKERS
     issue: 409
     tasks: [] # Finding C1: review accept/merge can clear the unverified-citation blocker.
@@ -1812,6 +1849,34 @@ packages:
       - evals/tests/test_extraction_cross_stack.py
       - apps/api/benchmarks/extraction_load_fixture.py
       - apps/api/tests/test_extraction_load_report.py # November 15: verify the bulk source's distinct hash and unchanged values/usage.
+  - id: TABLE-ROW-SPANS
+    issue: 485
+    tasks: [] # Preserve cell arrays and resolve verified row spans; old unanchored rows fail closed.
+    depends_on: []
+    team: data
+    branch: agent/table-row-spans-485
+    status: review # Owner-requested retrieval repair. Registration and code require lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml # Coordinator: this registration only.
+      - workers/src/fel_workers/ingestion/parser.py
+      - workers/src/fel_workers/ingestion/pipeline.py
+      - workers/tests/test_*table*.py
+      - workers/tests/test_ingestion_pipeline.py
+      - workers/tests/test_parser*.py
+      - workers/tests/fixtures/**
+      - packages/retrieval/fel_retrieval/chunker.py
+      - packages/retrieval/fel_retrieval/config.py
+      - packages/retrieval/fel_retrieval/evidence/keyword.py
+      - packages/retrieval/fel_retrieval/item_builder.py
+      - packages/retrieval/fel_retrieval/index_build.py # Apply the dense row byte limit before staging.
+      - packages/retrieval/fel_retrieval/embeddings.py # Share the existing per-input limit.
+      - packages/retrieval/fel_retrieval/evidence/service.py # Limitation wording only.
+      - packages/retrieval/tests/evidence/test_search_db.py # Stale comment only.
+      - packages/retrieval/tests/evidence/test_table_rows_db.py
+      - evals/reports/retrieval-gate/2026-09-01-synthetic-seed.json # New chunker ID; scores unchanged.
+      - packages/retrieval/tests/test_table*.py
+      - packages/retrieval/TABLE_ROWS.md
+      - workers/README.md # Coordinator: link the package note.
   - id: FIX-NUMERIC-SIGN-PARSING
     issue: 410
     tasks: [] # Finding C3: parse_numeric drops the sign of non-dollar and U+2212 negatives.

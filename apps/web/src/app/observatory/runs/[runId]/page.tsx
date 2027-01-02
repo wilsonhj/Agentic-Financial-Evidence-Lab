@@ -13,6 +13,7 @@ import {
 } from "../../../../components/ObservatoryTrace";
 import { RerunButton } from "../../../../components/RerunButton";
 import { getEvidenceSource } from "../../../../lib/data/server";
+import { isFixtureMode, isFixtureReadOnly } from "../../../../lib/deployment-mode";
 import { observatoryFailureState } from "../../../../lib/observatory/errors";
 import { sanitizeObservatoryError } from "../../../../lib/observatory/known-errors";
 import {
@@ -112,7 +113,9 @@ export default async function ObservatoryRunPage({
       )}
       {feedback === "recorded" && (
         <p className="reader-banner" role="status">
-          Feedback recorded.
+          {isFixtureMode() && isFixtureReadOnly()
+            ? "This public demo is read-only, so your feedback was not saved."
+            : "Feedback recorded."}
         </p>
       )}
 

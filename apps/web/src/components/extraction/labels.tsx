@@ -100,3 +100,8 @@ export function RunLink({ id, prefix = "Run" }: { id: string; prefix?: string })
     </Link>
   );
 }
+/** Why an action is unavailable: a public demo is not a permission problem. */
+export const blockedReason = (readOnly: boolean) =>
+  readOnly
+    ? "This public demo is read-only, so this action is turned off."
+    : "Your current permissions do not allow this action.";

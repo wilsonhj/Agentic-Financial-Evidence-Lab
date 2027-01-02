@@ -259,7 +259,7 @@ def test_ingested_cell_arrays_cannot_be_guessed_into_table_citations(
     indexed: Any, pg_conn: Any
 ) -> None:
     service, store, listed, _ = indexed
-    # The ingestion worker currently stores cell arrays without a source_span_id,
+    # Before fel-parser/1.2.0 the ingestion worker stored cell arrays without row spans,
     # even when their text resembles a paragraph or an inline fact.
     pg_conn.execute(
         "UPDATE tables_meta SET rows = %s::jsonb WHERE id = %s",
