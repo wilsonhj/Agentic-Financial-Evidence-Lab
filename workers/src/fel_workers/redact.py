@@ -152,7 +152,8 @@ def _clearly_credential_key(key: str) -> bool:
     ``api_key_id`` are not themselves credentials, so they keep the old shape.
     """
     normalized = key.lower().replace("-", "_")
-    if normalized.endswith(_STRONG_CREDENTIAL_SUFFIXES):
+    # A plural key can introduce a whole list, not just the opening bracket.
+    if normalized.removesuffix("s").endswith(_STRONG_CREDENTIAL_SUFFIXES):
         return True
     parts = [part for part in normalized.split("_") if part]
     if not parts or parts[-1] in _FINAL_METADATA_QUALIFIERS:
@@ -237,17 +238,20 @@ def _literal_masks(
         # Preserve offsets and line boundaries for the subsequent range merge.
         chars[start:end] = re.sub(r"[^\r\n]", " ", text[start:end])
     visible = "".join(chars)
-    pos = 0
+    # A credential can contain a stray quote or hide a real closing quote.
+    # Merge both pairings independently so neither can consume the opening
+    # delimiter of the next literal in the other scan.
+    views = (text, visible) if credentials else (text,)
+    positions = [0] * len(views)
     for opener in re.finditer(r"""['"]""", visible):
         start = opener.start()
-        if start < pos:
-            continue
-        # A line-tail mask can hide a closing delimiter. Only retry from an
-        # unmatched visible opener (at most one of each kind per line).
-        literal = _QUOTED.match(visible, start) or _QUOTED.match(text, start)
-        if literal:
-            pos = literal.end()
-            yield start, pos, "'[redacted]'"
+        for index, view in enumerate(views):
+            if start < positions[index]:
+                continue
+            literal = _QUOTED.match(view, start)
+            if literal:
+                positions[index] = literal.end()
+                yield start, literal.end(), "'[redacted]'"
 
 
 def _mask_credentials(message: str, *, mask_quotes: bool = False) -> str:

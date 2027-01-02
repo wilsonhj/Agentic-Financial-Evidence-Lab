@@ -66,6 +66,23 @@ def test_strict_literal_between_userinfo_quote_and_line_tail_is_masked() -> None
     assert redact_error_text(message) == "postgres://[redacted]@host/db failed for '[redacted]'"
 
 
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_masked_closer_does_not_expose_the_next_model_literal(quote: str) -> None:
+    message = f"bad proposal {quote}token_count=7{quote} vs {quote}FIXTURE-TEXT{quote} at row 3"
+    out = redact_error_text(message)
+    assert "FIXTURE-TEXT" not in out
+    assert out.startswith("bad proposal ") and out.endswith(" at row 3")
+
+
+@pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
+@pytest.mark.parametrize(
+    "assignment",
+    ["api_keys=['FAKE']", "tokens=[FAKE]", "passwords=[FAKE, OTHER]", "secrets=[FAKE]"],
+)
+def test_plural_credential_lists_are_masked_through_line_end(redact, assignment: str) -> None:
+    assert redact(f"{assignment}\nnext line kept") == "[redacted] next line kept"
+
+
 @pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
 @pytest.mark.parametrize("key", ["api_key=", "Authorization: Bearer ", "Authorization: Basic "])
 def test_dsn_does_not_hide_a_later_credential_from_redaction(redact, key: str) -> None:
