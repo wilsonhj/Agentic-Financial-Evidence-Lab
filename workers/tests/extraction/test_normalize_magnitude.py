@@ -352,6 +352,7 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("$100-million revenue target", "100", 9),
         ("$100-million revenue target", "100", 0),
         ("Fiscal 2026 – $5 million", "5", 9),
+        ("Revenue of $45,200 (in thousands), including $1.2 million from acquisitions", "45200", 6),
         ("a $100 million percentage-of-completion contract", "100", 9),
         ("$100 million BP investment", "100", 9),
     ],
@@ -371,6 +372,7 @@ def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: i
         ("$4.2 million", "4200", 3),
         ("$(4.2) million", "-4.2", 6),
         ("$4,200", "4200", 3),
+        ("Revenue of $45,200 (in thousands), including $1.2 million from acquisitions", "45200", 3),
         ("12,500 customers generating $5 million", "12500", 0),
         ("no number here", "100", 9),
     ],
@@ -385,7 +387,14 @@ def test_scale_consistent_with_raw_value_is_not_blocked(raw: str, value: str, sc
     ("raw", "unit", "value"),
     [
         ("Ten customers with ARR above $100k", "count", "10"),
+        ("Ten customers with ARR above 100k USD", "count", "10"),
+        ("Ten customers with ARR above 100k USD.", "count", "10"),
+        ("Ten customers with ARR of $50-100k", "count", "10"),
+        ("Ten customers with ARR of 50 to 100 thousand USD", "count", "10"),
         ("78% of $100 million", "ratio", "0.78"),
+        ("Net retention of 120% across 1.2 million subscribers", "ratio", "1.2"),
+        ("Net retention of 120% across 1.2 million subscribers", "pure", "1.2"),
+        ("Up 150 bps on 5 million subscriptions", "bps", "150"),
         ("Margin expanded 150 basis points on $100 million of revenue", "bps", "150"),
     ],
 )
@@ -397,10 +406,11 @@ def test_nonmonetary_field_is_not_scaled_by_a_dollar_amount(
 
 
 @pytest.mark.parametrize("scale", [0, 3, 6])
-def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int) -> None:
+@pytest.mark.parametrize("comparison", ["$100 million", "100 million USD", "$50-100 million"])
+def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int, comparison: str) -> None:
     out = normalize_payload(
         _kpi(
-            raw_value="100 thousand customers with ARR above $100 million",
+            raw_value=f"100 thousand customers with ARR above {comparison}",
             unit="count",
             value="100",
             scale=scale,
@@ -420,6 +430,17 @@ def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int) -> No
         ("between $120 and $125 million", "120", "125", 6, []),
         ("$900 million to $1.2 billion", "900", "1200", 6, []),
         ("$120 million, plus or minus $2 million", "118", "122", 6, []),
+        (
+            "Revenue $120 million plus or minus $2 million, expenses $5 million to $8 million",
+            "118",
+            "122",
+            6,
+            [],
+        ),
+        ("Revenue $120M ± $2M with capex $3M–$5M", "118", "122", 6, []),
+        ("Revenue $120M ± $2M with capex $3M–$5M", "118", "122", 9, ["low", "high"]),
+        ("$50,000 to $1.2 million", "0.5", "1.2", 6, ["low"]),
+        ("$50,000 to $1.2 million", "0.05", "1.2", 6, []),
         ("$0 to $5 million", "0", "5", 6, []),
         ("$900,000 to $1.2 million", "900", "1200", 3, []),
         ("\u2212$80 million to $5 million", "-80", "5", 6, []),
@@ -483,10 +504,13 @@ def test_long_whitespace_runs_neither_stall_nor_change_parsing() -> None:
     # raw_value with a few hundred spaces stalled the scan for seconds to
     # minutes while proposals were locked. Whitespace runs are now collapsed to
     # one space before scanning, which is interchangeable for '\s*'/'\s+'
-    # matching. Correct behavior is pinned here; the suite's own timeout pins
-    # the cost, because unfixed these inputs do not finish in its budget.
+    # matching. Use CPU time so a busy CI runner cannot exhaust the budget
+    # simply by descheduling the test process.
+    from time import process_time
+
     from fel_workers.extraction.normalize.numeric import stated_magnitudes
 
+    started = process_time()
     value, scale, _sign = parse_numeric("$100" + " " * 400 + "million")
     assert (value, scale) == (Decimal("100"), 6)
 
@@ -502,3 +526,4 @@ def test_long_whitespace_runs_neither_stall_nor_change_parsing() -> None:
 
     with pytest.raises(ValueError, match="no numeric token"):
         parse_numeric("no digits" + " " * 400 + "here")
+    assert process_time() - started < 2.0

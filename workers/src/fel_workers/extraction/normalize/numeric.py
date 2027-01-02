@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal, InvalidOperation
+from itertools import pairwise
 from typing import NamedTuple
 
 # Magnitude suffix -> decimal exponent. Filing conventions, not SI: 'M' and the
@@ -92,6 +93,10 @@ _PERCENT_LABEL_RE = re.compile(
     r"[\s-]*(?:percent(?:age)?|pct|bps?|basis[\s-]+points?)\b", re.IGNORECASE
 )
 _FISCAL_YEAR_RE = re.compile(r"\b(?:fiscal(?:\s+year)?|fy)\s+\d{4}\b", re.IGNORECASE)
+_TABLE_SCALE_RE = re.compile(
+    r"(?<=\d)\s*\(\s*in\s+(thousand|million|billion|trillion)s?\s*\)", re.IGNORECASE
+)
+_TRAILING_CURRENCY_RE = re.compile(r"\s*\$(?!\s*[-+(]?\s*\.?\d)")
 
 # U+2212 MINUS SIGN is always a minus, even glued to a label: it is not used to
 # hyphenate words. ASCII '-' and '+' are signs only when they are not part of a
@@ -312,6 +317,26 @@ def shift_decimal(value: Decimal, places: int) -> Decimal:
     return Decimal((sign, digits, exponent + places))
 
 
+def _joined_bounds(gap: str, between: bool) -> bool:
+    return bool(_RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap))
+
+
+def _currency_bounds(text: str, matches: list[re.Match[str]], between: bool) -> set[int]:
+    """A currency marker before or after a range applies to both its bounds."""
+    marked = {
+        i
+        for i, match in enumerate(matches)
+        if text[match.start() - 1 : match.start()] == "$"
+        or _TRAILING_CURRENCY_RE.match(text, match.end())
+    }
+    for i, (left, right) in enumerate(pairwise(matches)):
+        if i in marked or i + 1 in marked:
+            gap = text[left.end() : right.start("body")].replace("$", "")
+            if _joined_bounds(gap, between):
+                marked.update((i, i + 1))
+    return marked
+
+
 def stated_magnitudes(raw_value: str, *, exclude_currency: bool = False) -> list[StatedAmount]:
     """Unsigned full amounts in ``raw_value``, in text order.
 
@@ -325,28 +350,28 @@ def stated_magnitudes(raw_value: str, *, exclude_currency: bool = False) -> list
     text = raw_value.replace("%", " percent ").replace("％", " percent ")
     # A fiscal year before a dash is a label, not a bound sharing a suffix.
     text = _FISCAL_YEAR_RE.sub("fiscal", text)
-    # Retain currency prefixes for nonmonetary rows so "$100k" cannot
+    # Retain currency markers for nonmonetary rows so "$100k" cannot
     # substantiate (or contradict) a customer count in the same sentence.
     cleaned = _CURRENCY_MARKER_RE.sub("$" if exclude_currency else _remove_currency_markers, text)
     cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned)
+    # Only an inline table qualifier sizes this number, not a distant header.
+    cleaned = _TABLE_SCALE_RE.sub(r" \1", cleaned)
     matches = list(_NUM_RE.finditer(cleaned))
     between = "between" in cleaned.lower()
+    excluded = _currency_bounds(cleaned, matches, between) if exclude_currency else set()
     magnitudes: list[StatedAmount] = []
     scale = 0
     following: re.Match[str] | None = None
-    for match in reversed(matches):
+    for i in reversed(range(len(matches))):
+        match = matches[i]
         suffix = match.group("suffix")
-        if (exclude_currency and cleaned[match.start() - 1 : match.start()] == "$") or (
-            not suffix and _PERCENT_LABEL_RE.match(cleaned, match.end())
-        ):
+        if i in excluded or (not suffix and _PERCENT_LABEL_RE.match(cleaned, match.end())):
             following = None
             continue
         joined = opens_range = False
         if following is not None:
             gap = cleaned[match.end() : following.start("body")]
-            joined = bool(
-                _RANGE_JOINER_RE.fullmatch(gap) or between and _AND_JOINER_RE.fullmatch(gap)
-            )
+            joined = _joined_bounds(gap, between)
             opens_range = joined or _TO_BOUND_RE.fullmatch(gap) is not None
         if suffix:
             scale = _SCALE_SUFFIX[suffix.lower()]

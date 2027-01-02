@@ -5,6 +5,7 @@ import uuid
 
 import psycopg
 
+from fel_workers.extraction.types import WORKFLOW_VERSION
 from tests.extraction.test_proposal_reads import _insert, _payload
 
 
@@ -46,7 +47,7 @@ def test_steps_omit_real_checkpoint_output(
         conn.execute(
             "INSERT INTO extraction_run_steps(id,org_id,run_id,step_name,attempt,status,input_hash,"
             "output_hash,workflow_version,schema_version,prompt_version,output,started_at) "
-            "VALUES (%s,%s,%s,'assemble_evidence',1,'succeeded',%s,%s,'extraction-workflow/v3',"
+            "VALUES (%s,%s,%s,'assemble_evidence',1,'succeeded',%s,%s,%s,"
             "'stage/v1','prompt/v1',%s,'2026-01-01Z')",
             (
                 step,
@@ -54,6 +55,7 @@ def test_steps_omit_real_checkpoint_output(
                 seeded_runs[0],
                 "sha256:" + "a" * 64,
                 "sha256:" + "b" * 64,
+                WORKFLOW_VERSION,
                 json.dumps({"source_text": "private checkpoint source text"}),
             ),
         )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from decimal import Decimal
 from itertools import pairwise
 from typing import Any
@@ -21,6 +22,7 @@ from fel_workers.extraction.normalize.period import normalize_period
 from fel_workers.extraction.types import NORMALIZER_BLOCKERS_KEY, NORMALIZER_VERSION
 from fel_workers.extraction.validate.range import scale_blockers
 
+_TOLERANCE_RE = re.compile(r"\bplus\s+or\s+minus\b|±|\+/-", re.IGNORECASE)
 _DRIVER_CATEGORIES = frozenset(
     {
         "price",
@@ -205,10 +207,10 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
         out[key] = format_decimal(mantissa)
     if not blockers:
         out["scale"] = common_scale
-        # A magnitude word beside a percentage ("78% of $100 million") sizes
+        # A magnitude word beside a rate ("78% of $100 million") sizes
         # some other figure.
         unit = canonical_unit(out["unit"])
-        if unit not in {"percent", "percentage_points"}:
+        if unit not in {"percent", "percentage_points", "ratio", "pure", "bps"}:
             blockers = _magnitude_blockers(out["raw_value"], restated, common_scale, unit)
 
     # Re-normalizing a normalized payload is a no-op: the mantissa carries no
@@ -234,7 +236,7 @@ def _magnitude_blockers(
     """
     stated = stated_magnitudes(
         raw_value,
-        exclude_currency=unit in {"count", "customers", "shares", "pure", "ratio", "bps"},
+        exclude_currency=unit in {"count", "customers", "shares"},
     )
     if not stated:
         return []
@@ -242,13 +244,18 @@ def _magnitude_blockers(
         key: shift_decimal(mantissa.copy_abs(), scale) for key, mantissa in mantissas.items()
     }
     candidates = {key: stated for key in mantissas}
-    # One explicit pair takes precedence over separate comparison figures.
+    # The first end can be in full units ("$50,000 to $1.2 million").
+    # A midpoint and tolerance can describe a different range in the same text.
     ranges = [
         (left, right)
         for left, right in pairwise(stated)
-        if left.opens_range and left.sized and right.sized
+        if left.opens_range and (left.sized or right.sized)
     ]
-    if list(mantissas) == ["low", "high"] and len(ranges) == 1:
+    if (
+        list(mantissas) == ["low", "high"]
+        and len(ranges) == 1
+        and not _TOLERANCE_RE.search(raw_value)
+    ):
         low, high = ranges[0]
         if _supported(amounts["low"], [high]) and _supported(amounts["high"], [low]):
             return []
