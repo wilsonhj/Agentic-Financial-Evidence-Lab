@@ -136,7 +136,10 @@ class UnsupportedEmbeddingProvider(RuntimeError):
     """
 
     def __init__(self, provider: str, model: str) -> None:
-        super().__init__(f"embedding provider {provider!r} (model {model!r}) is not available")
+        # Provider/model pins are persisted configuration, but their values are
+        # not constrained identifiers and this text is stored verbatim. Keep the
+        # pins on the exception for callers while omitting them from the message.
+        super().__init__("the pinned embedding provider is not available")
         self.provider = provider
         self.model = model
 

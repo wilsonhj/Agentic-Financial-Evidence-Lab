@@ -118,6 +118,78 @@ def test_url_userinfo_credentials_are_masked(message: str, secret: str) -> None:
     assert secret not in redact_job_error_text(message)
 
 
+_ISSUE447_CREDENTIAL_SHAPES = [
+    ("api_key_id=FAKEA&FAKEB", ("FAKEA", "FAKEB")),
+    ("api_key_id=Bearer\tFAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("postgresql://u:FAKEA@one FAKEB@host/db", ("FAKEA", "FAKEB")),
+    ("api_key=,FAKEA", ("FAKEA",)),
+    ("token_count=1&password=FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("api_key: FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("aws_secret_access_key=FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("awsSecretAccessKey=FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("{'api_key': FAKEA FAKEB, 'ticker': 'CRM'}", ("FAKEA", "FAKEB")),
+    ('{"password": FAKEA,FAKEB}', ("FAKEA", "FAKEB")),
+    ("password=FAKEA,FAKEB", ("FAKEA", "FAKEB")),
+    ("password=FAKEA;FAKEB", ("FAKEA", "FAKEB")),
+    ("Bearer FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("Basic FAKEA FAKEB", ("FAKEA", "FAKEB")),
+    ("postgresql://u:FAKE A@host/db", ("FAKE",)),
+    ("postgresql://u:FAKE\\'A@host/db", ("FAKE\\'A",)),
+    ("postgresql://u:FAKE\\'A FAKEB@host/db", ("FAKE\\'A", "FAKEB")),
+    ("xxxxAuthorization: Bearer FAKEA FAKEB", ("FAKEA", "FAKEB")),
+]
+
+
+@pytest.mark.parametrize(("message", "secrets"), _ISSUE447_CREDENTIAL_SHAPES)
+def test_issue447_credential_shapes_are_fully_masked(
+    message: str, secrets: tuple[str, ...]
+) -> None:
+    for sanitize in (redact_error_text, redact_job_error_text):
+        out = sanitize(message)
+        for secret in secrets:
+            assert secret not in out, (sanitize.__name__, message, out)
+
+
+def test_dsn_password_with_spaces_preserves_host_and_following_text() -> None:
+    out = redact_job_error_text("connect postgresql://u:FAKE A@host/db failed after 2 tries")
+
+    assert "FAKE" not in out
+    assert out == "connect postgresql://[redacted]@host/db failed after 2 tries"
+
+
+def test_unquoted_credential_masking_stops_at_line_end() -> None:
+    out = redact_job_error_text("password=FAKEA FAKEB\nnext line kept")
+
+    assert "FAKE" not in out
+    assert "next line kept" in out
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "token_count=42 while parsing row 7",
+        "api_key_id=key-42 while parsing row 7",
+        "tokenizer=fixture while parsing row 7",
+        "secretariat=fixture while parsing row 7",
+    ],
+)
+def test_incidental_sensitive_key_names_keep_following_diagnostics(message: str) -> None:
+    assert redact_job_error_text(message) == "[redacted] while parsing row 7"
+
+
+def test_incidental_key_does_not_hide_a_later_credential_on_the_same_line() -> None:
+    out = redact_job_error_text("token_count=42 password=FAKELATER while parsing")
+
+    assert out == "[redacted] [redacted]"
+
+
+@pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
+def test_quoted_incidental_key_does_not_hide_a_later_credential(redact) -> None:
+    out = redact("{'token_count': 42, 'password': FAKELATER} while parsing")
+
+    assert "FAKELATER" not in out
+
+
 @pytest.mark.parametrize(("message", "secret"), _AUTH_HEADER_CASES)
 def test_authorization_header_credential_is_masked_for_any_scheme(
     message: str, secret: str
@@ -240,6 +312,19 @@ _ADVERSARIAL = {
     "mixed-quotes-200k": ("api_key=\"\\a'\\\"token: 'x\\" * 8000)[:200_000],
     "userinfo-ats": "http://" + "a@" * 50_000,
     "bearer-spaces": "bearer" + " " * 200_000,
+    "bearer-word-run": "Bearer " + "FAKE " * 40_000,
+    "password-word-run": "password=" + "FAKE " * 40_000,
+    "quoted-key-bare-word-run": "'password': " + "FAKE " * 40_000,
+    "password-comma-run": "password=" + "FAKE," * 30_000,
+    "password-semicolon-run": "password=" + "FAKE;" * 30_000,
+    "dsn-space-password-run": "postgresql://u:" + "FAKE " * 30_000 + "@host/db",
+    "dsn-space-passwords": "postgresql://u:FAKE A@host/db " * 10_000,
+    "dsn-many-colons": "postgresql://u:" + ":" * 12_000,
+    "nonsensitive-key-run": "a" * 200_000,
+    "weak-assignment-run": "token_count=1 " * 15_000,
+    "weak-then-strong-line": ("token_count=1 " * 10_000) + "password=" + ("FAKE " * 20_000),
+    "strong-assignment-run": "password=FAKE " * 20_000,
+    "mixed-assignment-lines": "token_count=1 password=FAKE\n" * 8_000,
 }
 
 
@@ -400,3 +485,28 @@ def test_dsn_password_with_comma_cut_by_the_bound_leaks_no_fragment(redact) -> N
     for inside in range(1, len(secret)):
         out = redact("E: " + " " * (MAX_INPUT_CHARS - 3 - inside) + secret)
         assert "FAKE" not in out, (inside, out)
+
+
+_ISSUE447_BOUND_SHAPES = (
+    "postgresql://u:FAKEA@part FAKEB FAKEC@host/db end",
+    "api_key: FAKEA FAKEB FAKEC end",
+    "{'api_key': FAKEA FAKEB, 'ticker': 'CRM'} end",
+    '{"password": FAKEA,FAKEB} end',
+    "password=FAKEA,FAKEB;FAKEC end",
+    "Bearer FAKEA FAKEB FAKEC end",
+    "Basic FAKEA FAKEB FAKEC end",
+    "postgresql://u:FAKE A FAKEB@host/db end",
+    "postgresql://u:FAKE\\'A FAKEB@host/db end",
+    "xxxxAuthorization: Bearer FAKEA FAKEB end",
+)
+
+
+@pytest.mark.parametrize("secret", _ISSUE447_BOUND_SHAPES)
+@pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
+def test_issue447_shapes_cut_by_the_bound_leak_no_fragment(redact, secret: str) -> None:
+    """Every cut offset near the input bound must leave no credential fragment (#447)."""
+    from fel_workers.redact import MAX_INPUT_CHARS
+
+    for inside in range(1, len(secret)):
+        out = redact("E: " + " " * (MAX_INPUT_CHARS - 3 - inside) + secret)
+        assert "FAKE" not in out, (inside, secret, out)

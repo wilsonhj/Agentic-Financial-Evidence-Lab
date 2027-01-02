@@ -79,6 +79,7 @@ def _seed_indexed_workspace(
     org_id: str,
     *,
     embedding_provider: str = _PROVIDER,
+    embedding_model: str = _MODEL,
     more_facts: Sequence[tuple[str, str | None]] = (),
 ) -> dict[str, str]:
     """Seed one entity's corpus, publish an active index, create a workspace.
@@ -218,7 +219,7 @@ def _seed_indexed_workspace(
     spec = make_index_version_spec(
         corpus_version_id=corpus_version_id,
         embedding_provider=embedding_provider,
-        embedding_model=_MODEL,
+        embedding_model=embedding_model,
     )
     build_and_publish(
         conn, spec=spec, corpus=corpus, provider=MockEmbeddingProvider(512), activate=True
@@ -768,8 +769,15 @@ def _run_row(db_url: str, run_id: str) -> dict[str, Any]:
 def test_unknown_pinned_provider_persists_failed_run(
     client: TestClient, org: tuple[str, str], db_url: str
 ) -> None:
+    provider = "openai FAKE-PROVIDER-PIN"
+    model = "embed FAKE-MODEL-PIN password=FAKE-EMBEDDED-SECRET"
     with psycopg.connect(db_url, autocommit=True) as conn:
-        seeded = _seed_indexed_workspace(conn, org[0], embedding_provider="openai")
+        seeded = _seed_indexed_workspace(
+            conn,
+            org[0],
+            embedding_provider=provider,
+            embedding_model=model,
+        )
 
     created = _create(client, org, seeded["workspace_id"])
 
@@ -783,6 +791,15 @@ def test_unknown_pinned_provider_persists_failed_run(
     assert trace.status_code == 200, trace.text
     assert trace.json()["status"] == "failed"
     assert "generation" not in trace.json()["events"][-1]["payload"]
+
+    exposed = "\n".join(
+        [
+            str(row["error"]),
+            str(trace.json()["events"][-1]["payload"]["error"]),
+        ]
+    )
+    for marker in (provider, model, "FAKE-PROVIDER-PIN", "FAKE-MODEL-PIN", "FAKE-EMBEDDED-SECRET"):
+        assert marker not in exposed
 
 
 def test_lane_failure_persists_failed_run(
