@@ -185,6 +185,12 @@ def test_unquoted_credential_masking_stops_at_line_end() -> None:
     assert "next line kept" in out
 
 
+@pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
+def test_line_tail_mask_does_not_hide_assignment_continuing_on_next_line(redact) -> None:
+    out = redact("password=FAKEA token=\nFAKEB\nnext line kept")
+    assert out == "[redacted] next line kept"
+
+
 @pytest.mark.parametrize(
     "message",
     [
@@ -530,4 +536,5 @@ def test_issue447_shapes_cut_by_the_bound_leak_no_fragment(redact, secret: str) 
 
     for inside in range(1, len(secret)):
         out = redact("E: " + " " * (MAX_INPUT_CHARS - 3 - inside) + secret)
-        assert "FAKE" not in out, (inside, secret, out)
+        # Uppercase F occurs only at the start of a synthetic secret marker.
+        assert "F" not in out, (inside, secret, out)
