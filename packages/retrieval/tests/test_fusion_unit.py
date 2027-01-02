@@ -7,6 +7,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Inexact, localcontext
 
 import pytest
 
@@ -76,6 +77,31 @@ def test_rrf_math_exact_hand_computed() -> None:
     assert [c.lane for c in cands["A"].contributions] == [LANE_DENSE, LANE_LEXICAL]
     assert cands["A"].contributions[0].rrf_contribution == "0.016393442623"
     assert cands["A"].contributions[1].rrf_contribution == "0.016129032258"
+
+
+@pytest.mark.parametrize(
+    ("rounding", "precision", "trap_inexact"),
+    [(ROUND_DOWN, 28, False), (ROUND_HALF_EVEN, 6, False), (ROUND_HALF_EVEN, 28, True)],
+)
+def test_rrf_ignores_caller_decimal_context(
+    rounding: str, precision: int, trap_inexact: bool
+) -> None:
+    # Both pairs sum to 1/42. Rounding each term down breaks the tie in B's favor.
+    lanes = {
+        lane: [_cand(ids.get(rank, f"{lane}-{rank}"), lane, rank) for rank in range(1, 67)]
+        for lane, ids in [(LANE_DENSE, {10: "A", 3: "B"}), (LANE_LEXICAL, {45: "A", 66: "B"})]
+    }
+    baseline = fuse(lanes, fused_top_k=1)
+    with localcontext() as ctx:
+        ctx.rounding = rounding
+        ctx.prec = precision
+        ctx.traps[Inexact] = trap_inexact
+        ctx.clear_flags()
+        result = fuse(lanes, fused_top_k=1)
+        assert result.candidates[0].item_id == "A"
+        assert result.candidates[0].fused_score == "0.023809523810"
+        assert result.to_canonical_json() == baseline.to_canonical_json()
+        assert not any(ctx.flags.values())
 
 
 def test_rrf_constant_is_sixty() -> None:
