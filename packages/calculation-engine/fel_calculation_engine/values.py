@@ -32,7 +32,7 @@ from fel_calculation_engine.errors import (
     UnitError,
     ValueTypeError,
 )
-from fel_calculation_engine.units import PERCENT, RATIO, Unit, UnitKind
+from fel_calculation_engine.units import PERCENT, Unit, UnitKind
 
 #: IEEE 754 decimal128 precision; wide enough that sums and products of
 #: filing-scale values (≤ 10^18 at ≤ 6 decimal places) stay exact.
@@ -202,7 +202,7 @@ class Quantity:
         return Quantity(_operate("div", self.value, rhs.value), self.unit.div(rhs.unit))
 
     def to_ratio(self) -> Quantity:
-        if self.unit == RATIO:
+        if self.unit.kind is UnitKind.RATIO:
             return self
         if self.unit.kind is not UnitKind.PERCENT:
             raise UnitError(f"only percent normalizes to ratio, got {self.unit.key()}")
