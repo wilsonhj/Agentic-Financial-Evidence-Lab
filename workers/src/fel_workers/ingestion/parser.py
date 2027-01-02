@@ -1007,6 +1007,7 @@ class _Style:
     cells_join: bool = field(default=False, compare=False)
     rows_high: float | None = None  # How high all rows of a grid are, or else the least.
     rows_told: float = 0.0  # How high those are together that tell.
+    rows_unsure: bool = False  # They may be higher than that, whatever they hold.
     columns_wide: float = 0.0  # How wide its columns are together that tell,
     columns_told: bool = False  # and whether all do.
     balanced: int = 0  # Number of equal columns in an otherwise unstyled block.
@@ -1869,6 +1870,9 @@ def _high(value: str) -> tuple[float, bool] | None:
     return None if value == "none" or _HELD_HEIGHT.fullmatch(value) else (1, True)
 
 
+_MINMAX = re.compile(r"\bminmax\( *([^(), ]+) *, *([^(), ]+) *\)")
+
+
 def _row_limits(rows: str) -> str:
     """A minimum is not a clipping edge. Use only a simple minmax track's upper bound."""
     rows = re.sub(
@@ -1891,6 +1895,20 @@ def _expand_tracks(rows: str) -> str:
         ),
         rows,
     )
+
+
+def _unsure_rows(rows: str) -> bool:
+    """Whether these rows may be higher together than their upper bounds tell."""
+    rows = _expand_tracks(rows)
+    for low, high in _MINMAX.findall(rows):
+        least, most = _SIZE.fullmatch(low), _SIZE.fullmatch(high)
+        if (
+            least
+            and float(least[1])
+            and not (most and most[2] == least[2] and float(most[1]) >= float(least[1]))
+        ):
+            return True
+    return "(" in _MINMAX.sub("", rows)
 
 
 def _row_list(rows: str) -> list[float | None] | None:
@@ -3407,6 +3425,11 @@ def _style(
                 style.rows = tuple(set_rows), more, max(len(side_by_side), 1)
                 style.columns_wide = sum(width or 0 for width in side_by_side)
                 style.columns_told = min((wide or 0 for wide in side_by_side), default=0) > 0
+        sized = [*tracks.get("template-rows", ()), *tracks.get("auto-rows", ())]
+        style.rows_unsure = any(
+            re.search(r"[1-9(]", sizes) and (style.rows is None or _unsure_rows(sizes))
+            for sizes in sized
+        )
         told_rows = [high or 0 for high in style.rows[0]] if style.rows else []
         style.rows_told = sum(max(high, 0) for high in told_rows)
         style.rows_high = sum(told_rows) if min(told_rows, default=0) > 0 else style.row
@@ -5325,6 +5348,8 @@ class _FilingHTMLParser(HTMLParser):
         if self._open[-1].links:
             self._note_link(self._colors_here()[2])
         self._layout_hosts(index, outside)
+        if style.rows_unsure and self._clips_at and self._clips_at[0] < index:
+            self._open[self._clips_at[0]].boxed = True  # It may cut off what comes after them.
         in_grid = lays_at >= 0 and self._open[lays_at].style.grid
         # The track that a grid adds for one element may be where another ends up.
         if in_grid and any(map(operator.gt, style.needs, self._open[lays_at].style.enough)):
@@ -6583,6 +6608,23 @@ def parse_filing(
             "truncated or not an HTML filing",
         )
 
+    facts_at = {
+        _trim_range(text, fact.start, fact.end)
+        for fact in parser.raw_facts
+        if not _is_nil(fact.attrs)
+    }
+    whole_facts: list[tuple[int, int]] = []  # Those that overlap count as one.
+    for start, end in sorted(facts_at):
+        if whole_facts and start < whole_facts[-1][1]:
+            start, end = whole_facts[-1][0], max(end, whole_facts.pop()[1])
+        whole_facts.append((start, end))
+
+    def section_start(start: int) -> int:
+        # A section that a heading starts inside a fact takes in the whole fact.
+        before = bisect_right(whole_facts, start, key=lambda found: found[0]) - 1
+        inside = before >= 0 and start < whole_facts[before][1]
+        return whole_facts[before][0] if inside else start
+
     total = len(text)
     section_ids: list[str] = []
     sections: list[Section] = []
@@ -6590,7 +6632,9 @@ def parse_filing(
     for section in ordered:
         section_ids.append(str(uuid.uuid5(ID_NAMESPACE, f"{seed}|section|{section.order}")))
     for index, section in enumerate(ordered):
-        next_start = ordered[index + 1].start_char if index + 1 < len(ordered) else total
+        next_start = total
+        if index + 1 < len(ordered):
+            next_start = section_start(ordered[index + 1].start_char)
         parent_id = section_ids[section.parent_index] if section.parent_index is not None else None
         sections.append(
             Section(
@@ -6599,7 +6643,7 @@ def parse_filing(
                 heading=section.heading,
                 heading_path=section.heading_path,
                 order=section.order,
-                start_char=section.start_char,
+                start_char=section_start(section.start_char) if index else 0,
                 end_char=next_start,
             )
         )
@@ -6633,11 +6677,6 @@ def parse_filing(
     # Register rows first so a paragraph or fact with the same range shares
     # the row's anchor. The version-scoped table UUID and original body index
     # are available to retrieval without changing tables_meta.rows.
-    facts_at = {
-        _trim_range(text, fact.start, fact.end)
-        for fact in parser.raw_facts
-        if not _is_nil(fact.attrs)
-    }
     tables: list[ExtractedTable] = []
     for table in sorted(parser.tables, key=lambda t: t.order):
         table_id = uuid.uuid5(ID_NAMESPACE, f"{seed}|table|{table.order}")

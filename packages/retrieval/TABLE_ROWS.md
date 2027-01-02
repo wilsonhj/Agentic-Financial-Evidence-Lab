@@ -10,11 +10,12 @@ The parser captures character offsets at the row tags, trims outer whitespace
 and hashes the exact canonical slice. It skips empty rows, rows outside the
 table's section and slices that contain text not in the direct cells (for
 example, a nested table's contents) or text that the filing hides from its
-reader. A row that one inline fact fills exactly is the exception: it keeps
-its anchor even if the filing hides it, so a row item may hold a hidden
-figure. The fact has a span in any case, and without the row's anchor
-retrieval would take that span for prose. Inner rows are independent.
-Paragraphs and inline facts covering exactly the same range share the span.
+reader. A row that one non-nil inline fact fills exactly is the exception: it
+keeps its anchor even if the filing hides it, so a row item may hold a hidden
+figure. Such a fact has a span in any case, and without the row's anchor
+retrieval would take that span for prose. A nil fact has no span, and a hidden
+row that it fills has no anchor. Inner rows are independent. Paragraphs and
+inline facts covering exactly the same range share the span.
 
 Pass the stored arrays through unchanged. As for passages, supply each span's
 `text` from its stored offsets into the selected version's canonical text.

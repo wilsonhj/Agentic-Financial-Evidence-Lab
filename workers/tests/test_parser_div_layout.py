@@ -1365,6 +1365,31 @@ def test_reopening_formatting_does_not_count_a_self_closed_box_twice() -> None:
     assert "Costs 1" not in _texts(_parse(page.format(50)))
 
 
+def test_rows_of_a_grid_that_may_be_higher_hold_back_what_comes_after_them() -> None:
+    page = (
+        '<div style="height:120px;overflow:hidden"><div style="display:grid;{}"></div>'
+        '<div>Costs<span style="vertical-align:14px">1</span></div></div><p>Up</p>'
+    )
+    for rows, shows in (
+        ("minmax(200px,auto)", False),
+        ("minmax(200px,100px)", False),
+        ("minmax(calc(100px + 100px),auto)", False),
+        ("repeat(100,20px)", False),
+        ("repeat(2000,1px 1px)", False),
+        ("[top] 200px", False),
+        ("200px;grid-auto-flow:column", False),
+        ("minmax(0,50px)", True),
+        ("minmax(20px,50px)", True),
+        ("repeat(2,20px)", True),
+        ("auto", True),
+    ):
+        texts = _texts(_parse(page.format(f"grid-template-rows:{rows}")))
+        assert texts == (["Costs 1", "Up"] if shows else ["Up"]), rows
+    # Without a box that clips, they hide nothing.
+    free = page.replace("overflow:hidden", "")
+    assert "Costs 1" in _texts(_parse(free.format("grid-template-rows:repeat(100,20px)")))
+
+
 def test_an_item_that_does_not_shrink_keeps_its_width() -> None:
     page = (
         '<div style="width:150px;height:75px;overflow:hidden"><div style="display:flex">'
@@ -6615,6 +6640,22 @@ def test_a_heading_left_open_at_the_end_of_the_filing_has_a_section() -> None:
         assert [section.heading for section in parsed.sections][1:] == ["Risk Factors", "Results"]
         (span,) = (span for span in parsed.spans if span.text == "Revenue grew.")
         assert span.section_id == parsed.sections[-1].id
+
+
+def test_a_fact_lies_in_one_section_when_a_heading_opens_in_it() -> None:
+    def fact(content: str) -> str:
+        return f"{_IX_HEADER}<p>Before.</p><div>{_FACT.format(content)}</div><p>After.</p>"
+
+    for content, titles in (
+        ("7<h2>Results</h2>8", ["Results"]),
+        ("7<h2>Results</h2>8<h2>Costs</h2>9", ["Results", "Costs"]),
+    ):
+        parsed = _parse(fact(content))  # It checks the section of each span.
+        assert [section.heading for section in parsed.sections][1:] == titles
+        (found,), last = parsed.facts, parsed.sections[-1]
+        assert found.section_id == last.id and last.start_char == found.start_char
+    (found,) = _parse(f"{_IX_HEADER}<p>x</p>{_FACT.format('7<h2>Results<div>8</div>')}").facts
+    assert found.raw_text.startswith("7")
 
 
 def test_a_heading_left_open_takes_only_the_text_before_its_first_block() -> None:
