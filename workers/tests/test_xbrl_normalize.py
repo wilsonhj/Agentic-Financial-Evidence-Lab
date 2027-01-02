@@ -8,7 +8,7 @@ import pathlib
 import random
 import re
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from types import MappingProxyType
 
 import pytest
@@ -626,6 +626,16 @@ def _normalize_duplicates(*facts: InlineFact):
         entity_id=ENTITY,
         document_version_id=VERSION,
     )
+
+
+def test_duplicate_accuracy_scaling_overflow_is_quarantined() -> None:
+    with localcontext() as context:
+        context.Emax = 9  # The amount fits, but checking tenths would exceed the limit.
+        with pytest.raises(NormalizationError) as excinfo:
+            _normalize_duplicates(
+                _fact("1250", scale=6, decimals="1"), _fact("1200", scale=6, decimals="-6")
+            )
+        assert excinfo.value.reason_code == ReasonCode.INVALID_SCALE
 
 
 @pytest.mark.parametrize(

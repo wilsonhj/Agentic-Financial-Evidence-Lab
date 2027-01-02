@@ -387,6 +387,16 @@ class ReportedFinancialOutputNode(Node):
             quantum = require_decimal(self.quantum, f"{self.node_id}.quantum")
             if quantum <= 0:
                 raise NodeValidationError(f"{self.node_id}: quantum must be positive")
+            # quantize uses the exponent alone. Canonical fixed-point JSON strips
+            # fractional trailing zeros, so encode that scale with a single unit
+            # (0.010 rounds to thousandths). Leave stable representations intact.
+            _, digits, exponent = quantum.as_tuple()
+            if not isinstance(exponent, int) or exponent > 0:
+                raise NodeValidationError(
+                    f"{self.node_id}: quantum must have a non-positive exponent"
+                )
+            if exponent < 0 and digits[-1] == 0:
+                object.__setattr__(self, "quantum", Decimal((0, (1,), exponent)))
 
     def inputs(self) -> tuple[tuple[str, str], ...]:
         return (("source", self.source),)

@@ -62,8 +62,16 @@ SELECT pg_temp.expect_rejection('organization delete is restricted by references
     DELETE FROM organizations WHERE id = '00000000-0000-0000-0000-0000000009f9'
 $sql$, ARRAY['23503', '23001']);
 
--- The M4 placeholder is documented, not constrained.
+-- The M4 placeholder remains documented. Migration 0009's no-FK invariant is
+-- intentionally superseded by migration 0014 once scenarios exist; the final
+-- schema must carry exactly the composite workspace-scoped FK.
 DO $$
+DECLARE
+    expected_key smallint[];
+    expected_ref smallint[];
+    actual_key smallint[];
+    actual_ref smallint[];
+    validated boolean;
 BEGIN
     IF col_description('workspaces'::regclass,
                        (SELECT attnum FROM pg_attribute
@@ -71,17 +79,32 @@ BEGIN
                            AND attname = 'active_scenario_id')) IS NULL THEN
         RAISE EXCEPTION 'not ok - workspaces.active_scenario_id is undocumented';
     END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'workspaces'::regclass
-          AND contype = 'f'
-          AND conkey = ARRAY[(SELECT attnum FROM pg_attribute
-                               WHERE attrelid = 'workspaces'::regclass
-                                 AND attname = 'active_scenario_id')]::smallint[]
-    ) THEN
-        RAISE EXCEPTION 'not ok - active_scenario_id gained an FK without a scenarios table';
+
+    expected_key := ARRAY[
+        (SELECT attnum FROM pg_attribute WHERE attrelid = 'workspaces'::regclass AND attname = 'active_scenario_id'),
+        (SELECT attnum FROM pg_attribute WHERE attrelid = 'workspaces'::regclass AND attname = 'id'),
+        (SELECT attnum FROM pg_attribute WHERE attrelid = 'workspaces'::regclass AND attname = 'org_id')
+    ]::smallint[];
+    expected_ref := ARRAY[
+        (SELECT attnum FROM pg_attribute WHERE attrelid = 'scenarios'::regclass AND attname = 'id'),
+        (SELECT attnum FROM pg_attribute WHERE attrelid = 'scenarios'::regclass AND attname = 'workspace_id'),
+        (SELECT attnum FROM pg_attribute WHERE attrelid = 'scenarios'::regclass AND attname = 'org_id')
+    ]::smallint[];
+
+    SELECT conkey, confkey, convalidated INTO actual_key, actual_ref, validated
+    FROM pg_constraint
+    WHERE conrelid = 'workspaces'::regclass
+      AND confrelid = 'scenarios'::regclass
+      AND conname = 'workspaces_active_scenario_fk'
+      AND contype = 'f';
+
+    IF actual_key IS NULL OR actual_key <> expected_key OR actual_ref <> expected_ref THEN
+        RAISE EXCEPTION 'not ok - active_scenario_id composite FK shape is wrong';
     END IF;
-    RAISE NOTICE 'ok - active_scenario_id documented as M4-reserved with no FK';
+    IF NOT validated THEN
+        RAISE EXCEPTION 'not ok - active_scenario_id composite FK is not validated';
+    END IF;
+    RAISE NOTICE 'ok - active_scenario_id documented and composite-scoped to scenarios';
 END
 $$;
 
