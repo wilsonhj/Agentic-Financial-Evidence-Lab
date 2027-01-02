@@ -1,15 +1,17 @@
 """Composite version-pinned evidence reader (ADR-0005).
 
 The endpoint assembles one cutoff-safe database snapshot, selects exactly one
-parsed version per visible filing, and verifies canonical section/span
-provenance before returning it. A corrupt or unavailable canonical object is
-an integrity failure; the API never serves unverifiable evidence.
+parsed version per visible filing, and verifies the canonical object content
+address plus section/span provenance before returning evidence. A corrupt or
+unavailable canonical object is an integrity failure; the API never serves
+unverifiable evidence.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,6 +75,7 @@ MAX_FACTS = 10000
 MAX_CANONICAL_BYTES = 16 * 1024 * 1024
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_VERIFIED_BYTES = 32 * 1024 * 1024
+_CANONICAL_TEXT_KEY = re.compile(r"^text/sha256/([0-9a-f]{64})$")
 
 _LATEST_PARSED_SQL = """
     SELECT id, document_id, parser_version, normalizer_version,
@@ -188,7 +191,10 @@ def _json_bytes(body: Any, resource: str, budget: int = MAX_RESPONSE_BYTES) -> i
 
 
 def _read_canonical_text(key: str, resource: str = "canonical_object") -> str:
-    """Read one immutable canonical object without allowing path traversal."""
+    """Read one immutable canonical object and verify its content address."""
+    address = _CANONICAL_TEXT_KEY.fullmatch(key)
+    if address is None:
+        raise _integrity_error("invalid_canonical_text_key")
     configured_root = settings().storage_dir
     if not configured_root:
         raise _integrity_error("canonical_text_storage_unavailable")
@@ -200,6 +206,8 @@ def _read_canonical_text(key: str, resource: str = "canonical_object") -> str:
         with candidate.open("rb") as source:
             raw = source.read(MAX_CANONICAL_BYTES + 1)
         _bound(len(raw), MAX_CANONICAL_BYTES, resource, "canonical_bytes")
+        if hashlib.sha256(raw).hexdigest() != address.group(1):
+            raise _integrity_error("canonical_text_hash_mismatch")
         return raw.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise _integrity_error("canonical_text_unavailable") from exc

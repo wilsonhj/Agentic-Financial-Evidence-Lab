@@ -246,7 +246,7 @@ def _seed_stack_corpus(db_url: str, storage_root: Path) -> dict[str, Any]:
             version_id: str | None = None,
         ) -> str:
             version_id = version_id or str(uuid.uuid4())
-            key = f"text/sha256/{hashlib.sha256(text.encode()).hexdigest()}-{version_id}"
+            key = f"text/sha256/{hashlib.sha256(text.encode()).hexdigest()}"
             put(key, text)
             conn.execute(
                 """

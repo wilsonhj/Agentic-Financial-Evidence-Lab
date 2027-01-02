@@ -99,8 +99,12 @@ def seed(database_url: str, storage_dir: Path) -> dict[str, str]:
         )
     }
     digest = DIGEST
-    key = "canonical/" + ids["version"]
-    LocalDirStorageProvider(storage_dir).put(key, SOURCE_TEXT.encode())
+    hex_digest = digest.removeprefix("sha256:")
+    raw_key = "raw/sha256/" + hex_digest
+    key = "text/sha256/" + hex_digest
+    storage = LocalDirStorageProvider(storage_dir)
+    storage.put(raw_key, SOURCE_TEXT.encode())
+    storage.put(key, SOURCE_TEXT.encode())
     with psycopg.connect(database_url) as conn:
         conn.execute("INSERT INTO organizations(id,name) VALUES (%s,'Cross-stack')", (ids["org"],))
         conn.execute(
@@ -120,7 +124,7 @@ def seed(database_url: str, storage_dir: Path) -> dict[str, str]:
             "INSERT INTO documents(id,entity_id,accession,form,source_url,content_hash,storage_key,"
             "published_at,filed_at) VALUES (%s,%s,%s,'10-Q','https://example.invalid/synthetic',"
             "%s,%s,'2026-07-01Z','2026-07-01Z')",
-            (ids["document"], ids["entity"], ids["document"], digest, key),
+            (ids["document"], ids["entity"], ids["document"], digest, raw_key),
         )
         conn.execute(
             "INSERT INTO document_versions(id,document_id,parser_version,normalizer_version,"

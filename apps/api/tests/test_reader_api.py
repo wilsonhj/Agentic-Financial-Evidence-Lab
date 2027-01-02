@@ -80,7 +80,7 @@ def _insert_version(
     status: str = "parsed",
 ) -> str:
     version_id = str(uuid.uuid4())
-    key = f"text/sha256/{hashlib.sha256(text.encode()).hexdigest()}-{version_id}"
+    key = f"text/sha256/{hashlib.sha256(text.encode()).hexdigest()}"
     _put_text(storage_root, key, text)
     conn.execute(
         """
@@ -498,6 +498,72 @@ def test_reader_fails_closed_when_persisted_span_hash_is_corrupt(
     )
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "INTEGRITY_ERROR"
+
+
+def _corrupt_byte(path: Path, offset: int = -1) -> None:
+    data = bytearray(path.read_bytes())
+    index = len(data) + offset if offset < 0 else offset
+    data[index] ^= 1
+    path.write_bytes(data)
+
+
+@pytest.mark.parametrize("offset", [0, 150, -1], ids=["start", "middle", "end"])
+def test_reader_fails_closed_when_target_text_changes_outside_cited_span(
+    client: TestClient,
+    org_fixture: tuple[str, str],
+    db_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offset: int,
+) -> None:
+    monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
+    ids = _seed_reader(db_url, tmp_path)
+    with psycopg.connect(db_url) as conn:
+        key = conn.execute(
+            "SELECT canonical_text_key FROM document_versions WHERE id = %s",
+            (ids["selected_version"],),
+        ).fetchone()[0]
+    _corrupt_byte(tmp_path / key, offset)
+
+    response = client.get(
+        f"/v1/documents/{ids['target_id']}/reader",
+        headers=_headers(org_fixture),
+    )
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "INTEGRITY_ERROR"
+    assert error["details"]["reason"] == "canonical_text_hash_mismatch"
+
+
+def test_reader_applies_canonical_text_hash_check_to_siblings(
+    client: TestClient,
+    org_fixture: tuple[str, str],
+    db_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FEL_STORAGE_DIR", str(tmp_path))
+    ids = _seed_reader(db_url, tmp_path)
+    with psycopg.connect(db_url) as conn:
+        key = conn.execute(
+            "SELECT canonical_text_key FROM document_versions WHERE id = %s",
+            (ids["sibling_version"],),
+        ).fetchone()[0]
+    _corrupt_byte(tmp_path / key)
+    url = f"/v1/documents/{ids['target_id']}/reader"
+
+    target_only = client.get(
+        url,
+        params={"include_siblings": "false"},
+        headers=_headers(org_fixture),
+    )
+    assert target_only.status_code == 200, target_only.text
+
+    response = client.get(url, params={"sibling_limit": 1}, headers=_headers(org_fixture))
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "INTEGRITY_ERROR"
+    assert error["details"]["reason"] == "canonical_text_hash_mismatch"
 
 
 def test_latest_version_total_order_uses_c_collation_tiebreakers(
