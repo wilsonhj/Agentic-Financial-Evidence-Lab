@@ -46,6 +46,27 @@ def test_quoted_document_content_never_survives(message: str, content: str) -> N
     assert content not in redact_error_text(message)
 
 
+@pytest.mark.parametrize("credential", ["password=abc", "Bearer abc", "Basic abc"])
+def test_strict_literal_mask_survives_line_tail_masking(credential: str) -> None:
+    message = f"no numeric token in raw_value: 'confidential filing text {credential} more text'"
+    assert redact_error_text(message) == "no numeric token in raw_value: '[redacted]'"
+
+
+@pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
+@pytest.mark.parametrize("key", ["api_key=", "Authorization: Bearer ", "Authorization: Basic "])
+def test_dsn_does_not_hide_a_later_credential_from_redaction(redact, key: str) -> None:
+    out = redact(f"connect postgres://u:pw@host failed {key}FAKEA@FAKEB")
+    assert "u:pw" not in out
+    assert "FAKEA" not in out
+    assert "FAKEB" not in out
+
+
+@pytest.mark.parametrize("redact", [redact_error_text, redact_job_error_text])
+def test_metadata_mapping_does_not_hide_nested_credential(redact) -> None:
+    message = '{"token_status": {"access_token": "FAKESECRET", "expires_in": 3600}}'
+    assert "FAKESECRET" not in redact(message)
+
+
 def test_ordinary_diagnostics_stay_readable() -> None:
     """Redaction must not destroy the operational value of the message."""
     msg = "stage classify failed: provider timeout after 30s"

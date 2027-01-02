@@ -23,6 +23,9 @@ strict extraction-step policy, masks every quoted run positionally.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from heapq import merge
+from operator import itemgetter
 
 MAX_ERROR_CHARS = 256
 # Redaction input is bounded to this many characters (or four times the output
@@ -91,7 +94,9 @@ _CREDENTIAL_ASSIGNMENT = re.compile(
         [bBrRuUfF]{{0,2}}
         {_quoted("value_quote", unclosed_to_line_end=True)}
         |
-        (?P<bare_value>(?P<scheme>(?:bearer|basic)\s+)?(?:[^\s,;}}\]]+|[,;}}\]]))
+        # Only consume an opening container delimiter so a weak outer key
+        # cannot swallow the first key in a nested mapping.
+        (?P<bare_value>(?P<scheme>(?:bearer|basic)\s+)?(?:[{{\[]|[^\s,;}}\]]+|[,;}}\]]))
       )
     """,
     re.IGNORECASE | re.VERBOSE,
@@ -159,8 +164,8 @@ def _clearly_credential_key(key: str) -> bool:
     )
 
 
-def _mask_credential_assignments(text: str) -> str:
-    """Mask assignment matches while preserving linear scanning.
+def _assignment_masks(text: str) -> Iterator[tuple[int, int, str]]:
+    """Yield assignment ranges in source order with a linear scan.
 
     Quoted values end at their closing quote (or line end when unclosed). An
     unquoted value for a clearly credential-shaped key, or one explicitly
@@ -169,7 +174,6 @@ def _mask_credential_assignments(text: str) -> str:
     their first value token, which keeps following diagnostics readable and
     still allows a later credential on the same line to be seen.
     """
-    pieces: list[str] = []
     pos = 0
     for match in _CREDENTIAL_ASSIGNMENT.finditer(text):
         if match.start() < pos:
@@ -183,11 +187,8 @@ def _mask_credential_assignments(text: str) -> str:
             if match.group("scheme") or "&" in value or _clearly_credential_key(key):
                 line_end = _LINE_END.search(text, end)
                 end = line_end.start() if line_end is not None else len(text)
-        pieces.append(text[pos : match.start()])
-        pieces.append("[redacted]")
+        yield match.start(), end, "[redacted]"
         pos = end
-    pieces.append(text[pos:])
-    return "".join(pieces)
 
 
 _AUTH_SCHEME = re.compile(r"\b(?:bearer|basic)\s+\S[^\r\n]*", re.IGNORECASE)
@@ -195,8 +196,8 @@ _AUTH_SCHEME = re.compile(r"\b(?:bearer|basic)\s+\S[^\r\n]*", re.IGNORECASE)
 # not just its first token. A quoted value (mapping/JSON repr) runs to its
 # paired closing quote, so multi-token credentials such as Digest parameters or
 # ``Token abc SECRET`` are covered; an unquoted value runs to the end of the
-# line. This runs before the generic key rules, which would consume only the
-# scheme word. The quoted body always succeeds (closing quote, line end or end
+# line. This also covers schemes beyond Bearer and Basic.
+# The quoted body always succeeds (closing quote, line end or end
 # of text), and a lone backslash before a newline is its own alternative.
 _AUTHORIZATION_HEADER = re.compile(
     r"""
@@ -226,11 +227,34 @@ _URL_USERINFO = re.compile(
 _QUOTED = re.compile(_quoted("lit_quote"))
 
 
-def _mask_credentials(message: str) -> str:
-    text = _URL_USERINFO.sub(r"\g<scheme>[redacted]@", str(message))
-    text = _AUTHORIZATION_HEADER.sub("[redacted]", text)
-    text = _mask_credential_assignments(text)
-    return _AUTH_SCHEME.sub("[redacted]", text)
+def _mask_credentials(message: str, *, mask_quotes: bool = False) -> str:
+    """Combine overlapping masks before changing the original text.
+
+    A URL can overlap a later assignment, and masking a line tail can remove
+    a quoted literal's closing delimiter. Each rule needs the intact input.
+    Merging a fixed number of ordered streams keeps the scan linear.
+    """
+    text = str(message)
+    masks = merge(
+        ((m.start(), m.end(), "[redacted]") for m in _AUTHORIZATION_HEADER.finditer(text)),
+        _assignment_masks(text),
+        ((m.start(), m.end(), "[redacted]") for m in _AUTH_SCHEME.finditer(text)),
+        ((m.end("scheme"), m.end() - 1, "[redacted]") for m in _URL_USERINFO.finditer(text)),
+        (
+            ((m.start(), m.end(), "'[redacted]'") for m in _QUOTED.finditer(text))
+            if mask_quotes
+            else ()
+        ),
+        key=itemgetter(0),
+    )
+    pieces: list[str] = []
+    pos = 0
+    for start, end, replacement in masks:
+        if start >= pos:
+            pieces.extend((text[pos:start], replacement))
+        pos = max(pos, end)
+    pieces.append(text[pos:])
+    return "".join(pieces)
 
 
 def _url_scheme_char(char: str) -> bool:
@@ -311,7 +335,7 @@ def _collapse_and_cap(message: str, *, limit: int, cut: bool = False) -> str:
 def redact_error_text(message: str, *, limit: int = MAX_ERROR_CHARS) -> str:
     """Strict policy: mask credentials and all quoted document literals."""
     text, cut = _bound(message, limit)
-    text = _QUOTED.sub("'[redacted]'", _mask_credentials(text))
+    text = _mask_credentials(text, mask_quotes=True)
     return _collapse_and_cap(text, limit=limit, cut=cut)
 
 
