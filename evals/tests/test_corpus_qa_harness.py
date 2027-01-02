@@ -126,6 +126,71 @@ def test_inline_fact_probe_counts_real_filing_div_and_table_layout() -> None:
     assert inline_fact_tag_count(raw) == 2
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (
+            b"<ix:header><ix:nonFraction>100</ix:nonFraction></ix:header>",
+            0,
+        ),
+        (
+            b"<ix:hidden><ix:nonFraction>100</ix:nonFraction></ix:hidden>",
+            0,
+        ),
+        (
+            b"<IX:HEADER><IX:HIDDEN><IX:NONFRACTION>1</IX:NONFRACTION></IX:HIDDEN>"
+            b"<ix:nonFraction>2</ix:nonFraction></IX:HEADER>"
+            b"<ix:nonFraction>3</ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:header><ix:header></ix:header>"
+            b"<ix:nonFraction>1</ix:nonFraction></ix:header>"
+            b"<ix:nonFraction>2</ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:header/><ix:hidden/><ix:nonFraction>100</ix:nonFraction>",
+            1,
+        ),
+        (b"<ix:nonFraction></ix:nonFraction>", 0),
+        (b"<ix:nonFraction>   \n\t  </ix:nonFraction>", 0),
+        (b"<ix:nonFraction>&nbsp;</ix:nonFraction>", 0),
+        (b"<ix:nonFraction/>", 0),
+        (b'<ix:nonFraction xsi:nil="true">100</ix:nonFraction>', 0),
+        (b'<ix:nonFraction XSI:NIL="1">100</ix:nonFraction>', 0),
+        (b"<ix:nonFraction>100</ix:nonFraction>", 1),
+        (b"<ix:nonFraction><span>100</span></ix:nonFraction>", 1),
+        (b"<ix:nonFraction><span>   </span></ix:nonFraction>", 0),
+        (
+            b"<ix:nonFraction>100<ix:nonFraction></ix:nonFraction></ix:nonFraction>",
+            1,
+        ),
+        (
+            b"<ix:nonFraction><ix:nonFraction>100</ix:nonFraction></ix:nonFraction>",
+            2,
+        ),
+        (
+            b"<ix:nonFraction><ix:hidden>100</ix:hidden></ix:nonFraction>",
+            0,
+        ),
+        (
+            b"<ix:nonFraction>100</ix:nonFraction>"
+            b"<ix:header><ix:nonFraction>200</ix:nonFraction></ix:header>"
+            b"<ix:hidden><ix:nonFraction>300</ix:nonFraction></ix:hidden>"
+            b"<ix:nonFraction>   </ix:nonFraction>"
+            b"<ix:nonFraction/>"
+            b"<ix:nonFraction><span>400</span></ix:nonFraction>",
+            2,
+        ),
+    ],
+)
+def test_inline_fact_probe_ignores_header_hidden_nil_and_empty_facts(
+    html: bytes, expected: int
+) -> None:
+    assert inline_fact_tag_count(html) == expected
+
+
 def test_synthetic_identities_are_namespaced_and_disjoint_from_cohort() -> None:
     """Finding 3a: synthetic DB identities can never collide with the real
     cohort CIKs/entity ids (or with each other), and are deterministic."""
