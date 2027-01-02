@@ -157,6 +157,43 @@ def test_numeric_cover_date_must_agree_with_context_in_declared_order() -> None:
     assert extract_reporting_period(raw, form="10-Q") is None
 
 
+def _quarter_with_covers(*covers: tuple[str, str], numeric: str = "") -> bytes:
+    contexts = (
+        _context("prior", "2025-07-01", "2025-09-30")
+        + _context("current", "2026-07-01", "2026-09-30")
+        + _context("ytd", "2026-01-01", "2026-09-30")
+    )
+    dates = "".join(
+        f'<ix:nonNumeric contextRef="{context}" name="dei:DocumentPeriodEndDate" '
+        f'format="ixt:date-month-day-year">{display}</ix:nonNumeric>'
+        for context, display in covers
+    )
+    return (_header(contexts) + dates + numeric + "</body></html>").encode()
+
+
+@pytest.mark.parametrize("prior_first", [True, False])
+def test_conflicting_cover_dates_are_not_resolved_by_document_order(prior_first: bool) -> None:
+    prior, current = ("prior", "09/30/2025"), ("current", "09/30/2026")
+    covers = (prior, current) if prior_first else (current, prior)
+    raw = _quarter_with_covers(*covers, numeric=_fact("current"))
+    assert extract_reporting_period(raw, form="10-Q/A") is None
+
+
+@pytest.mark.parametrize("ytd_first", [True, False])
+def test_agreeing_cover_dates_keep_the_quarter_context(ytd_first: bool) -> None:
+    ytd, quarter = ("ytd", "09/30/2026"), ("current", "09/30/2026")
+    covers = (ytd, quarter) if ytd_first else (quarter, ytd)
+    raw = _quarter_with_covers(*covers)
+    period = extract_reporting_period(raw, form="10-Q/A")
+    assert period is not None
+    assert (period.start, period.end) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+def test_invalid_numeric_cover_cannot_fall_back_to_comparative_facts() -> None:
+    raw = _quarter_with_covers(("current", "09/31/2026"), numeric=_fact("prior"))
+    assert extract_reporting_period(raw, form="10-Q") is None
+
+
 def test_inconsistent_dei_end_and_context_end_is_not_usable() -> None:
     raw = (
         _header(_context("c-1", "2025-09-28", "2026-09-26"))

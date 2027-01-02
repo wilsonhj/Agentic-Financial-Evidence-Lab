@@ -341,14 +341,14 @@ def infer_reporting_period(
 
 
 def _duration_weights(
-    parser: _PeriodHTMLParser, direct_context_ref: str | None
+    parser: _PeriodHTMLParser, direct_context_refs: set[str]
 ) -> dict[tuple[date, date], int]:
     weights: Counter[tuple[date, date]] = Counter()
     for context_id, context in parser.contexts.items():
         if context.dimensional or context.start is None or context.end is None:
             continue
         weight = parser.numeric_context_uses.get(context_id, 0)
-        if context_id == direct_context_ref:
+        if context_id in direct_context_refs:
             # Keep the DEI context eligible even in a small or malformed filing
             # whose numeric facts do not use it. Length filtering still rejects
             # a year-to-date cover context for a 10-Q.
@@ -367,8 +367,8 @@ def extract_reporting_period(
     """Extract a 10-K/10-Q reporting period from inline XBRL, or ``None``.
 
     The scan is deliberately permissive: malformed or absent metadata is not an
-    ingestion failure. When the DEI end-date fact and its context disagree, the
-    metadata is inconsistent and no period is inferred from that fact.
+    ingestion failure. Numeric facts alone are a fallback for absent DEI,
+    not for a malformed cover date or disagreement between cover facts.
     """
     if _base_form(form) is None:
         return None
@@ -384,23 +384,23 @@ def extract_reporting_period(
         return None
 
     period_end: date | None = None
-    direct_context_ref: str | None = None
+    direct_context_refs: set[str] = set()
     for fact in parser.dei_facts.get(_DEI_PERIOD_END, []):
         parsed_end = _display_date(fact.text, fact.format)
-        if parsed_end is None:
-            continue
+        if parsed_end is None or (period_end is not None and parsed_end != period_end):
+            return None
         context = parser.contexts.get(fact.context_ref or "")
         if context is not None:
             context_end = context.end if context.end is not None else context.instant
             if context_end is not None and context_end != parsed_end:
                 return None
         period_end = parsed_end
-        direct_context_ref = fact.context_ref
-        break
+        if fact.context_ref:
+            direct_context_refs.add(fact.context_ref)
 
     return infer_reporting_period(
         form,
-        _duration_weights(parser, direct_context_ref),
+        _duration_weights(parser, direct_context_refs),
         period_end=period_end,
         period_end_limit=period_end_limit,
     )
