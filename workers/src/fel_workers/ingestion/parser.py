@@ -499,6 +499,7 @@ _VALID = {
     "content-visibility": re.compile(
         r"visible|auto|hidden|initial|inherit|unset|revert(?:-layer)?|\?"
     ),
+    "column-span": re.compile(r"all|none|initial|inherit|unset|revert(?:-layer)?|\?"),
     "clear": re.compile(
         r"none|left|right|both|inline-(?:start|end)|initial|inherit|unset|revert(?:-layer)?|\?"
     ),
@@ -511,7 +512,7 @@ _VALID = {
     ),
 }
 _PREFIXED = re.compile(
-    "^-webkit-(?=(?:flex-(?:direction|flow|wrap)|order|columns|column-(?:count|width|gap))$)"
+    "^-webkit-(?=(?:flex-(?:direction|flow|wrap)|order|columns|column-(?:count|width|gap|span))$)"
 )
 _SIZE = re.compile(rf"({_NUMBER})([a-z]*|%)")
 _SIDE = re.compile(rf"0|auto|{_NUMBER}(?:p[txc]|in|cm|mm|q|r?em|ex|ch|%)")
@@ -1014,6 +1015,7 @@ class _Style:
     columns_told: bool = False  # and whether all do.
     balanced: int = 0  # Number of equal columns in an otherwise unstyled block.
     text_columns: tuple[float, str, bool] | None = None  # Count, width, and a default gap.
+    spans_columns: bool = False
     table_part: str = ""  # What part of a table it is shown as, unless something moves it.
     stretches: bool = False  # It gets wider for a long word.
     rigid: bool = False  # Its cells do not, or may not.
@@ -1342,6 +1344,10 @@ class _OpenElement:
     aloft: tuple[float, float] = (0.0, 0.0)  # The same up, and down.
     around: int = -1  # If it ended early, where to look for the element around it.
     cells: set[str] | None = None  # The places in it that are taken.
+
+    @property
+    def text_width(self) -> float:
+        return self.line_width if self.column_width is None else self.column_width
 
 
 def _is_nil(attrs: Mapping[str, str | None]) -> bool:
@@ -3553,6 +3559,7 @@ def _style(
     box = box or apart or tag in _VOID_TAGS or style.breaks
     style.box = box and not style.contents
     style.inline_box = in_line and style.box and not placed
+    style.spans_columns = won.get("column-span") == "all" and style.box and not (in_line or placed)
     # An earlier float or position may still count for what lies over it, but not for this.
     blocky = _BLOCK_DISPLAY.search(display) is not None and not display.startswith("table-")
     style.own_lines = blocky and not (in_line or placed)
@@ -3893,7 +3900,7 @@ class _FilingHTMLParser(HTMLParser):
                 self._note_low(self._pos, 1)
             kept = around.white_space not in ("normal", "nowrap", "initial") and "\n" in data
             wraps = not self._one_word and around.white_space not in ("nowrap", "pre")
-            if kept or (wraps and self._line_length > around.line_width):
+            if kept or (wraps and self._line_length > around.text_width):
                 self._lies_under = True
 
     def _note_low(self, start: int, lines: int) -> None:
@@ -4349,7 +4356,7 @@ class _FilingHTMLParser(HTMLParser):
                 told_gap = _told_width(dict(element.attrs), "cellspacing") or "2"
                 style.cells_apart = min(float(told_gap.rstrip("%px")), 1e6)
             style.cells_join &= style.joined is not None
-        line_width = host.column_width if host.column_width is not None else host.line_width
+        line_width = host.line_width if style.spans_columns else host.text_width
         element.line_width = line_width
         if in_box:
             sides = style.inset

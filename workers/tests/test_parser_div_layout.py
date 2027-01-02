@@ -2875,6 +2875,21 @@ def test_nested_columns_use_the_width_of_one_outer_column() -> None:
     assert _texts(_parse(f'<div style="columns:2">{body}</div>')) == [text]
 
 
+@pytest.mark.parametrize(
+    ("span", "shows"),
+    [
+        ("column-span:all", True),
+        ("-webkit-column-span:all", True),
+        ("column-span:all;column-span:none", False),
+        ("column-span:all!important;column-span:none", True),
+        ("column-span:all;width:80px", False),
+    ],
+)
+def test_spanning_columns_have_the_whole_width_available(span: str, shows: bool) -> None:
+    page = f'<div style="columns:8"><div style="{span};columns:3">Revenue grew.</div></div>'
+    assert _texts(_parse(page)) == (["Revenue grew."] if shows else [])
+
+
 def test_text_that_may_lie_over_other_text_is_not_cited() -> None:
     for low in (
         *("height:0", "height:5px", "max-height:0", "height:20px;height:0", "height:calc(0px)"),
@@ -6282,6 +6297,15 @@ def test_leading_inline_fact_is_part_of_the_same_overlapping_line() -> None:
     low = '<div style="height:0">Revenue fell 12%.</div>'
     other = "<div><ix:nonNumeric>Revenue</ix:nonNumeric> rose 12%.</div>"
     assert _texts(_parse(f"{low}{other}<div>Next.</div>")) == ["Next."]
+
+
+def test_zero_line_height_directly_inside_columns_uses_one_column_width() -> None:
+    text = "Revenue grew and costs fell in the quarter."
+    page = '<div style="{};line-height:0">{}</div>'
+    assert _texts(_parse(page.format("columns:3", text))) == []
+    assert _texts(_parse(page.format("columns:3", "Revenue grew."))) == ["Revenue grew."]
+    assert _texts(_parse(page.format("columns:1", text))) == [text]
+    assert _texts(_parse(page.format("columns:3;white-space:nowrap", text))) == [text]
 
 
 def test_zero_line_height_can_overlap_even_short_text_in_a_narrow_box() -> None:
