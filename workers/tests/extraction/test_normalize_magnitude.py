@@ -356,6 +356,7 @@ def test_normalizer_blockers_never_reach_the_persisted_payload_or_its_hash() -> 
         ("a $100 million percentage-of-completion contract", "100", 9),
         ("$100 million BP investment", "100", 9),
         ("FY2025 (in millions), sales $3 million", "2025", 6),
+        ("Year ended December 31, 2025 (in millions), sales $3 million", "2025", 6),
     ],
 )
 def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: int | None) -> None:
@@ -370,6 +371,7 @@ def test_scale_contradicting_raw_value_is_blocked(raw: str, value: str, scale: i
     [
         ("$100 million", "100", 6),
         ("FY2026 (in millions): 100", "100", 6),
+        ("Year ended December 31, 2025 (in millions): Revenue 100", "100", 6),
         ("$100 million", "100000000", 0),
         ("$4.2 million", "4200", 3),
         ("$(4.2) million", "-4.2", 6),
@@ -431,6 +433,36 @@ def test_eps_in_cents_is_not_contradicted_by_revenue() -> None:
     assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
 
 
+def test_declared_currency_with_freeform_unit_still_checks_dollar_magnitude() -> None:
+    out = normalize_payload(_kpi(raw_value="$100 million", unit="dollars", value="100", scale=9))
+    assert any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
+@pytest.mark.parametrize(
+    ("raw", "unit", "currency", "low", "high", "scale"),
+    [
+        ("EPS 85 to 90 cents on revenue of $100 million", "USD/share", "USD", ".85", ".90", 0),
+        ("between 5 and 3 million subscribers", "subscribers", None, "3", "5", 6),
+    ],
+)
+def test_both_bounds_share_the_unit_after_a_range(
+    raw: str, unit: str, currency: str | None, low: str, high: str, scale: int
+) -> None:
+    out = normalize_payload(
+        _kpi(
+            kind="guidance",
+            shape="range",
+            raw_value=raw,
+            unit=unit,
+            currency=currency,
+            low=low,
+            high=high,
+            scale=scale,
+        )
+    )
+    assert not any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
+
+
 def test_separate_dollar_metric_does_not_hide_sized_count() -> None:
     out = normalize_payload(
         _kpi(
@@ -444,16 +476,19 @@ def test_separate_dollar_metric_does_not_hide_sized_count() -> None:
     assert any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
 
 
+@pytest.mark.parametrize("currency", [None, "USD"])
 @pytest.mark.parametrize("scale", [0, 3, 6])
 @pytest.mark.parametrize("comparison", ["$100 million", "100 million USD", "$50-100 million"])
-def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int, comparison: str) -> None:
+def test_dollar_comparator_cannot_substitute_for_a_sized_count(
+    scale: int, comparison: str, currency: str | None
+) -> None:
     out = normalize_payload(
         _kpi(
             raw_value=f"100 thousand customers with ARR above {comparison}",
             unit="count",
             value="100",
             scale=scale,
-            currency=None,
+            currency=currency,
         )
     )
     blocked = any(b.startswith("scale ") for b in out.get(NORMALIZER_BLOCKERS_KEY, []))
@@ -470,6 +505,10 @@ def test_dollar_comparator_cannot_substitute_for_a_sized_count(scale: int, compa
         ("between $120 and $125 million", "120", "125", 6, []),
         ("$900 million to $1.2 billion", "900", "1200", 6, []),
         ("$120 million, plus or minus $2 million", "118", "122", 6, []),
+        ("$2 million plus or minus $1.9 million", ".1", "3.9", 6, []),
+        ("$2 million plus or minus $1.9 million", ".1", "3.9", 9, ["low", "high"]),
+        ("net loss $150 to $120 million", "120", "150", 6, []),
+        ("net loss $150 to $120 million", "120", "150", 0, ["low", "high"]),
         (
             "Revenue $120 million plus or minus $2 million, expenses $5 million to $8 million",
             "118",

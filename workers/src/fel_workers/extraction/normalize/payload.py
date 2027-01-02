@@ -23,6 +23,7 @@ from fel_workers.extraction.types import NORMALIZER_BLOCKERS_KEY, NORMALIZER_VER
 from fel_workers.extraction.validate.range import scale_blockers
 
 _TOLERANCE_RE = re.compile(r"\bplus\s+or\s+minus\b|±|\+/-", re.IGNORECASE)
+_COUNT_UNITS = frozenset({"count", "customers", "shares", "subscribers", "users"})
 _DRIVER_CATEGORIES = frozenset(
     {
         "price",
@@ -220,7 +221,13 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
             "basis point",
             "basis points",
         }:
-            blockers = _magnitude_blockers(out["raw_value"], restated, common_scale, unit)
+            blockers = _magnitude_blockers(
+                out["raw_value"],
+                restated,
+                common_scale,
+                exclude_currency=unit.casefold() in _COUNT_UNITS
+                or (currency is None and not is_monetary_unit(unit)),
+            )
 
     # Re-normalizing a normalized payload is a no-op: the mantissa carries no
     # suffix of its own, so the declared scale round-trips unchanged.
@@ -230,7 +237,7 @@ def _normalize_numeric_fields(out: dict[str, Any], *, value_keys: tuple[str, ...
 
 
 def _magnitude_blockers(
-    raw_value: str, mantissas: dict[str, Decimal], scale: int, unit: str
+    raw_value: str, mantissas: dict[str, Decimal], scale: int, *, exclude_currency: bool
 ) -> list[str]:
     """Report fields whose scaled amount is 10x or more away from what the text states.
 
@@ -243,10 +250,11 @@ def _magnitude_blockers(
     so that one end cannot vouch for the other. A swapped pair is accepted too
     ("a loss of $10 million to $20 million" is low -20, high -10).
     """
+    is_range = list(mantissas) == ["low", "high"]
     stated = stated_magnitudes(
         raw_value,
-        exclude_currency=not is_monetary_unit(unit),
-        positive_range=list(mantissas) == ["low", "high"] and min(mantissas.values()) >= 0,
+        exclude_currency=exclude_currency,
+        positive_range=is_range and min(mantissas.values()) >= 0,
     )
     if not stated:
         return []
@@ -257,11 +265,17 @@ def _magnitude_blockers(
     # The first end can be in full units ("$50,000 to $1.2 million").
     # A midpoint and tolerance can describe a different range in the same text.
     ranges = [(left, right) for left, right in pairwise(stated) if left.opens_range]
+    tolerance = _TOLERANCE_RE.search(raw_value)
+    if is_range and tolerance and len(stated) == 2:
+        # A narrow lower bound can be far below either operand ($2M ± $1.9M).
+        midpoint, delta = (item.amount for item in stated)
+        if amounts["low"] == (midpoint - delta).copy_abs() and amounts["high"] == midpoint + delta:
+            return []
     if (
-        list(mantissas) == ["low", "high"]
+        is_range
         and len(ranges) == 1
         and (ranges[0][0].sized or ranges[0][1].sized)
-        and not _TOLERANCE_RE.search(raw_value)
+        and not tolerance
     ):
         low, high = ranges[0]
         if _supported(amounts["low"], [high]) and _supported(amounts["high"], [low]):

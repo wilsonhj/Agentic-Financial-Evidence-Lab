@@ -92,7 +92,10 @@ _WHITESPACE_RUN_RE = re.compile(r"\s+")
 _PERCENT_LABEL_RE = re.compile(
     r"[\s-]*(?:percent(?:age)?|pct|bps?|basis[\s-]+points?)\b", re.IGNORECASE
 )
-_FISCAL_YEAR_RE = re.compile(r"\b(?:fiscal(?:\s+year)?|fy)\s*\d{4}\b", re.IGNORECASE)
+_FISCAL_YEAR_RE = re.compile(
+    r"\b(?:(?:fiscal(?:\s+year)?|fy)\s*|ended\s+[a-z]+\.?\s+\d{1,2},?\s+)\d{4}\b",
+    re.IGNORECASE,
+)
 _CENTS_RE = re.compile(r"\s*cents?\b", re.IGNORECASE)
 _COUNT_WORDS = (
     "zero",
@@ -401,6 +404,9 @@ def stated_magnitudes(
             opens_range = joined or _TO_BOUND_RE.fullmatch(gap) is not None
         if suffix:
             scale = _SCALE_SUFFIX[suffix.lower()]
+        elif _CENTS_RE.match(cleaned, match.end()):
+            # A trailing "cents" also applies to the first bound ("85 to 90 cents").
+            scale = -2
         elif following is None or not joined:
             scale = 0
         else:
@@ -408,16 +414,15 @@ def stated_magnitudes(
             # '$900,000 to $1.2 million': the first figure is already in full.
             # Zero says nothing about that: '($20) to $0 million' shares the word.
             first = Decimal(match.group("body").replace(",", ""))
-            # Sharing the suffix in "$500 to $1 million" would invert a
-            # positive range. Losses can legitimately decrease in magnitude.
-            if bound and (first >= shift_decimal(bound, 3) or (positive_range and first > bound)):
+            # A modest descent ("$150 to $120 million") can share the
+            # suffix. A tenfold gap in a positive range ("$500 to $1
+            # million") suggests the first figure is already in full.
+            if bound and first >= shift_decimal(bound, 1 if positive_range else 3):
                 scale = 0
         start = match.start("body")
         if suffix or not cleaned[start - 1 : start].isalpha():
             amount = shift_decimal(Decimal(match.group("body").replace(",", "")), scale)
-            if not scale and _CENTS_RE.match(cleaned, match.end()):
-                amount = shift_decimal(amount, -2)
-            magnitudes.append(StatedAmount(amount, bool(scale), opens_range))
+            magnitudes.append(StatedAmount(amount, scale > 0, opens_range))
         following = match
     return magnitudes[::-1] if any(item.sized for item in magnitudes) else []
 
