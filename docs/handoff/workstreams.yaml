@@ -1877,6 +1877,20 @@ packages:
       - packages/retrieval/tests/test_table*.py
       - packages/retrieval/TABLE_ROWS.md
       - workers/README.md # Coordinator: link the package note.
+  - id: PARSER-DIV-LAYOUT
+    issue: 478
+    tasks: [] # Cite <div> prose, never text that a filing hides; canonical text unchanged.
+    depends_on: [TABLE-ROW-SPANS]
+    team: data
+    branch: agent/parser-div-layout-478
+    status: review # Registration and code require lead review.
+    allowed_paths:
+      - docs/handoff/workstreams.yaml # Coordinator: this registration only.
+      - workers/src/fel_workers/ingestion/parser.py
+      - workers/tests/test_parser*.py
+      - workers/tests/fixtures/**
+      - packages/retrieval/tests/evidence/test_div_layout_db.py
+      - packages/retrieval/TABLE_ROWS.md # Reader-span note only.
   - id: FIX-NUMERIC-SIGN-PARSING
     issue: 410
     tasks: [] # Finding C3: parse_numeric drops the sign of non-dollar and U+2212 negatives.

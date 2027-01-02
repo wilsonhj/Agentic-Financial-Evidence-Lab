@@ -9,8 +9,13 @@ empty rows, not the separate header. Equal rows therefore have distinct IDs.
 The parser captures character offsets at the row tags, trims outer whitespace
 and hashes the exact canonical slice. It skips empty rows, rows outside the
 table's section and slices that contain text not in the direct cells (for
-example, a nested table's contents). Inner rows are independent. Paragraphs
-and inline facts covering exactly the same range share the span.
+example, a nested table's contents) or text that the filing hides from its
+reader. A row that one non-nil inline fact fills exactly is the exception: it
+keeps its anchor even if the filing hides it, so a row item may hold a hidden
+figure. Such a fact has a span in any case, and without the row's anchor
+retrieval would take that span for prose. A nil fact has no span, and a hidden
+row that it fills has no anchor. Inner rows are independent. Paragraphs and
+inline facts covering exactly the same range share the span.
 
 Pass the stored arrays through unchanged. As for passages, supply each span's
 `text` from its stored offsets into the selected version's canonical text.
@@ -45,7 +50,8 @@ full verified row. A document with no remaining items still stops publication.
 Before re-ingesting, run `parse_filing(raw).reader_warning` offline for
 each filing. Stop rollout for any non-empty result and retain the previous
 corpus pin. A row sharing an existing fact or paragraph range costs no extra
-span, but a dedicated row adds one. Above 10,000 target spans the reader
+span, but a dedicated row adds one. From `fel-parser/1.3.0`, so does each
+passage of prose laid out with `<div>`. Above 10,000 target spans the reader
 returns 413 `READER_TOO_LARGE` even without siblings (ADR-0021 §3.3).
 Unpinned readers select the latest parsed version. Ingestion preserves all
 evidence and reports this warning in the job diagnostic, including on replay;
