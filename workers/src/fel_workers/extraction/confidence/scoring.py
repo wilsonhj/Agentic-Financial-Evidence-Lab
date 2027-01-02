@@ -21,6 +21,7 @@ from .features import LOGICAL_FIELDS, LogicalField, evaluate_validation_features
 
 UNSCORED = object()
 _THREE_PLACES = Decimal("0.001")
+_RECORD_PRIORITY_FLOOR = Decimal("0.850")
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,12 @@ def apply_confidence_scoring(
         draft.field_confidences = outcome.field_confidences
         draft.validation_summary["confidence"] = outcome.summary
         draft.validation_summary["confidence_status"] = outcome.status
-        if outcome.fail_closed_high_priority:
+        # ADR-0038 compares the rounded record, which is the minimum across fields.
+        # This also covers every field below the default 0.800 floor.
+        if outcome.fail_closed_high_priority or (
+            outcome.record_confidence is not None
+            and outcome.record_confidence < _RECORD_PRIORITY_FLOOR
+        ):
             draft.review_priority = "high"
 
 

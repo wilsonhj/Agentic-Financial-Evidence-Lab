@@ -39,7 +39,7 @@ def test_valid_pinset_calibrates_each_logical_field_and_record_minimum() -> None
     draft = result.proposals[0]
     assert draft.record_confidence == Decimal("0.800")
     assert draft.field_confidences == {field: "0.800" for field in LOGICAL_FIELDS}
-    assert draft.review_priority == "normal"
+    assert draft.review_priority == "high"
     confidence = draft.validation_summary["confidence"]
     assert confidence["score_definition"] == "validation-features-v1"
     assert confidence["status"] == "scored"
@@ -154,6 +154,26 @@ def _constant_isotonic(n_positive: int, n_negative: int) -> dict[str, object]:
     artifact = fit([("0.5", 1)] * n_positive + [("0.5", 0)] * n_negative)
     assert artifact["status"] == "fitted"
     return artifact
+
+
+@pytest.mark.parametrize(
+    ("positive", "record", "priority"),
+    [
+        (1598, "0.799", "high"),
+        (1600, "0.800", "high"),
+        (1698, "0.849", "high"),
+        (1699, "0.850", "normal"),  # 0.8495 rounds to the threshold.
+        (1700, "0.850", "normal"),
+        (1701, "0.850", "normal"),
+        (1800, "0.900", "normal"),
+    ],
+)
+def test_priority_uses_rounded_record_floor(positive: int, record: str, priority: str) -> None:
+    calibrated = pinset("kpi", isotonic=_constant_isotonic(positive, 2000 - positive))
+    draft = _validate([_kpi()], calibrated).proposals[0]
+    assert draft.record_confidence == Decimal(record)
+    assert draft.review_priority == priority
+    assert draft.state == "needs_review"
 
 
 @pytest.mark.parametrize(
