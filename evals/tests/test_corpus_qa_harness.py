@@ -1457,6 +1457,22 @@ def test_validate_report_rejects_mixed_or_ambiguous_provenance() -> None:
         validate_report(accepted_synthetic)
 
 
+@pytest.mark.parametrize("missing", [-1, 1.5, True, 2])
+def test_report_rejects_impossible_fact_counts(missing):
+    report = _committed_synthetic_report()
+    for row in [*report["issuers"], report["totals"]]:
+        row.update(
+            inline_fact_tags=0,
+            fact_bearing_documents=0,
+            fact_bearing_documents_without_facts=missing,
+            documents_quarantined=0,
+            quarantine_rate="0.000000",
+        )
+    report["totals"]["fact_bearing_documents_without_facts"] = missing * len(report["issuers"])
+    with pytest.raises(HarnessError, match="fact count"):
+        validate_report(report)
+
+
 def test_validate_report_rejects_partial_metric_group() -> None:
     report = _committed_synthetic_report()
     for row in [*report["issuers"], report["totals"]]:
