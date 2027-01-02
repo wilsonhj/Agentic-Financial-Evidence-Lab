@@ -341,18 +341,13 @@ def infer_reporting_period(
 
 
 def _duration_weights(
-    parser: _PeriodHTMLParser, direct_context_refs: set[str]
+    parser: _PeriodHTMLParser, context_uses: Mapping[str, int]
 ) -> dict[tuple[date, date], int]:
     weights: Counter[tuple[date, date]] = Counter()
     for context_id, context in parser.contexts.items():
         if context.dimensional or context.start is None or context.end is None:
             continue
-        weight = parser.numeric_context_uses.get(context_id, 0)
-        if context_id in direct_context_refs:
-            # Keep the DEI context eligible even in a small or malformed filing
-            # whose numeric facts do not use it. Length filtering still rejects
-            # a year-to-date cover context for a 10-Q.
-            weight += 1
+        weight = context_uses.get(context_id, 0)
         if weight:
             weights[(context.start, context.end)] += weight
     return dict(weights)
@@ -398,9 +393,17 @@ def extract_reporting_period(
         if fact.context_ref:
             direct_context_refs.add(fact.context_ref)
 
-    return infer_reporting_period(
-        form,
-        _duration_weights(parser, direct_context_refs),
-        period_end=period_end,
-        period_end_limit=period_end_limit,
-    )
+    # Each cover context gets one vote only if no numeric duration passes
+    # the same form, end-date and filing-date checks (e.g. an amendment).
+    for uses in (parser.numeric_context_uses, dict.fromkeys(direct_context_refs, 1)):
+        if not uses:
+            continue
+        period = infer_reporting_period(
+            form,
+            _duration_weights(parser, uses),
+            period_end=period_end,
+            period_end_limit=period_end_limit,
+        )
+        if period is not None:
+            return period
+    return None

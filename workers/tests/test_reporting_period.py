@@ -161,6 +161,7 @@ def _quarter_with_covers(*covers: tuple[str, str], numeric: str = "") -> bytes:
     contexts = (
         _context("prior", "2025-07-01", "2025-09-30")
         + _context("current", "2026-07-01", "2026-09-30")
+        + _context("reported", "2026-06-28", "2026-09-30")
         + _context("ytd", "2026-01-01", "2026-09-30")
     )
     dates = "".join(
@@ -187,6 +188,25 @@ def test_agreeing_cover_dates_keep_the_quarter_context(ytd_first: bool) -> None:
     period = extract_reporting_period(raw, form="10-Q/A")
     assert period is not None
     assert (period.start, period.end) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+@pytest.mark.parametrize(
+    ("numeric_context", "expected_start"),
+    [
+        ("reported", date(2026, 6, 28)),
+        ("prior", date(2026, 7, 1)),
+        ("ytd", date(2026, 7, 1)),
+    ],
+)
+def test_cover_quarter_is_only_a_fallback_for_ineligible_numeric_durations(
+    numeric_context: str, expected_start: date
+) -> None:
+    raw = _quarter_with_covers(
+        ("ytd", "09/30/2026"), ("current", "09/30/2026"), numeric=_fact(numeric_context)
+    )
+    period = extract_reporting_period(raw, form="10-Q/A")
+    assert period is not None
+    assert (period.start, period.end) == (expected_start, date(2026, 9, 30))
 
 
 def test_invalid_numeric_cover_cannot_fall_back_to_comparative_facts() -> None:
