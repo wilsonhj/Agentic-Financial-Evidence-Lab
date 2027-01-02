@@ -25,6 +25,11 @@ evidence — the literal strings `fel_retrieval_evals.compile` resolves
 offsets against — so Recall@10 and the cutoff guard are graded against real,
 code-run retrieval output rather than an assumption.
 
+Each revised seed has its own stored accessions, document and evidence IDs,
+and index. The manifest still resolves quotes by their original accession.
+Only the committed golden corpus retains its legacy fixture IDs; a revised
+seed never changes the visibility of filings under an earlier pin.
+
 ## Gates computed vs. `not_evaluable`
 
 This pipeline is retrieval-only: planner + lanes + fusion, never claim or

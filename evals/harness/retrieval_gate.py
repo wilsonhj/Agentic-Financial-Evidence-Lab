@@ -109,6 +109,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_QUESTIONS = REPO_ROOT / "evals" / "datasets" / "benchmark-seed" / "questions.jsonl"
 
 _NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "https://financial-evidence-lab.dev/retrieval-gate")
+# The committed golden owns the original unscoped fixture IDs. Reusing those
+# IDs for a different seed would change publication times under an older pin.
+_LEGACY_CORPUS_ID = "5ef43e0a-8c4e-5b13-ae83-33cd782b1826"
 
 _PROVIDER_NAME = "mock"
 _MODEL_NAME = "mock-embed-retrieval-gate-v1"
@@ -150,7 +153,10 @@ def _file_sha256(path: Path) -> str:
 
 
 def _corpus_version_id(questions_sha256: str) -> str:
-    return str(uuid.uuid5(_NAMESPACE, f"corpus:{questions_sha256}"))
+    if str(uuid.uuid5(_NAMESPACE, f"corpus:{questions_sha256}")) == _LEGACY_CORPUS_ID:
+        return _LEGACY_CORPUS_ID
+    # Don't resume an index built against pre-isolation document IDs.
+    return str(uuid.uuid5(_NAMESPACE, f"corpus:v2:{questions_sha256}"))
 
 
 def _issuer_entity_id(issuer: Mapping[str, Any]) -> str:
@@ -162,12 +168,14 @@ def _issuer_entity_id(issuer: Mapping[str, Any]) -> str:
 class _AccessionPlan:
     """Resolved publication instant + citing issuer for one accession."""
 
-    accession: str
+    stored_accession: str
     public_at: datetime
     entity_id: str
 
 
-def _accession_plans(records: Sequence[dict[str, Any]]) -> dict[str, _AccessionPlan]:
+def _accession_plans(
+    records: Sequence[dict[str, Any]], *, corpus_version_id: str
+) -> dict[str, _AccessionPlan]:
     """Pick one deterministic ``public_at``/``entity_id`` per accession.
 
     ``public_at`` must satisfy every record that cites the accession
@@ -211,7 +219,13 @@ def _accession_plans(records: Sequence[dict[str, Any]]) -> dict[str, _AccessionP
             if as_of.time() == dtime(0, 0, 0) and candidate.date() == as_of.date():
                 candidate = candidate - timedelta(days=1)
         plans[accession] = _AccessionPlan(
-            accession=accession, public_at=candidate, entity_id=entity_of[accession]
+            stored_accession=(
+                accession
+                if corpus_version_id == _LEGACY_CORPUS_ID
+                else f"{corpus_version_id}:{accession}"
+            ),
+            public_at=candidate,
+            entity_id=entity_of[accession],
         )
     return plans
 
@@ -232,7 +246,8 @@ def _build_json_corpus(
             key = (evidence["accession"], evidence["section"], evidence["quote"])
             if key in span_ids:
                 continue
-            span_id = str(uuid.uuid5(_NAMESPACE, f"span:{'|'.join(key)}"))
+            stored_key = (plans[key[0]].stored_accession, key[1], key[2])
+            span_id = str(uuid.uuid5(_NAMESPACE, f"span:{'|'.join(stored_key)}"))
             span_ids[key] = span_id
             spans_by_accession[evidence["accession"]].append(
                 {"section": evidence["section"], "span_id": span_id, "text": evidence["quote"]}
@@ -275,9 +290,10 @@ def _accession_documents(
     documents: dict[str, dict[str, Any]] = {}
     for accession, quotes in quotes_by_accession.items():
         plan = plans[accession]
-        document_id = str(uuid.uuid5(_NAMESPACE, f"document:{accession}"))
-        document_version_id = str(uuid.uuid5(_NAMESPACE, f"document-version:{accession}"))
-        section_id = str(uuid.uuid5(_NAMESPACE, f"section:{accession}"))
+        stored = plan.stored_accession
+        document_id = str(uuid.uuid5(_NAMESPACE, f"document:{stored}"))
+        document_version_id = str(uuid.uuid5(_NAMESPACE, f"document-version:{stored}"))
+        section_id = str(uuid.uuid5(_NAMESPACE, f"section:{stored}"))
         heading_path = ["EVIDENCE"]
         canonical_parts: list[str] = []
         spans: list[dict[str, Any]] = []
@@ -298,7 +314,7 @@ def _accession_documents(
             )
             canonical_parts.append(quote)
             offset = end + 1
-        documents[accession] = {
+        documents[stored] = {
             "entity_id": plan.entity_id,
             "document_id": document_id,
             "document_version_id": document_version_id,
@@ -324,8 +340,8 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
     Times are stored the way ingestion stores them: ``published_at`` is the
     filing date at midnight UTC and ``public_at`` the instant the filing became
     public. A question whose cutoff falls between the two is a same-day leak
-    trap. The upsert gives a corpus built before these columns were set the
-    same times.
+    trap. Only upgrade old rows whose original visibility instant agrees;
+    never move the cutoff of a previously built index.
     """
     public_at = doc["_public_at"]
     conn.execute(
@@ -336,7 +352,8 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
         "ON CONFLICT (id) DO UPDATE SET published_at = EXCLUDED.published_at, "
         "accepted_at = EXCLUDED.accepted_at, public_at = EXCLUDED.public_at, "
         "public_at_basis = EXCLUDED.public_at_basis, "
-        "timestamp_precision = EXCLUDED.timestamp_precision",
+        "timestamp_precision = EXCLUDED.timestamp_precision "
+        "WHERE documents.public_at IS NULL AND documents.published_at = EXCLUDED.public_at",
         (
             doc["document_id"],
             doc["entity_id"],
@@ -433,9 +450,9 @@ def build_and_index_corpus(
     conn: Any, records: Sequence[dict[str, Any]], *, questions_sha256: str
 ) -> BuiltCorpus:
     """Build (or reuse) the synthetic corpus + index version over ``records``."""
-    plans = _accession_plans(records)
-    json_corpus, span_ids = _build_json_corpus(records, plans)
     corpus_version_id = _corpus_version_id(questions_sha256)
+    plans = _accession_plans(records, corpus_version_id=corpus_version_id)
+    json_corpus, span_ids = _build_json_corpus(records, plans)
 
     try:
         manifest = compile_manifest(
