@@ -10,6 +10,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from typing import Annotated, Any, cast
 
@@ -358,6 +359,14 @@ def _record_run_failure(
         type(exc).__name__,
     )
     with tenant_connection(ctx) as conn:
+        if isinstance(exc, DatabaseUnavailableError):
+            # The terminal event and metering may already have committed.
+            # Wait for any in-flight commit before deciding to append failure.
+            run = conn.execute(
+                "SELECT finished_at FROM retrieval_runs WHERE id = %s FOR UPDATE", (run_id,)
+            ).fetchone()
+            if run is not None and run["finished_at"] is not None:
+                return
         _RunWriter(conn, run_id=run_id, org_id=ctx.org_id).fail(
             error, cost_usd=cost_usd, generation=generation
         )
@@ -380,6 +389,33 @@ def _enforce_query_ceilings(conn: psycopg.Connection[Any], ctx: TenantContext) -
     return enforce_ceilings(conn, ctx, cfg, cfg.research_query_cost_usd)
 
 
+@contextmanager
+def _research_admission(
+    ctx: TenantContext, endpoint: str, key: str, request: dict[str, Any], accepted: dict[str, Any]
+) -> Iterator[psycopg.Connection[Any]]:
+    """Only the request that created the run may continue after a lost commit ACK."""
+    try:
+        with tenant_connection(ctx) as conn:
+            yield conn
+    except DatabaseUnavailableError as outage:
+        if not accepted:
+            raise
+        try:
+            # The receipt lock waits for the original transaction. A concurrent
+            # retry that won after rollback will have a different run UUID.
+            with tenant_connection(ctx) as fresh:
+                receipt = _idempotent_replay(fresh, ctx, endpoint, key, request)
+        except DatabaseUnavailableError as unavailable:
+            raise api_error(
+                503,
+                "DATABASE_UNAVAILABLE",
+                "Admission uncertain. Check the run status before taking further action.",
+                {"cause": unavailable.cause, "retryable": False, "run_id": accepted["run_id"]},
+            ) from unavailable
+        if receipt != accepted:
+            raise outage
+
+
 # --- Endpoints --------------------------------------------------------------
 @router.post(
     "/workspaces/{workspace_id}/queries",
@@ -397,7 +433,8 @@ def create_query(
         "resource": str(workspace_id),
         "body": body.model_dump(mode="json", exclude_none=True),
     }
-    with tenant_connection(ctx) as conn:
+    accepted: dict[str, Any] = {}
+    with _research_admission(ctx, "createQuery", idempotency_key, request, accepted) as conn:
         lock_query_budget(conn, ctx)
         replay = _idempotent_replay(conn, ctx, "createQuery", idempotency_key, request)
         if replay is not None:
@@ -462,7 +499,7 @@ def create_query(
         run_id = _insert_run(
             conn, ctx, query_id=query_id, index=index, mode="execute", parent_run_id=None
         )
-        accepted = _accepted_body(query_id, run_id)
+        accepted.update(_accepted_body(query_id, run_id))
         _idempotent_store(conn, ctx, "createQuery", idempotency_key, request, 202, accepted)
 
     # Query + run are committed (status queued); execute the pipeline in its own
@@ -494,7 +531,8 @@ def create_query_rerun(
     response: Response,
 ) -> dict[str, Any]:
     request = {"resource": str(query_id)}
-    with tenant_connection(ctx) as conn:
+    accepted: dict[str, Any] = {}
+    with _research_admission(ctx, "createQueryRerun", idempotency_key, request, accepted) as conn:
         lock_query_budget(conn, ctx)
         replay = _idempotent_replay(conn, ctx, "createQueryRerun", idempotency_key, request)
         if replay is not None:
@@ -532,7 +570,7 @@ def create_query_rerun(
             mode="rerun",
             parent_run_id=str(parent["id"]),
         )
-        accepted = _accepted_body(str(query_id), run_id)
+        accepted.update(_accepted_body(str(query_id), run_id))
         _idempotent_store(conn, ctx, "createQueryRerun", idempotency_key, request, 202, accepted)
         plan_dict = dict(query["plan"])
         embedding_provider = index["embedding_provider"]
