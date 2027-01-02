@@ -399,6 +399,7 @@ def test_equivalent_organization_ids_share_the_budget_lock(org: tuple[str, str])
 @pytest.mark.parametrize("rerun", [False, True])
 def test_admitted_run_outage_does_not_advise_retry(
     client: TestClient,
+    caplog: pytest.LogCaptureFixture,
     org: tuple[str, str],
     seeded: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
@@ -429,6 +430,10 @@ def test_admitted_run_outage_does_not_advise_retry(
     assert error["details"]["cause"] == "query_timeout"
     assert error["details"]["retryable"] is False
     assert "retry" not in error["message"].lower()
+    assert (
+        f"retrieval run {error['details']['run_id']} outcome uncertain "
+        "(DatabaseUnavailableError; recorder=query_timeout)"
+    ) in caplog.text
 
     # A replay returns only the original acceptance and cannot resume the work.
     replay = client.post(url, headers=headers, json=None if rerun else body)
