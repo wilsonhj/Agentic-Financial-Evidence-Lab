@@ -328,6 +328,12 @@ def _run_pipeline_or_fail(
         except DatabaseUnavailableError as outage:
             # Admission committed. Replaying the key only returns acceptance,
             # and submitting a new key could repeat provider spend.
+            _log.error(
+                "retrieval run %s outcome uncertain (%s; recorder=%s)",
+                run_id,
+                type(exc).__name__,
+                outage.cause,
+            )
             raise api_error(
                 503,
                 "DATABASE_UNAVAILABLE",
