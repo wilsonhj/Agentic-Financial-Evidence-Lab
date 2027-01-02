@@ -1,0 +1,45 @@
+{
+  "node_order": 1,
+  "node_id": "reported_revenue",
+  "kind": "source_fact",
+  "label": "Reported revenue",
+  "unit": {
+    "$type": "Unit",
+    "currency": "USD",
+    "kind": "currency",
+    "per_period": null
+  },
+  "period": {
+    "$type": "FiscalQuarter",
+    "fiscal_year": 2026,
+    "quarter": 2
+  },
+  "provenance": "reported",
+  "payload": {
+    "$type": "SourceFactNode",
+    "as_of": {
+      "$datetime": "2026-05-01T00:00:00+00:00"
+    },
+    "fact_id": null,
+    "label": "Reported revenue",
+    "node_id": "reported_revenue",
+    "period": {
+      "$type": "FiscalQuarter",
+      "fiscal_year": 2026,
+      "quarter": 2
+    },
+    "source_span_id": "33333333-3333-4333-8333-333333333333",
+    "unit": {
+      "$type": "Unit",
+      "currency": "USD",
+      "kind": "currency",
+      "per_period": null
+    },
+    "value": {
+      "$decimal": "100"
+    }
+  },
+  "approved_extraction_record_id": "11111111-1111-4111-8111-111111111111",
+  "approved_extraction_version_id": "22222222-2222-4222-8222-222222222222",
+  "primary_source_span_id": "33333333-3333-4333-8333-333333333333"
+}

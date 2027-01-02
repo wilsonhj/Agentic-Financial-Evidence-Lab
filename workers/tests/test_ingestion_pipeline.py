@@ -751,14 +751,16 @@ def test_restatement_targets_latest_parsed_version_total_order(
     revenue_key, v1_value = str(fact_row[0]), str(fact_row[1])
     assert v1_value == "1250000000"
 
-    def add_parse(version_id: str, parser_version: str, value: str, created_at: str) -> str:
+    def add_parse(version_id: str, parser_version: str, value: str) -> str:
         """A later re-parse of the SAME document with a corrected value."""
         section_id, span_id, fact_id = (str(uuid.uuid4()) for _ in range(3))
+        # Anchor both re-parses to v1 so they always tie strictly after it.
         corpus_conn.execute(
             "INSERT INTO document_versions (id, document_id, parser_version,"
             " normalizer_version, status, canonical_text_key, created_at)"
-            " VALUES (%s, %s, %s, 'n2', 'parsed', 'text/sha256/re', %s)",
-            (version_id, first.document_id, parser_version, created_at),
+            " SELECT %s, document_id, %s, 'n2', 'parsed', 'text/sha256/re',"
+            " created_at + interval '1 second' FROM document_versions WHERE id = %s",
+            (version_id, parser_version, first.document_version_id),
         )
         corpus_conn.execute(
             "INSERT INTO sections (id, document_version_id, heading, heading_path,"
@@ -785,10 +787,8 @@ def test_restatement_targets_latest_parsed_version_total_order(
     # break the tie on version id (DESC), deterministically.
     low_version = "00000000-0000-4000-8000-00000000000a"
     high_version = "00000000-0000-4000-8000-00000000000b"
-    # Later than v1's now() default, identical for both re-parses (a tie).
-    tie_created_at = "2027-01-01T00:00:00Z"
-    add_parse(low_version, "fel-parser/2.0.0", "1255000000", tie_created_at)
-    winning_fact = add_parse(high_version, "fel-parser/3.0.0", "1260000000", tie_created_at)
+    add_parse(low_version, "fel-parser/2.0.0", "1255000000")
+    winning_fact = add_parse(high_version, "fel-parser/3.0.0", "1260000000")
 
     prior = _prior_canonical_facts(
         corpus_conn,
