@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.fel.dev/schemas/extraction-policy-create/v1",
+  "x-fel-version": "1.0.0",
+  "title": "ExtractionPolicyCreate",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "record_threshold": {
+      "type": "string",
+      "pattern": "^(0(?:\\.[0-9]{1,3})?|1(?:\\.0{1,3})?)$",
+      "description": "Exact fixed-decimal review-ordering threshold in [0,1], at most three decimal places. Omit to copy the current value, or the schema default when bootstrapping version 1. Never an approval threshold."
+    },
+    "field_threshold": {
+      "type": "string",
+      "pattern": "^(0(?:\\.[0-9]{1,3})?|1(?:\\.0{1,3})?)$",
+      "description": "Exact fixed-decimal field-review threshold in [0,1], at most three decimal places. Omit to copy the current value, or the schema default when bootstrapping version 1. Never an approval threshold."
+    }
+  },
+  "description": "Owner-only immutable extraction-policy revision input. Budget ceilings are never caller-settable here; they copy forward from the current version, or use schema defaults for version 1. An empty object is a valid bootstrap/no-op revision and is deduplicated by Idempotency-Key."
+}
