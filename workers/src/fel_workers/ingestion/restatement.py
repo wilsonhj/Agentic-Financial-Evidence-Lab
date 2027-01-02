@@ -79,6 +79,10 @@ expected AS (
         ORDER BY pd.public_at DESC, pd.accepted_at DESC NULLS LAST, pd.accession DESC, p.id
         LIMIT 1
     ) target ON target.value <> COALESCE(canonical.value, f.value)
+        -- Legacy XBRL normalization could serialize zero as '-0'. Repair
+        -- must not reintroduce a restatement that ingestion correctly omitted.
+        AND NOT (target.value IN ('-0', '0')
+                 AND COALESCE(canonical.value, f.value) IN ('-0', '0'))
     LEFT JOIN financial_facts held ON held.id = f.restates
     LEFT JOIN document_versions held_version ON held_version.id = held.document_version_id
     WHERE f.entity_id = %(entity_id)s
