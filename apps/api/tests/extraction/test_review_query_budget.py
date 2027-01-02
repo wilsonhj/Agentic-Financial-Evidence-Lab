@@ -159,16 +159,18 @@ def test_create_many_preserves_distinct_and_reused_provenance(extraction_url, ex
     first = draft(1)
     second = draft(2)
     contexts = [context(1), context(2)]
+    numeric = {**contexts[0], "type_probe": 1}
+    expected = [(first, contexts[0]), (second, contexts[1]), (first, contexts[0]), (first, numeric)]
     ctx = TenantContext(extraction_tenant["org"], extraction_tenant["user"], "owner")
     with tenant_connection(ctx) as conn:
         receipts = approved.create_many(
             conn,
             ctx,
             extraction_tenant["workspace"],
-            [(first, contexts[0]), (second, contexts[1]), (first, contexts[0])],
+            expected,
             "distinct provenance regression",
         )
-    assert len(receipts) == 3
+    assert len(receipts) == 4
     by_record = {}
     with psycopg.connect(extraction_url, row_factory=dict_row) as conn:
         for row in conn.execute(
@@ -178,7 +180,6 @@ def test_create_many_preserves_distinct_and_reused_provenance(extraction_url, ex
             (extraction_tenant["org"], [receipt["version_id"] for receipt in receipts]),
         ):
             by_record[str(row["record_id"])] = row
-    expected = [(first, contexts[0]), (second, contexts[1]), (first, contexts[0])]
     for receipt, (expected_draft, expected_context) in zip(receipts, expected, strict=True):
         row = by_record[receipt["record_id"]]
         manifest = sorted(
@@ -191,6 +192,7 @@ def test_create_many_preserves_distinct_and_reused_provenance(extraction_url, ex
         assert row["evidence_manifest_hash"] == hash_json(manifest)
         assert row["ontology_version"] == expected_context["source_runs"][0]["ontology_version"]
         assert row["validation_context"] == expected_context
+        assert type(row["validation_context"]["type_probe"]) is type(expected_context["type_probe"])
 
 
 def test_bulk_insert_failure_rolls_back_records_versions_and_receipt(
