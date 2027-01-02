@@ -125,7 +125,7 @@ def test_admission_disconnect_reconciles_own_receipt(
 
 
 def test_lost_pipeline_commit_ack_does_not_overwrite_success(
-    client, org, seeded, db_url, monkeypatch
+    client, org, seeded, db_url, monkeypatch, caplog
 ) -> None:
     commits = 0
 
@@ -141,6 +141,7 @@ def test_lost_pipeline_commit_ack_does_not_overwrite_success(
     monkeypatch.setattr(retrieval, "tenant_connection", disconnect_after_pipeline)
     response = _create(client, org, seeded["workspace_id"])
     assert response.status_code == 202
+    assert f"retrieval run {response.json()['run_id']} failed" not in caplog.text
     trace = client.get(
         f"/v1/retrieval-runs/{response.json()['run_id']}", headers=_headers(*org)
     ).json()

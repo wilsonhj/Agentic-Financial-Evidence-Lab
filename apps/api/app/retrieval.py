@@ -350,14 +350,6 @@ def _record_run_failure(
 ) -> None:
     """Append ``run_failed`` and move the run to ``failed`` in a fresh transaction."""
     error = _failure_envelope(exc)
-    # Error reporting receives this log record. Keep exception messages and
-    # causes out of it because opaque secrets may have no recognizable pattern.
-    _log.error(
-        "retrieval run %s failed (%s): %s",
-        run_id,
-        error["code"],
-        type(exc).__name__,
-    )
     with tenant_connection(ctx) as conn:
         if isinstance(exc, DatabaseUnavailableError):
             # The terminal event and metering may already have committed.
@@ -367,6 +359,13 @@ def _record_run_failure(
             ).fetchone()
             if run is not None and run["finished_at"] is not None:
                 return
+        # Only report an actual failure, without provider or database messages.
+        _log.error(
+            "retrieval run %s failed (%s): %s",
+            run_id,
+            error["code"],
+            type(exc).__name__,
+        )
         _RunWriter(conn, run_id=run_id, org_id=ctx.org_id).fail(
             error, cost_usd=cost_usd, generation=generation
         )
