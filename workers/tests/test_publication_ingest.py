@@ -38,6 +38,7 @@ from fel_workers.ingestion.backfill import (
     run_publication_backfill_job,
 )
 from fel_workers.ingestion.discovery import discover_filings, fetch_job_payload
+from fel_workers.ingestion.errors import ParseError, ReasonCode
 from fel_workers.ingestion.fixture_sec_client import FixtureSecClient
 from fel_workers.ingestion.pin_guard import (
     CorpusLockTimeoutError,
@@ -1021,6 +1022,58 @@ def test_reparse_orders_by_stored_publication_time(
     ).fetchall()
     assert _publication(corpus_conn)[B] == KNOWN[B]
     assert targets == [(A, 2)]
+
+
+def test_quarantine_recovery_preserves_publication_time_and_is_publishable(
+    corpus_conn: psycopg.Connection, sec: FixtureSecClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parse-time quarantine still records immutable source metadata. When a
+    bumped parser recovers the same accession, the stored publication time is
+    preserved and exactly one recovered parsed version can be published."""
+    payload = {ref.accession: fetch_job_payload(ref) for ref in discover_filings(sec, CIK)}[A]
+    real_parse = pipeline.parse_filing
+
+    def broken_parse(*args: object, **kwargs: object) -> object:
+        raise ParseError(ReasonCode.UNKNOWN_FORMAT, "synthetic parser limitation")
+
+    monkeypatch.setattr(pipeline, "parse_filing", broken_parse)
+    quarantined = handle_sec_filing_fetch(corpus_conn, MockStorageProvider(), sec, payload)
+    assert quarantined.status == "quarantined"
+    assert _publication(corpus_conn) == {A: KNOWN[A]}
+    counts = corpus_conn.execute(
+        "SELECT (SELECT count(*) FROM documents), (SELECT count(*) FROM document_versions)"
+    ).fetchone()
+    assert counts == (1, 0)
+
+    fixed_version = "fel-parser/publication-recovery-test"
+    monkeypatch.setattr(pipeline, "parse_filing", real_parse)
+    monkeypatch.setattr(pipeline, "PARSER_VERSION", fixed_version)
+    storage = MockStorageProvider()
+    recovered = handle_sec_filing_fetch(corpus_conn, storage, sec, payload)
+    assert recovered.status == "succeeded"
+    assert recovered.document_id == quarantined.document_id
+    assert _publication(corpus_conn) == {A: KNOWN[A]}
+
+    recovered_version = _version(corpus_conn, A)
+    parser_row = corpus_conn.execute(
+        "SELECT parser_version, status FROM document_versions WHERE id = %s",
+        (recovered_version,),
+    ).fetchone()
+    assert parser_row == (fixed_version, "parsed")
+    assert handle_sec_filing_fetch(corpus_conn, storage, sec, payload).status == "noop"
+    versions = corpus_conn.execute("SELECT count(*) FROM document_versions").fetchone()
+    assert versions is not None and versions[0] == 1
+
+    corpus = create_corpus_version(
+        corpus_conn, label="recovered quarantine", document_version_ids=[recovered_version]
+    )
+    publish_corpus_version(corpus_conn, corpus)
+    published = corpus_conn.execute(
+        "SELECT cvd.document_version_id::text FROM corpus_versions cv"
+        " JOIN corpus_version_documents cvd ON cvd.corpus_version_id = cv.id"
+        " WHERE cv.is_active"
+    ).fetchall()
+    assert published == [(recovered_version,)]
 
 
 def _pin(conn: psycopg.Connection, *, version_ids: list[str] | None = None) -> str:

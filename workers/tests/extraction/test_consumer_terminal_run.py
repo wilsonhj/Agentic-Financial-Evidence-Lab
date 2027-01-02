@@ -77,7 +77,7 @@ class _Harness:
             return claimed.pop() if claimed else None
 
         def record(name: str) -> Callable[..., bool]:
-            def write(conn: Any, job: queue.ClaimedJob, message: str = "") -> bool:
+            def write(conn: Any, job: queue.ClaimedJob, message: str = "", **_kwargs: Any) -> bool:
                 del conn, job
                 self.writes[name].append(message)
                 return True
