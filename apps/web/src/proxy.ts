@@ -1,9 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { assertDeploymentMode } from "./lib/deployment-mode";
+import { assertProxyDeploymentMode } from "./lib/deployment-mode";
 
 export function proxy(request: NextRequest): Response {
   try {
-    assertDeploymentMode();
+    assertProxyDeploymentMode();
     return NextResponse.next();
   } catch {
     const headers = { "cache-control": "no-store" };

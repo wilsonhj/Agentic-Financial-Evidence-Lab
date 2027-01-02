@@ -51,7 +51,7 @@ function mockClaims(token: string | undefined): Record<string, unknown> {
 }
 function upstream(env: DeploymentEnvironment): URL {
   const baseUrl = env.FEL_API_BASE_URL?.trim() || env.FEL_API_SERVICE_URL?.trim();
-  if (env.FEL_EVIDENCE_SOURCE !== "http" || env.FEL_AUTH_MODE !== "mock" || !baseUrl) refuse();
+  if (!baseUrl) refuse();
   const url = new URL(baseUrl);
   if (
     !["http:", "https:"].includes(url.protocol) ||
@@ -100,14 +100,34 @@ function manifest(path: string | undefined): Record<string, string> {
 export function assertDeploymentMode(
   env: DeploymentEnvironment = serverEnvironment,
 ): "fixture" | "reader-smoke" | "synthetic-http" {
+  return checkDeploymentMode(env, "server");
+}
+
+/** Routing Middleware cannot see Vercel service bindings. Never use this check
+ * to authorize data access. Web functions run the full guard above. */
+export function assertProxyDeploymentMode(): void {
+  checkDeploymentMode(serverEnvironment, "proxy");
+}
+
+function checkDeploymentMode(
+  env: DeploymentEnvironment,
+  boundary: "proxy" | "server",
+): "fixture" | "reader-smoke" | "synthetic-http" {
   try {
     const mode = env.FEL_DEPLOYMENT_MODE;
     if (mode === "fixture") {
       if (env.FEL_EVIDENCE_SOURCE !== "fixture" || env.FEL_API_BEARER_TOKEN) refuse();
       return mode;
     }
+    if (env.FEL_EVIDENCE_SOURCE !== "http" || env.FEL_AUTH_MODE !== "mock") refuse();
     if (mode === "reader-smoke") {
-      upstream(env);
+      // Only defer an absent service URL. Reject malformed settings even here.
+      const bindingInFunction =
+        boundary === "proxy" &&
+        env.VERCEL === "1" &&
+        env.FEL_API_BASE_URL === undefined &&
+        env.FEL_API_SERVICE_URL === undefined;
+      if (!bindingInFunction) upstream(env);
       if (!TARGET.test(env.FEL_READER_SMOKE_TARGET ?? "")) refuse();
       if (env.FEL_API_BEARER_TOKEN !== "invalid") mockClaims(env.FEL_API_BEARER_TOKEN);
       return mode;
