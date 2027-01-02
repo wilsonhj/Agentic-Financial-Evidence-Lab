@@ -56,6 +56,7 @@ from fel_workers.ingestion.raw_store import (
     content_address,
     document_id_for_accession,
 )
+from fel_workers.ingestion.reporting_period import extract_reporting_period
 from fel_workers.ingestion.restatement import repair_restatement_links
 from fel_workers.ingestion.xbrl import NORMALIZER_VERSION, PriorFact, normalize_facts
 
@@ -266,6 +267,19 @@ def ingest_filing(
         ).fetchone()
         if replay is not None:
             return _noop_outcome(key, dict(replay))
+
+    # Explicit producer-supplied period metadata stays authoritative. When it
+    # is absent, derive the period before any database write from the filing's
+    # own inline XBRL; unlike the raw document bytes, document metadata is
+    # written only once, so a replay of an older row cannot repair it here.
+    if period_start is None and period_end is None:
+        derived_period = extract_reporting_period(
+            raw,
+            form=form,
+            period_end_limit=filed_at.date() if filed_at is not None else None,
+        )
+        if derived_period is not None:
+            period_start, period_end = derived_period.start, derived_period.end
 
     # No provider I/O or parsing follows acquisition of the corpus lock.
     # Defer preparation errors until after the claim: a concurrent terminal
