@@ -176,7 +176,8 @@ def _assignment_masks(text: str) -> Iterator[tuple[int, int, str]]:
     """
     pos = 0
     for match in _CREDENTIAL_ASSIGNMENT.finditer(text):
-        if match.start() < pos:
+        # A key inside the masked line can have its value on the next line.
+        if match.end() <= pos:
             continue
         end = match.end()
         value = match.group("bare_value")
