@@ -341,7 +341,8 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
     filing date at midnight UTC and ``public_at`` the instant the filing became
     public. A question whose cutoff falls between the two is a same-day leak
     trap. Only upgrade old rows whose original visibility instant agrees;
-    never move the cutoff of a previously built index.
+    never move the cutoff of a previously built index. A row that still holds
+    another instant raises: grading against it would silently give wrong recall.
     """
     public_at = doc["_public_at"]
     conn.execute(
@@ -366,6 +367,13 @@ def _insert_document(conn: Any, accession: str, doc: dict[str, Any]) -> None:
             public_at,
         ),
     )
+    stored = _publication_instants(conn, {doc["document_id"]})[doc["document_id"]]
+    if stored != public_at:
+        raise GateBuildError(
+            f"filing {accession} is already stored with publication instant "
+            f"{stored.isoformat()}, not {public_at.isoformat()}: an earlier gate version "
+            "built another question set in this database. Use a fresh database."
+        )
     conn.execute(
         "INSERT INTO document_versions (id, document_id, parser_version, "
         "normalizer_version, canonical_text_key) VALUES (%s, %s, %s, %s, %s) "
