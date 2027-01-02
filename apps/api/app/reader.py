@@ -41,9 +41,9 @@ _TARGET_DOCUMENT_SQL = """
 
 # Eligibility and one selected version per sibling precede the page LIMIT.
 _SIBLING_DOCUMENTS_SQL = """
-    SELECT d.*, selected.id AS selected_id, selected.canonical_text_key
+    SELECT d.*, selected.id AS selected_id, selected.canonical_text_key, selected.parser_version
     FROM documents d CROSS JOIN LATERAL (
-        SELECT dv.id, dv.canonical_text_key FROM document_versions dv
+        SELECT dv.id, dv.canonical_text_key, dv.parser_version FROM document_versions dv
         WHERE dv.document_id = d.id AND dv.status = 'parsed'
         ORDER BY dv.created_at DESC, dv.parser_version COLLATE "C" DESC,
                  dv.normalizer_version COLLATE "C" DESC, dv.id DESC LIMIT 1
@@ -52,11 +52,12 @@ _SIBLING_DOCUMENTS_SQL = """
       AND GREATEST(COALESCE(d.public_at, d.published_at), d.published_at) <= %s
 """
 _PINNED_SIBLINGS_SQL = """
-    SELECT d.*, selected.version_ids, selected.canonical_keys
+    SELECT d.*, selected.version_ids, selected.canonical_keys, selected.parser_versions
     FROM documents d CROSS JOIN LATERAL (
-        SELECT array_agg(v.id) AS version_ids, array_agg(v.canonical_text_key) AS canonical_keys
+        SELECT array_agg(v.id) AS version_ids, array_agg(v.canonical_text_key) AS canonical_keys,
+               array_agg(v.parser_version) AS parser_versions
         FROM (
-            SELECT dv.id, dv.canonical_text_key FROM corpus_version_documents cvd
+            SELECT dv.id, dv.canonical_text_key, dv.parser_version FROM corpus_version_documents cvd
             JOIN document_versions dv ON dv.id = cvd.document_version_id
             WHERE cvd.corpus_version_id = %s AND dv.document_id = d.id AND dv.status = 'parsed'
             ORDER BY dv.id LIMIT 2
@@ -466,7 +467,7 @@ def get_document_reader(
             raise _not_found()
         if document_version_id is not None and corpus_version_id is None:
             target_version = conn.execute(
-                "SELECT id, canonical_text_key FROM document_versions"
+                "SELECT id, canonical_text_key, parser_version FROM document_versions"
                 " WHERE id = %s AND document_id = %s AND status = 'parsed'",
                 (document_version_id, document_id),
             ).fetchone()
@@ -518,11 +519,13 @@ def get_document_reader(
                     version = {
                         "id": sibling["version_ids"][0],
                         "canonical_text_key": sibling["canonical_keys"][0],
+                        "parser_version": sibling["parser_versions"][0],
                     }
                 else:
                     version = {
                         "id": sibling["selected_id"],
                         "canonical_text_key": sibling["canonical_text_key"],
+                        "parser_version": sibling["parser_version"],
                     }
                 block = _build_document_block(conn, sibling, version, include_sections=False)
                 budget += _json_bytes(block, str(sibling["id"]), MAX_RESPONSE_BYTES - budget)

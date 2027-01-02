@@ -343,8 +343,10 @@ def test_latest_reader_is_cutoff_safe_version_consistent_and_hash_verified(
 
 
 @pytest.mark.parametrize("parser_version", ["fel-parser/1.1.0", "fel-parser/1.2.0"])
+@pytest.mark.parametrize("explicit_version", [False, True])
 def test_legacy_reader_period_is_derived_from_dimensionless_facts(
     parser_version: str,
+    explicit_version: bool,
     client: TestClient,
     org_fixture: tuple[str, str],
     db_url: str,
@@ -385,6 +387,7 @@ def test_legacy_reader_period_is_derived_from_dimensionless_facts(
     response = client.get(
         f"/v1/documents/{document_id}/reader",
         headers=_headers(org_fixture),
+        params={"document_version_id": version_id} if explicit_version else {},
     )
     assert response.status_code == 200, response.text
     meta = response.json()["document"]["meta"]
